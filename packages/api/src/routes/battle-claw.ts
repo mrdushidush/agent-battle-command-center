@@ -40,7 +40,7 @@ battleClawRouter.post('/execute', strictRateLimiter, asyncHandler(async (req, re
     if (err instanceof z.ZodError) {
       res.status(400).json({
         error: 'Invalid request parameters',
-        details: err.errors.map((e) => ({ field: e.path.join('.'), message: e.message })),
+        details: err.issues.map((e) => ({ field: e.path.join('.'), message: e.message })),
       });
       return;
     }
