@@ -3,13 +3,15 @@ import { z } from 'zod';
 
 dotenv.config();
 
+// zod 4: .default() short-circuits on undefined and returns the value as-is
+// (it is no longer fed through .transform()), so the defaults are numbers.
 const envSchema = z.object({
   DATABASE_URL: z.string(),
-  API_PORT: z.string().transform(Number).default('3001'),
+  API_PORT: z.string().transform(Number).default(3001),
   API_HOST: z.string().default('0.0.0.0'),
   AGENTS_URL: z.string().default('http://localhost:8000'),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  HUMAN_TIMEOUT_MINUTES: z.string().transform(Number).default('30'),
+  HUMAN_TIMEOUT_MINUTES: z.string().transform(Number).default(30),
   API_KEY: z.string().optional(),
   CORS_ORIGINS: z.string().optional(),
 });
@@ -17,7 +19,7 @@ const envSchema = z.object({
 const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
-  console.error('Invalid environment variables:', parsed.error.format());
+  console.error(`Invalid environment variables:\n${z.prettifyError(parsed.error)}`);
   process.exit(1);
 }
 

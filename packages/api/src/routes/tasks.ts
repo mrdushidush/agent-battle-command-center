@@ -279,7 +279,7 @@ tasksRouter.post('/:id/complete', asyncHandler(async (req, res) => {
   const taskQueue = req.app.get('taskQueue') as TaskQueueService;
 
   const schema = z.object({
-    result: z.any(),
+    result: z.any().optional(), // optional as under zod 3 (zod 4 makes a bare z.any() key required)
     success: z.boolean(),
     error: z.string().nullable().optional(),
   });

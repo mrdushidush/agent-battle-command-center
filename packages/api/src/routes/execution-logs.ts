@@ -17,7 +17,8 @@ const createLogSchema = z.object({
   step: z.number().int().min(0),
   thought: z.string().optional(),
   action: z.string().min(1),
-  actionInput: z.any(), // Use z.any() for JSON - will be validated as Prisma.InputJsonValue
+  // zod 4 makes a bare z.any() key required; .optional() keeps zod 3's behaviour
+  actionInput: z.any().optional(), // JSON - will be validated as Prisma.InputJsonValue
   observation: z.string(),
   durationMs: z.number().int().min(0).optional(),
   isLoop: z.boolean().optional(),
