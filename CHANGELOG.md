@@ -4,6 +4,41 @@ All notable changes to Agent Battle Command Center.
 
 ---
 
+## [zod 4 + Dependabot alert sweep] - 2026-12-10
+
+### Security
+
+Clears all 19 open Dependabot alerts. `pnpm audit --prod --audit-level=high` (the CI gate) is clean again.
+
+- **zod** 3.25.76 → 4.6.7 in `packages/api`: GHSA-mrhx-c7xc-m3w5 (high). There is no patched 3.x release, so this is a migration to zod 4. See *Changed*.
+- **cross-spawn** 7.0.6 → 7.1.2 (lockfile only): GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f (high).
+- **undici** override `^7.29.1` → `^7.30.1` (7.30.0 → 7.30.5): 4 high and 4 moderate advisories.
+- **engine.io** override `^6.6.7` → `^6.6.13`: GHSA-v775-f652-7rv6 and GHSA-c8pq-854x-25q2 (high).
+- **ws** override, exact `8.21.1` → `^8.23.0` (8.23.1): GHSA-37g9-w4hg-h9qr (high).
+- **body-parser@1** override `^1.20.6` → `^1.20.9`: GHSA-27r3-jxmh-p828 (high). **qs** override `^6.16.0` → `^6.16.1` (6.17.1): GHSA-6pq8-jhm2-2vcw. These are the floors from #276.
+- **vite** `^7.3.6` → `^7.3.7` (7.3.8), and **vitest** / **@vitest/ui** `^4.1.11` → `^4.1.12` (`@vitest/mocker` 4.1.12), in `packages/ui`: 1 high and 6 moderate/low advisories.
+
+The lockfile was resolved with pnpm 10 and a 24h `minimumReleaseAge`, so pnpm 11+ (corepack, the Dockerfiles' `npm install -g pnpm`) accepts it.
+
+**Still open (dev-only, moderate, and not Dependabot alerts):**
+- **glob** 7.2.3: GHSA-c6wh-w8c3-cv3g, fixed only in glob >= 14.0.6.
+- **minimatch** 10.2.6: GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4, fixed only in minimatch >= 11.0.8.
+
+Both come from jest 29 (`@abcc/api` devDependencies). jest 29 needs glob 7, and glob 7 reads `Minimatch.set` entries as RegExps, which minimatch 11 replaced with `Matcher` objects. Neither can be forced up without breaking jest. jest 30.5 still uses glob ^13, so it would not clear these either.
+
+### Changed
+
+- **zod 4 migration** (`packages/api`):
+  - `config.ts`: `.default()` values are now numbers. zod 4 no longer runs a default through `.transform()`, and the parsed values are unchanged. The startup error prints with `z.prettifyError()`.
+  - `battle-claw.ts` and `missions.ts` read `ZodError.issues`, because `.errors` was removed. The 400 body keeps its shape: `{ error, details: [{ field, message }] }`.
+  - `execution-logs.ts` (`actionInput`) and `tasks.ts` (`POST /:id/complete` `result`) are now `z.any().optional()`. In zod 4 a bare `z.any()` key is required, and both were optional before.
+- **Behaviour differences a client can see:**
+  - Validation messages are worded differently. For example, `String must contain at least 3 character(s)` is now `Too small: expected string to have >=3 characters`.
+  - `.uuid()` fields reject strings whose version or variant digit is not RFC 9562, such as `00000000-0000-0000-0000-000000000001`. Prisma's `uuid()` ids are v4 and still pass.
+  - Battle Claw's parsed request has `includeZip: false` when the field is omitted. The service only checks whether it is truthy.
+
+---
+
 ## [v0.13.1] - 2026-10-20 (security release)
 
 This release rolls up everything since v0.13.0: the dated entries below, from **v0.13.x security sweep** up to **Agents service requires the API key**. The headline is the last of these, which closes unauthenticated remote code execution on the agents service (roast 2026-08-04, F1). It also includes fixes recorded only in git:
