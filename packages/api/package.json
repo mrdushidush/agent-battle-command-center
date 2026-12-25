@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@abcc/shared": "workspace:*",
-    "@anthropic-ai/sdk": "^0.131.0",
+    "@anthropic-ai/sdk": "^0.137.0",
     "@prisma/client": "^5.9.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.1",
@@ -33,7 +33,7 @@
     "redis": "^4.6.0",
     "socket.io": "^4.8.4",
     "stripe": "^15.0.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "zod": "^4.6.7"
   },
   "devDependencies": {
