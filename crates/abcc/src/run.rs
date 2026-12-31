@@ -18,6 +18,7 @@
 
 use std::io::Write;
 use std::thread;
+use std::time::Duration;
 
 use abcc_core::attempt::Cause;
 use abcc_core::event::{Event, WeightsOutcome};
@@ -35,7 +36,9 @@ use abcc_gate::Measured;
 use abcc_store::{Reconciled, Store};
 use abcc_tui::Theme;
 
+use crate::confirm::Listing;
 use crate::desk::{Desk, VERBS};
+use crate::lock::FleetLock;
 use crate::{AppError, Invocation, cli, confirm, home, ops, pulse, weights};
 
 /// Run one attempt and report where it landed.
@@ -50,6 +53,7 @@ pub fn attempt(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
+    let _lock = FleetLock::take(&ground.home)?;
     let log_path = ground.home.log();
     let mut store = Store::open(&log_path)?;
     let reconciled = store.boot()?;
@@ -199,6 +203,9 @@ fn choose(
     Ok(queued.id)
 }
 
+/// How long a model may take to load before the first token.
+const LOADING: Duration = Duration::from_mins(5);
+
 /// Ask the server what it is holding, decide, and record the answer either way.
 ///
 /// The `Note` is the only place in the run that says which brain answered:
@@ -211,15 +218,30 @@ pub(crate) fn confirm_model(
 ) -> Result<Confirmed, AppError> {
     let asked = ops::model_name(run.model.as_deref())?;
     let base = ops::base_url(run.base_url.as_deref());
-    let listing = confirm::served(&base, ops::api_key().as_deref())?;
-    let verdict = confirm::decide(
-        &asked,
-        ops::fingerprint_for(run.fingerprint.as_deref()).as_deref(),
-        &listing,
-    );
+    let key = ops::api_key();
+    let fingerprint = ops::fingerprint_for(run.fingerprint.as_deref());
+    let mut listing = confirm::served(&base, key.as_deref())?;
+    let mut verdict = confirm::decide(&asked, fingerprint.as_deref(), &listing);
+    let mut beat = None;
+    if matches!(&listing, Listing::Loaded(ids, _) if ids.is_empty()) {
+        // LM Studio loads a model by itself when a request names one, with the
+        // settings its owner saved for it. Only ever from empty: a request that
+        // names a model beside a loaded one makes it load a second.
+        writeln!(out, "model nothing is loaded; asking for {asked}")?;
+        out.flush()?;
+        beat = Some(pulse::take(&base, &asked, key.as_deref(), LOADING));
+        listing = confirm::served(&base, key.as_deref())?;
+        verdict = confirm::decide(&asked, fingerprint.as_deref(), &listing);
+    }
     let note = verdict.note(&asked);
     store.append(Event::Note { text: note.clone() })?;
     writeln!(out, "model {note}")?;
+
+    // Before the pulse, because the pulse is a request that names the model, and
+    // that is what makes LM Studio load it next to the one it already holds.
+    if !verdict.confirmed() {
+        return Err(AppError::Refused(ops::unconfirmed_advice()));
+    }
 
     // B3: `--evict` needs the window the server actually loaded (F818). Without
     // it there is no line to evict at, so it is off and the log says why.
@@ -249,7 +271,8 @@ pub(crate) fn confirm_model(
     // the rate beside it may not. The note reaches the log **before** the
     // refusal, because the reason a run did not start is the most useful thing
     // an otherwise empty log can carry.
-    let beat = pulse::take(&base, &asked, ops::api_key().as_deref());
+    let beat =
+        beat.unwrap_or_else(|| pulse::take(&base, &asked, key.as_deref(), pulse::PULSE_TIMEOUT));
     let beat_note = format!("pulse before the attempt: {beat}");
     store.append(Event::Note {
         text: beat_note.clone(),
@@ -267,13 +290,6 @@ pub(crate) fn confirm_model(
     // in the class of `confirm`, which has evidence behind its veto.
     weights_note(store, &asked, weights::Effort::Cheap, out)?;
 
-    // ⚠ The model verdict is checked first and keeps its own advice. Both are
-    // fatal; that one is more specific, and an operator sent to reload a wedged
-    // server when the real fault is an unconfirmed model reloads the wrong
-    // thing.
-    if !verdict.confirmed() {
-        return Err(AppError::Refused(ops::unconfirmed_advice()));
-    }
     if beat.refuses() {
         return Err(AppError::Refused(pulse::refusal_advice(&beat)));
     }

@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import { newCampaign, take } from '../src/log/campaign';
+import type { Event, Logged } from '../src/log/events';
+import { join } from '../src/log/store';
+import { doingText } from '../src/ui/Feed';
+import { taskPhase } from '../src/war/board';
+import realRun from './real-run.json';
+
+const log = (...events: Event[]) => events.map((event, i): Logged => ({ seq: i + 1, at_ms: 1000 * (i + 1), event }));
+const fold = (events: readonly Logged[]) => {
+  const campaign = newCampaign();
+  for (const e of events) take(campaign, e);
+  return campaign;
+};
+const created: Event = { kind: 'task_created', mission: 1, title: 'a', prompt: 'do a' };
+const started: Event = { kind: 'attempt_started', task: 1 };
+const to = (state: string): Event => ({ kind: 'task_transitioned', task: 1, to: { state } }) as Event;
+const ran = (tool: string, output: string, exit: number | null = null, unmeasured: object | null = null): Event => ({ kind: 'tool_call_ended', attempt: 2, tool, exit, output, unmeasured });
+const lines = (...events: Event[]) => (fold(log(created, started, ...events)).feeds.get(1) ?? []).map(({ text, more, ok }) => ({ text, more, ok }));
+
+describe('the feed', () => {
+  it('tells a real run part by part, and ends with the result', () => {
+    const feed = fold(realRun as unknown as Logged[]).feeds.get(2)!;
+    expect(feed.filter((l) => l.kind === 'part').map((l) => l.text)).toEqual(['Scout looks around', 'Coder gets to work', 'QA reads the change']);
+    expect(feed.filter((l) => l.kind === 'check').map((l) => l.ok)).toEqual([true, true, true]);
+    expect(feed.at(-1)).toMatchObject({ kind: 'end', text: 'Won: every check passed', ok: true });
+    expect(feed.every((l) => l.text.trim())).toBe(true);
+  });
+
+  it('says what a tool did in its own short words', () => {
+    expect(
+      lines(
+        ran('read_file', 'src/lib.rs lines 1-59 of 59\n/// a'),
+        ran('read_file', 'src/lib.rs lines 5-9 of 59\nx'),
+        ran('list_files', '5 entries under . to depth 2\nsrc/'),
+        ran('edit_file', 'edited src/lib.rs: replaced 1 occurrence at line 6; the file now has 29 lines\nlines 5-22 now read:\nfn a() {}'),
+        ran('write_file', 'created src/b.rs (773 bytes, 44 lines)'),
+        ran('bash', '$ cargo test\nexit 101 in 900 ms\n--- stdout ---\nno', 101),
+        ran('edit_file', 'edit_file: old_text appears 5 times', null, { why: 'failed_before_running' }),
+      ),
+    ).toEqual([
+      { text: 'Read src/lib.rs', more: '/// a', ok: null },
+      { text: 'Read src/lib.rs, lines 5 to 9', more: 'x', ok: null },
+      { text: 'Looked into the project: 5 files and folders', more: 'src/', ok: null },
+      { text: 'Changed src/lib.rs', more: 'fn a() {}', ok: null },
+      { text: 'Wrote src/b.rs', more: '', ok: null },
+      { text: '$ cargo test', more: 'exit 101 in 900 ms\n--- stdout ---\nno', ok: false },
+      { text: 'edit_file: old_text appears 5 times', more: '', ok: false },
+    ]);
+  });
+
+  it('does not call a pause a failure', () => {
+    const cancelled: Event = { kind: 'attempt_ended', task: 1, attempt: 2, outcome: { outcome: 'uncertain', why: { why: 'cancelled' } } };
+    expect(lines({ kind: 'control_requested', task: 1, control: { control: 'pause' } }, cancelled, to('holding')).map((l) => l.text)).toEqual([
+      'You pressed Pause',
+      'Paused. The work so far is kept.',
+    ]);
+  });
+});
+
+describe('a command that waits', () => {
+  const asked: Event = { kind: 'permission_asked', task: 1, command: 'npm install x' };
+  const after = (...events: Event[]) => fold(log(created, started, to('engaged'), asked, ...events));
+
+  it('needs the operator until it is answered, and then the answer takes its place', () => {
+    const open = after().tasks.get(1)!;
+    expect(open.asks).toEqual({ seq: 4, command: 'npm install x' });
+    expect(taskPhase(open)).toBe('help');
+    const done = after({ kind: 'permission_answered', task: 1, asked: 4, allowed: false });
+    expect(done.tasks.get(1)!.asks).toBeNull();
+    expect(taskPhase(done.tasks.get(1)!)).toBe('fighting');
+    expect(done.feeds.get(1)!.map((l) => l.text)).toEqual(['You refused: npm install x']);
+  });
+
+  it('ends with the try it belongs to', () => {
+    expect(after({ kind: 'attempt_ended', task: 1, attempt: 2, outcome: { outcome: 'hard_failure' } }).tasks.get(1)!.asks).toBeNull();
+  });
+});
+
+it('remembers what was pressed until it has happened', () => {
+  const pause: Event = { kind: 'control_requested', task: 1, control: { control: 'pause' } };
+  const pressed = [created, started, to('engaged'), pause];
+  expect(fold(log(...pressed)).tasks.get(1)!.ordered).toBe('pause');
+  expect(fold(log(...pressed, to('holding'))).tasks.get(1)!.ordered).toBeNull();
+});
+
+it('puts the pieces of one thought together', () => {
+  expect(join([{ kind: 'thinking', text: 'Let ' }], [{ kind: 'thinking', text: 'me' }, { kind: 'writing', tool: 'bash' }, { kind: 'text', text: 'a' }])).toEqual([
+    { kind: 'thinking', text: 'Let me' },
+    { kind: 'writing', tool: 'bash' },
+    { kind: 'text', text: 'a' },
+  ]);
+});
+
+it('says what runs right now, also when the call was cut off', () => {
+  expect(doingText('bash', '{"command":"cargo test"}')).toBe('$ cargo test');
+  expect(doingText('git', '{"args":["status"]}')).toBe('$ git status');
+  expect(doingText('read_file', '{"path":"src/lib.rs"}')).toBe('read file src/lib.rs');
+  expect(doingText('write_file', '{"path":"src/li')).toBe('write file');
+});

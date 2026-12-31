@@ -28,6 +28,7 @@
 //! for the answer to have moved on to.
 
 use std::io::Write;
+use std::sync::Arc;
 use std::thread;
 
 use abcc_core::event::Event;
@@ -35,11 +36,16 @@ use abcc_core::run::Mode;
 use abcc_core::task::TaskState;
 use abcc_engine::control::InFlight;
 use abcc_engine::openai::OpenAiCompat;
+use abcc_engine::permit::Permit;
+use abcc_engine::provider::Provider;
 use abcc_engine::tools::Tier;
 use abcc_fleet::{Fleet, Grounded, Sortie, StandDown, budget};
 use abcc_store::Store;
+use abcc_web::Live;
 
 use crate::desk::{FleetDesk, ORDERS};
+use crate::live::Tap;
+use crate::lock::FleetLock;
 use crate::{AppError, Invocation, cli, ops, run};
 
 /// Fly attempts until nothing is admissible, and report every one of them.
@@ -54,8 +60,66 @@ pub fn sortie(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
-    let log_path = ground.home.log();
-    let mut store = Store::open(&log_path)?;
+    let _lock = FleetLock::take(&ground.home)?;
+    let ready = prepare(&ground, args, out)?;
+
+    let edge = Edge::default();
+    // Opened here for `run`'s reason: opening a `Store` rebuilds the projection,
+    // which is a write, and doing that underneath a running attempt would be a
+    // second writer doing something much larger than one row.
+    let desk = FleetDesk::open(
+        &ground.home.log(),
+        edge.in_flight.clone(),
+        edge.stand_down.clone(),
+    )?;
+
+    writeln!(
+        out,
+        "\nfleet   one slot at {}, {} attempts per task, on {}\n\
+         control: type one of [{ORDERS}] and press enter\n\
+         \u{26a0} every verb names its task \u{2014} the slot moves, so `slot` says what is on it\n\
+         watch:  abcc watch, in another terminal\n",
+        // The ceiling is printed whether or not it was set, because a capped slot
+        // is otherwise invisible until a role asks for something and is refused
+        // — and the operator reading this line is the one who set it.
+        args.ceiling.unwrap_or(Tier::Exec),
+        budget::ATTEMPTS,
+        ready.model.model
+    )?;
+    out.flush()?;
+    // Detached, and never joined: it blocks on stdin, and on a terminal stdin
+    // does not end. `main` returning is what stops it.
+    thread::spawn(move || desk.serve(std::io::stderr()));
+
+    report(&fly(&ground, args, ready, edge)?, out)
+}
+
+/// What a console gives a sortie: where to publish the task it is on, the flag
+/// that ends it, and, on the web page, who hears the model and who is asked
+/// about a command.
+#[derive(Default)]
+pub(crate) struct Edge {
+    pub in_flight: InFlight,
+    pub stand_down: StandDown,
+    pub live: Option<Arc<Live>>,
+    pub permit: Option<Arc<dyn Permit>>,
+}
+
+/// A log that is in order and a model that is really there.
+pub(crate) struct Ready {
+    store: Store,
+    model: run::Confirmed,
+}
+
+/// Close what an earlier program left open, then ask the model server.
+///
+/// The caller holds the [`FleetLock`]: this closes every open attempt.
+pub(crate) fn prepare(
+    ground: &ops::Ground,
+    args: &cli::Run,
+    out: &mut impl Write,
+) -> Result<Ready, AppError> {
+    let mut store = Store::open(&ground.home.log())?;
     let reconciled = store.boot()?;
     run::report_boot(&reconciled, out)?;
 
@@ -68,61 +132,51 @@ pub fn sortie(
     // Before the board is touched, for the same reason `run` does it here:
     // everything after this point costs real time and would be about the wrong
     // model.
-    let run::Confirmed {
-        model,
-        evict_window,
-    } = run::confirm_model(&mut store, args, out)?;
+    let model = run::confirm_model(&mut store, args, out)?;
+    Ok(Ready { store, model })
+}
 
-    let base = ops::base_url(args.base_url.as_deref());
-    let mut provider = OpenAiCompat::new(&base)?;
+pub(crate) fn fly(
+    ground: &ops::Ground,
+    args: &cli::Run,
+    ready: Ready,
+    edge: Edge,
+) -> Result<Sortie, AppError> {
+    let Ready { mut store, model } = ready;
+    let mut plain = OpenAiCompat::new(&ops::base_url(args.base_url.as_deref()))?;
     if let Some(key) = ops::api_key() {
-        provider = provider.with_api_key(key);
+        plain = plain.with_api_key(key);
     }
-
-    let in_flight = InFlight::default();
-    let stand_down = StandDown::default();
-    // Opened here for `run`'s reason: opening a `Store` rebuilds the projection,
-    // which is a write, and doing that underneath a running attempt would be a
-    // second writer doing something much larger than one row.
-    let desk = FleetDesk::open(&log_path, in_flight.clone(), stand_down.clone())?;
-
-    writeln!(
-        out,
-        "\nfleet   one slot at {}, {} attempts per task, on {model}\n\
-         control: type one of [{ORDERS}] and press enter\n\
-         \u{26a0} every verb names its task \u{2014} the slot moves, so `slot` says what is on it\n\
-         watch:  abcc watch, in another terminal\n",
-        // The ceiling is printed whether or not it was set, because a capped slot
-        // is otherwise invisible until a role asks for something and is refused
-        // — and the operator reading this line is the one who set it.
-        args.ceiling.unwrap_or(Tier::Exec),
-        budget::ATTEMPTS
-    )?;
-    out.flush()?;
-    // Detached, and never joined: it blocks on stdin, and on a terminal stdin
-    // does not end. `main` returning is what stops it.
-    thread::spawn(move || desk.serve(std::io::stderr()));
+    let provider: Box<dyn Provider> = match edge.live {
+        Some(live) => Box::new(Tap {
+            inner: plain,
+            live,
+            secrets: ops::secrets(),
+        }),
+        None => Box::new(plain),
+    };
 
     let mut fleet = Fleet::new(
         &mut store,
         &ground.repo,
-        &provider,
-        model,
+        provider.as_ref(),
+        model.model,
         ground.home.worktrees(),
     )
     .limits(abcc_engine::turn::Limits {
-        evict_window,
+        evict_window: model.evict_window,
         ..run::limits_for(args)
     })
     .secrets(ops::secrets())
-    .in_flight(in_flight)
-    .stand_down(stand_down);
+    .in_flight(edge.in_flight)
+    .stand_down(edge.stand_down);
     if let Some(ceiling) = args.ceiling {
         fleet = fleet.ceiling(ceiling);
     }
-    let flown = fleet.sortie()?;
-
-    report(&flown, out)
+    if let Some(permit) = edge.permit {
+        fleet = fleet.permit(permit);
+    }
+    Ok(fleet.sortie()?)
 }
 
 /// Every attempt, then why the sortie came down.
@@ -130,7 +184,7 @@ pub fn sortie(
 /// 🚨 The attempts are printed in full and **before** the summary, for the
 /// reason the gate's rungs are printed before their headline: a summary read
 /// first is a summary that gets believed.
-fn report(sortie: &Sortie, out: &mut impl Write) -> Result<(), AppError> {
+pub(crate) fn report(sortie: &Sortie, out: &mut impl Write) -> Result<(), AppError> {
     for landed in &sortie.flown {
         run::report(landed, out)?;
     }

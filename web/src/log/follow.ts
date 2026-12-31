@@ -5,13 +5,15 @@
  * stream is read by hand. A connection that ends is taken up again from the
  * last event that arrived.
  */
-import type { Logged } from './events';
+import type { Logged, Order, Piece, Status } from './events';
 
 export interface Listener {
   /** A block of events, in order */
   events: (events: Logged[]) => void;
   /** Everything up to here had already happened */
   live: () => void;
+  /** What is only true now: it is not in the log */
+  now: (news: { status: Status } | { turn: number } | { said: Piece[] }) => void;
   /** The connection is gone; null when it is back */
   trouble: (text: string | null) => void;
 }
@@ -81,6 +83,7 @@ export function follow(key: string, listener: Listener, onAbout: (about: About) 
       for (const { name, data } of push(value)) {
         if (name === 'message') events.push(data as Logged);
         else if (name === 'live') live = true;
+        else if (name === 'status' || name === 'turn' || name === 'said') listener.now({ [name]: data } as Parameters<Listener['now']>[0]);
         else if (name === 'trouble') throw new Error(String(data));
       }
       if (events.length) {
@@ -104,4 +107,14 @@ export function follow(key: string, listener: Listener, onAbout: (about: About) 
     }
   })();
   return () => stop.abort();
+}
+
+/** Presses a button. The answer is why it did not work, or null. */
+export async function send(order: Order): Promise<string | null> {
+  try {
+    const answer = await fetch('/api/order', { method: 'POST', headers: { Authorization: `Bearer ${readKey()}` }, body: JSON.stringify(order) });
+    return answer.ok ? null : (await answer.text()) || `That did not work (${answer.status}).`;
+  } catch {
+    return 'abcc serve is not running, so nothing was changed.';
+  }
 }

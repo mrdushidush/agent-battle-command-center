@@ -352,11 +352,14 @@ pub fn check(
     // whatever script asked it. `harness/scripts/ping.sh` exits 1 on this same
     // condition, and two health checks on one box disagreeing is worse than
     // either answer alone.
-    let beat = pulse::take(&base, &asked, api_key().as_deref());
-    writeln!(out, "pulse       {beat}")?;
+    //
+    // Only of a confirmed model: naming another one makes LM Studio load it, and
+    // a check must not put a second model on the card.
     if !verdict.confirmed() {
         return Err(AppError::Refused(unconfirmed_advice()));
     }
+    let beat = pulse::take(&base, &asked, api_key().as_deref(), pulse::PULSE_TIMEOUT);
+    writeln!(out, "pulse       {beat}")?;
     if beat.refuses() {
         return Err(AppError::Refused(pulse::refusal_advice(&beat)));
     }

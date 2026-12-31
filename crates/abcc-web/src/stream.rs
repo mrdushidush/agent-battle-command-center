@@ -6,13 +6,26 @@
 //!
 //! event: live                 everything before this had already happened
 //! data: 41
+//!
+//! event: status               whether this server has a run going, and what went
+//! data: {"running":true,…}    wrong with the last one
+//!
+//! event: turn                 the model starts on something new
+//! data: 7
+//!
+//! event: said                 what it is writing, piece by piece
+//! data: [{"kind":"thinking","text":"…"}]
 //! ```
+//!
+//! The last three are not on the log: they are only true now. In one block they
+//! come before the events, so a command's text is there when its start arrives.
 //!
 //! The `live` mark is what lets a page tell history from news: it can build up
 //! the past at once, and play a sound only for what happens from here on.
 
 use std::fmt::Write as _;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,6 +38,8 @@ use tokio::sync::mpsc;
 
 use abcc_core::seq::Seq;
 use abcc_store::Store;
+
+use crate::live::{Live, Seen};
 
 /// Events per read. The whole page goes out in one piece.
 const PAGE: usize = 256;
@@ -47,9 +62,9 @@ impl Stream for Pages {
 }
 
 /// Everything after `since`, and then everything that comes.
-pub(crate) fn follow(store: Store, since: Seq) -> Response {
+pub(crate) fn follow(store: Store, since: Seq, now: Arc<Live>) -> Response {
     let (send, receive) = mpsc::channel(IN_HAND);
-    thread::spawn(move || read(&store, since, &send));
+    thread::spawn(move || read(&store, since, &now, &send));
     (
         [(header::CONTENT_TYPE, "text/event-stream")],
         Body::from_stream(Pages(receive)),
@@ -58,10 +73,12 @@ pub(crate) fn follow(store: Store, since: Seq) -> Response {
 }
 
 /// Runs until the page is closed, which it notices by its own channel.
-fn read(store: &Store, mut at: Seq, send: &mpsc::Sender<Bytes>) {
+fn read(store: &Store, mut at: Seq, now: &Live, send: &mpsc::Sender<Bytes>) {
     let mut live = false;
+    let mut seen = Seen::default();
     let mut last = Instant::now();
     while !send.is_closed() {
+        let mut text = now.news(&mut seen);
         let page = match store.read_from(at, PAGE) {
             Ok(page) => page,
             Err(e) => {
@@ -72,7 +89,6 @@ fn read(store: &Store, mut at: Seq, send: &mpsc::Sender<Bytes>) {
                 return;
             }
         };
-        let mut text = String::new();
         for logged in &page {
             // An event came out of the log as JSON, so it goes back into it.
             let Ok(json) = serde_json::to_string(logged) else {

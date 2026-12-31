@@ -67,7 +67,7 @@ pub enum Command {
     /// The reader, over the durable log.
     Watch { theme: Theme },
     /// The web screen, over the same log. Runs until it is stopped.
-    Serve { port: u16, open: bool },
+    Serve { port: u16, open: bool, run: Run },
     /// The model-confirmation check on its own.
     Check {
         model: Option<String>,
@@ -588,7 +588,7 @@ fn watch_args(args: &mut Vec<String>) -> Result<Command, CliError> {
     Ok(Command::Watch { theme })
 }
 
-/// The web screen's two choices.
+/// The web screen's choices, and the model its runs use.
 fn serve_args(args: &mut Vec<String>) -> Result<Command, CliError> {
     let port = match take_flag(args, "--port")? {
         None => abcc_web::DEFAULT_PORT,
@@ -597,8 +597,14 @@ fn serve_args(args: &mut Vec<String>) -> Result<Command, CliError> {
         })?,
     };
     let open = !take_switch(args, "--no-open");
+    let run = Run {
+        model: take_flag(args, "--model")?,
+        base_url: take_flag(args, "--url")?,
+        fingerprint: take_flag(args, "--fingerprint")?,
+        ..Run::default()
+    };
     no_positionals(args, "serve")?;
-    Ok(Command::Serve { port, open })
+    Ok(Command::Serve { port, open, run })
 }
 
 /// Remove `--flag value` wherever it appears and return the value.

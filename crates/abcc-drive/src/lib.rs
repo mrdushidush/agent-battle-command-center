@@ -58,6 +58,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Event, Logged};
@@ -68,6 +69,7 @@ use abcc_core::seq::{AttemptId, CheckpointId, PromptId, TaskId, UnitId};
 use abcc_core::task::{AbortReason, Command, Refused, RequeueReason, TaskState};
 use abcc_engine::control::{ControlPoint, Keep, Watch};
 use abcc_engine::head::Head;
+use abcc_engine::permit::Permit;
 use abcc_engine::provider::{Body, Provider, Schema};
 use abcc_engine::tools::Tier;
 use abcc_engine::turn::{Limits, NoTools, PhaseEnded, PhaseReport, Tools, TurnLoop};
@@ -222,6 +224,8 @@ pub struct Driver<'a> {
     /// configured *off* by an omitted builder call is the shape of control that
     /// protects only the paths somebody remembered.
     secrets: Secrets,
+    /// Who is asked about a command that is not on the known list.
+    permit: Option<Arc<dyn Permit>>,
     /// 🚨 **F646: the prompt a `redirect` named, carried into both briefs.**
     ///
     /// The operator stopped an attempt and said what to do instead. `Cause::Edit`
@@ -261,6 +265,7 @@ impl<'a> Driver<'a> {
             retry_available: false,
             ceiling: Tier::Exec,
             secrets: Secrets::default(),
+            permit: None,
             redirect: None,
         }
     }
@@ -302,6 +307,14 @@ impl<'a> Driver<'a> {
     #[must_use]
     pub fn ceiling(mut self, ceiling: Tier) -> Driver<'a> {
         self.ceiling = ceiling;
+        self
+    }
+
+    /// Ask before a command that is not on the known list runs. Without this
+    /// every command runs.
+    #[must_use]
+    pub fn permit(mut self, permit: Option<Arc<dyn Permit>>) -> Driver<'a> {
+        self.permit = permit;
         self
     }
 
@@ -704,17 +717,14 @@ impl<'a> Driver<'a> {
     fn open_workspace(&mut self, row: &TaskRow, cause: &Cause, watch: Watch) -> Result<Opened> {
         let forked = self.fork_point(row.id, cause)?;
         let continues = forked.as_ref().and_then(|f| f.continues);
-        let (taken, measured_from, began) = match forked {
-            Some(forked) => {
-                let measured_from = self.began(row.id, cause, &forked.at, true)?;
-                let began = self.began(row.id, cause, &forked.at, false)?;
-                (forked.at, measured_from, began)
-            }
-            None => {
-                let taken = self.checkpoint(row, "before")?;
-                let sha = taken.sha.clone();
-                (taken, sha.clone(), sha)
-            }
+        let (taken, measured_from, began) = if let Some(forked) = forked {
+            let measured_from = self.began(row.id, cause, &forked.at, true)?;
+            let began = self.began(row.id, cause, &forked.at, false)?;
+            (forked.at, measured_from, began)
+        } else {
+            let taken = self.checkpoint(row, "before")?;
+            let sha = taken.sha.clone();
+            (taken, sha.clone(), sha)
         };
 
         fs::create_dir_all(&self.worktrees).map_err(|source| DriveError::Io {
@@ -742,6 +752,9 @@ impl<'a> Driver<'a> {
             .watching(watch.clone());
         if let Some(toolchain) = self.toolchain {
             workspace = workspace.with_toolchain(toolchain);
+        }
+        if let Some(permit) = &self.permit {
+            workspace = workspace.asking(Arc::clone(permit));
         }
 
         Ok(Opened {

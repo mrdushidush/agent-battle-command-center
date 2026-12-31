@@ -2,7 +2,8 @@
  * From the log to what is going on. A plain fold: the same events always give
  * the same campaign, whether they arrive live or all at once.
  */
-import type { AttemptPhase, Event, Logged, TaskState } from './events';
+import type { AttemptPhase, Control, Event, Logged, TaskState } from './events';
+import { type Line, tell } from './feed';
 
 export interface Check {
   name: string;
@@ -30,6 +31,10 @@ export interface TaskView {
   /** What the attempt ended with, when it was no success */
   trouble: string;
   question: string;
+  /** A command that waits for a yes or no */
+  asks: { seq: number; command: string } | null;
+  /** What the operator pressed, until it has happened */
+  ordered: Control['control'] | null;
   /** The commit, once the work is on the branch */
   landed: string;
   createdAt: number;
@@ -50,9 +55,11 @@ export interface Campaign {
   tasks: Map<number, TaskView>;
   /** Which task an attempt belongs to */
   attempts: Map<number, number>;
+  /** What happened to each task, oldest first. These grow in place. */
+  feeds: Map<number, Line[]>;
 }
 
-export const newCampaign = (): Campaign => ({ seq: 0, tasks: new Map(), attempts: new Map() });
+export const newCampaign = (): Campaign => ({ seq: 0, tasks: new Map(), attempts: new Map(), feeds: new Map() });
 
 const OVER: readonly TaskState['state'][] = ['accomplished', 'failed', 'aborted'];
 export const isOver = (t: TaskView) => OVER.includes(t.state);
@@ -81,13 +88,14 @@ export function editedCode(tool: string, output = ''): { file: string; text: str
  * Takes one event in. The campaign is changed in place; the answer is the code
  * this event brought, if any. An event that was already taken changes nothing.
  */
-export function take(campaign: Campaign, { seq, at_ms, event }: Logged): Written | null {
+export function take(campaign: Campaign, logged: Logged): Written | null {
+  const { seq, at_ms, event } = logged;
   if (seq <= campaign.seq) return null;
   campaign.seq = seq;
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', landed: '', createdAt: at_ms, startedAt: null, finishedAt: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', createdAt: at_ms, startedAt: null, finishedAt: null,
     });
     return null;
   }
@@ -97,7 +105,11 @@ export function take(campaign: Campaign, { seq, at_ms, event }: Logged): Written
   // a new object for each change, so that a list can tell what to draw again
   const task = { ...before };
   campaign.tasks.set(task.id, task);
-  return change(campaign, task, seq, at_ms, event);
+  const written = change(campaign, task, seq, at_ms, event);
+  let feed = campaign.feeds.get(task.id);
+  if (!feed) campaign.feeds.set(task.id, (feed = []));
+  tell(feed, logged, task.tries);
+  return written;
 }
 
 function change(campaign: Campaign, task: TaskView, seq: number, now: number, event: Event): Written | null {
@@ -112,10 +124,11 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       if (task.state === 'queued') Object.assign(task, { startedAt: null, finishedAt: null });
       if (task.state !== 'awaiting_orders') task.question = '';
       if (isOver(task)) task.finishedAt ??= now;
+      if (!isRunning(task)) task.ordered = null;
       break;
     case 'attempt_started':
       campaign.attempts.set(seq, task.id);
-      Object.assign(task, { tries: task.tries + 1, steps: 0, wrote: '', checks: [], trouble: '', phase: null, startedAt: now, finishedAt: null });
+      Object.assign(task, { tries: task.tries + 1, steps: 0, wrote: '', checks: [], trouble: '', asks: null, ordered: null, phase: null, startedAt: now, finishedAt: null });
       break;
     case 'attempt_phase_entered':
       task.phase = event.phase;
@@ -138,11 +151,21 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
     case 'attempt_ended': {
       const { outcome, rung, why } = event.outcome;
       task.finishedAt = now;
+      task.asks = null;
       task.trouble = outcome === 'success' ? '' : (rung ?? why?.why ?? outcome).replaceAll('_', ' ');
       break;
     }
     case 'operator_prompted':
       task.question = event.question;
+      break;
+    case 'permission_asked':
+      task.asks = { seq, command: event.command };
+      break;
+    case 'permission_answered':
+      if (task.asks?.seq === event.asked) task.asks = null;
+      break;
+    case 'control_requested':
+      if (isRunning(task)) task.ordered = event.control.control;
       break;
     case 'change_landed':
       task.landed = event.change;

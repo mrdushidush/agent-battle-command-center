@@ -35,6 +35,7 @@
 
 use std::io::Write;
 
+mod ask;
 pub mod breaker;
 pub mod chat;
 pub mod cli;
@@ -46,11 +47,14 @@ pub mod fun;
 pub mod home;
 pub mod land;
 mod line_editor;
+mod live;
+mod lock;
 pub mod ops;
 mod paint;
 pub mod pulse;
 pub mod replay;
 pub mod run;
+mod runner;
 pub mod serve;
 pub mod takeover;
 pub mod weights;
@@ -155,7 +159,7 @@ pub fn dispatch(invocation: &Invocation, out: &mut impl Write) -> Result<(), App
             breaker::report(invocation, model.as_deref(), base_url.as_deref(), out)
         }
         Command::Watch { theme } => ops::watch(invocation, *theme),
-        Command::Serve { port, open } => serve::serve(invocation, *port, *open, out),
+        Command::Serve { port, open, run } => serve::serve(invocation, *port, *open, run, out),
         Command::Paint(args) => paint::paint(invocation, args, out),
         Command::Check {
             model,

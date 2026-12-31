@@ -47,6 +47,7 @@ pub mod evict;
 pub mod head;
 pub mod openai;
 pub mod patch;
+pub mod permit;
 pub mod provider;
 pub mod scripted;
 pub mod tools;

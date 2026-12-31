@@ -233,6 +233,13 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
         Event::OperatorSaid { attempt, text } => {
             format!("{attempt} · operator said · {}", clip(text.as_str()))
         }
+        Event::PermissionAsked { command, .. } => {
+            format!("asks to run ({}) · {}", logged.seq, clip(command.as_str()))
+        }
+        Event::PermissionAnswered { asked, allowed, .. } => {
+            let said = if *allowed { "allowed" } else { "refused" };
+            format!("operator {said} the command asked at {asked}")
+        }
         Event::ControlRequested { control, .. } => format!("operator: {}", control_text(control)),
         Event::ControlApplied { control, .. } => format!("applied: {}", control_text(control)),
         Event::LivenessMark { note, .. } => format!("alive · {}", clip(note)),

@@ -46,6 +46,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use abcc_core::outcome::{Reading, Why};
@@ -58,6 +59,7 @@ use crate::child::{Finished, Spawn, ToolChild};
 use crate::control::Watch;
 use crate::edit;
 use crate::patch::{self, Patch};
+use crate::permit::{self, Answer, Permit};
 use crate::provider::ToolCall;
 use crate::tools::{Confinement, Denied, ToolSpec, destructive_git};
 use crate::turn::{ToolResult, Tools};
@@ -275,6 +277,7 @@ pub struct Workspace {
     toolchain: Option<Toolchain>,
     watch: Watch,
     budget: Duration,
+    permit: Option<Arc<dyn Permit>>,
 }
 
 impl Workspace {
@@ -295,6 +298,7 @@ impl Workspace {
             toolchain,
             watch: Watch::detached(),
             budget: DEFAULT_EXEC_BUDGET,
+            permit: None,
         })
     }
 
@@ -304,6 +308,35 @@ impl Workspace {
     pub fn watching(mut self, watch: Watch) -> Workspace {
         self.watch = watch;
         self
+    }
+
+    /// Ask before running a command that is not on the known list. Without this
+    /// every command runs, which is what a run nobody watches needs.
+    #[must_use]
+    pub fn asking(mut self, permit: Arc<dyn Permit>) -> Workspace {
+        self.permit = Some(permit);
+        self
+    }
+
+    /// Whether `command` may run, or the sentence the model gets instead.
+    fn permitted(&self, command: &str) -> Result<(), String> {
+        let Some(permit) = &self.permit else {
+            return Ok(());
+        };
+        if permit::is_known(command, &self.root) {
+            return Ok(());
+        }
+        match permit.ask(command, &self.watch) {
+            Answer::Allowed => Ok(()),
+            Answer::Refused => Err(format!(
+                "the operator said no to this command, so it did not run: {command}\n\
+                 Do not try it again in another form. Do the task without it, or say what you \
+                 need it for in your answer."
+            )),
+            Answer::Stopped => Err(format!(
+                "the operator stopped the attempt before this command ran: {command}"
+            )),
+        }
     }
 
     /// Override the detected profile — a workspace whose witness file is missing,
@@ -860,6 +893,7 @@ impl Workspace {
     fn bash(&self, raw: &str) -> Result<ToolResult, String> {
         let args: BashArgs = parse(raw, "bash")?;
         not_destructive(&args.command)?;
+        self.permitted(&args.command)?;
         let budget = args.timeout_ms.map_or(self.budget, |ms| {
             Duration::from_millis(ms).min(MAX_EXEC_BUDGET)
         });
@@ -889,6 +923,7 @@ impl Workspace {
         // through one tool and not through the other (F422).
         let line = format!("git {}", args.args.join(" "));
         not_destructive(&line)?;
+        self.permitted(&line)?;
         Ok(self.exec("git", &args.args, &line, self.budget))
     }
 
@@ -924,6 +959,7 @@ impl Workspace {
                 .map(ToOwned::to_owned),
         );
         let display = format!("{} {}", command[0], argv.join(" "));
+        self.permitted(display.trim())?;
         let mut result = self.exec(command[0], &argv, &display, self.budget);
 
         // 🚨 **A conjunction, in order, and the first refusal ends it** — the

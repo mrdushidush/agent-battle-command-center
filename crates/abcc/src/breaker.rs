@@ -43,7 +43,18 @@ pub fn report(
     let pulse = match ops::model_name(model) {
         Ok(model) => {
             let base = ops::base_url(url);
-            pulse::take(&base, &model, ops::api_key().as_deref())
+            let key = ops::api_key();
+            // Not of a model the server does not hold: LM Studio would load it,
+            // next to the one it has. A listing that fails says nothing about
+            // that, and the pulse then reports what is wrong.
+            let held = confirm::served(&base, key.as_deref()).map_or(true, |listing| {
+                confirm::decide(&model, ops::fingerprint_for(None).as_deref(), &listing).confirmed()
+            });
+            if held {
+                pulse::take(&base, &model, key.as_deref(), pulse::PULSE_TIMEOUT)
+            } else {
+                Pulse::NotTaken
+            }
         }
         // 🚨 An unnamed model is a refusal everywhere a run is about to spend
         // real time. Here it is `NotTaken` instead: the population half is still
@@ -68,7 +79,7 @@ pub fn write_report(report: &Report, out: &mut impl Write) -> Result<(), AppErro
         Pulse::Answered { .. } => {}
         Pulse::NotTaken => writeln!(
             out,
-            "         \u{25b6} name a model (--model, or {}) to ask the server for one token",
+            "         \u{25b6} name the model that is loaded (--model, or {}) to ask it for one token",
             confirm::MODEL_ENV
         )?,
         // F539's sentence, at the only place it can be said usefully.

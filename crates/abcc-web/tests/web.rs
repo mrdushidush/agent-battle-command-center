@@ -1,19 +1,38 @@
 //! The web edge against a real socket: who gets in, and what they read.
 
 use std::io::{BufRead, BufReader};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use abcc_core::event::{Event, Logged};
 use abcc_store::Store;
-use abcc_web::{Config, bind, key, link, serve};
+use abcc_web::{Config, Crew, Live, Order, Piece, Status, bind, key, link, serve};
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use tempfile::TempDir;
 
 const KEY: &str = "a-key-for-tests";
 
+/// Writes the orders down, and refuses to stop anything.
+#[derive(Default)]
+struct Clerk(Mutex<Vec<Order>>);
+
+impl Crew for Clerk {
+    fn order(&self, order: Order) -> Result<(), String> {
+        let refused = matches!(order, Order::Stop { .. });
+        self.0.lock().expect("lock").push(order);
+        if refused {
+            Err("nothing to stop".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 struct Server {
     home: TempDir,
+    live: Arc<Live>,
+    clerk: Arc<Clerk>,
     port: u16,
     client: Client,
 }
@@ -24,15 +43,20 @@ impl Server {
         let log = home.path().join("log.sqlite");
         let listener = bind(0).expect("a free port");
         let port = listener.local_addr().expect("address").port();
+        let (live, clerk) = (Arc::<Live>::default(), Arc::<Clerk>::default());
         let config = Config {
             log,
             repo: "demo".to_owned(),
             version: "0.0.0".to_owned(),
             key: KEY.to_owned(),
+            live: Arc::clone(&live),
+            crew: Arc::clone(&clerk) as Arc<dyn Crew>,
         };
         thread::spawn(move || serve(listener, config));
         Server {
             home,
+            live,
+            clerk,
             port,
             client: Client::builder()
                 .timeout(Duration::from_secs(10))
@@ -74,8 +98,18 @@ impl Server {
 struct Lines(BufReader<Response>);
 
 impl Lines {
-    /// The next block that is not a heartbeat.
+    /// The next block of the log: no heartbeat, and nothing that is only true now.
     fn next(&mut self) -> String {
+        loop {
+            let block = self.any();
+            if !["status", "turn", "said"].contains(&name(&block)) {
+                return block;
+            }
+        }
+    }
+
+    /// The next block that is not a heartbeat.
+    fn any(&mut self) -> String {
         let mut block = String::new();
         loop {
             let mut line = String::new();
@@ -101,6 +135,13 @@ impl Lines {
         };
         (logged.seq.get(), text)
     }
+}
+
+fn name(block: &str) -> &str {
+    block
+        .strip_prefix("event: ")
+        .and_then(|rest| rest.lines().next())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -209,4 +250,96 @@ fn a_key_is_made_once_and_a_broken_one_is_replaced() {
     assert_eq!(second.len(), 64);
     assert_ne!(second, first);
     assert_eq!(link(4620, "abc"), "http://127.0.0.1:4620/#key=abc");
+}
+
+#[test]
+fn a_page_hears_what_is_going_on_now_and_one_that_comes_later_hears_it_from_the_start() {
+    let server = Server::start();
+    let mut early = server.follow(0);
+    assert_eq!(
+        early.any(),
+        "event: status\ndata: {\"running\":false,\"trouble\":null}\n"
+    );
+    assert_eq!(early.any(), "event: turn\ndata: 0\n");
+    assert_eq!(name(&early.any()), "live");
+
+    server.live.status(Status {
+        running: true,
+        trouble: None,
+    });
+    assert_eq!(
+        early.any(),
+        "event: status\ndata: {\"running\":true,\"trouble\":null}\n"
+    );
+    server.live.turn();
+    for text in ["Let me ", "look.\n\nAt it"] {
+        server.live.say(Piece::Thinking {
+            text: text.to_owned(),
+        });
+    }
+    server.live.say(Piece::Call {
+        tool: "bash".to_owned(),
+        arguments: "{}".to_owned(),
+    });
+
+    let mut late = server.follow(0);
+    assert_eq!(name(&late.any()), "status");
+    assert_eq!(late.any(), "event: turn\ndata: 1\n");
+    assert_eq!(
+        late.any(),
+        "event: said\ndata: [{\"kind\":\"thinking\",\"text\":\"Let me look.\\n\\nAt it\"},\
+         {\"kind\":\"call\",\"tool\":\"bash\",\"arguments\":\"{}\"}]\n"
+    );
+}
+
+#[test]
+fn a_button_reaches_the_crew_and_its_refusal_reaches_the_page() {
+    let server = Server::start();
+    let press = |body: &str| {
+        server
+            .client
+            .post(format!("http://127.0.0.1:{}/api/order", server.port))
+            .header("Authorization", format!("Bearer {KEY}"))
+            .body(body.to_owned())
+    };
+    let sent = |request: RequestBuilder| {
+        let answer = request.send().expect("answer");
+        (answer.status().as_u16(), answer.text().expect("text"))
+    };
+
+    assert_eq!(sent(press(r#"{"order":"start"}"#)).0, 204);
+    assert_eq!(
+        sent(press(
+            r#"{"order":"redirect","task":3,"prompt":"use a map"}"#
+        ))
+        .0,
+        204
+    );
+    assert_eq!(
+        sent(press(r#"{"order":"stop","task":3}"#)),
+        (409, "nothing to stop".to_owned())
+    );
+    assert_eq!(sent(press(r#"{"order":"launch"}"#)).0, 400);
+    assert_eq!(sent(press("")).0, 400);
+
+    // Nobody else's page, and nobody without the key.
+    let foreign = press(r#"{"order":"start"}"#).header("Origin", "https://example.test");
+    assert_eq!(sent(foreign).0, 403);
+    let keyless = server
+        .client
+        .post(format!("http://127.0.0.1:{}/api/order", server.port))
+        .body(r#"{"order":"start"}"#);
+    assert_eq!(sent(keyless).0, 401);
+
+    assert_eq!(
+        *server.clerk.0.lock().expect("lock"),
+        [
+            Order::Start,
+            Order::Redirect {
+                task: 3,
+                prompt: "use a map".to_owned()
+            },
+            Order::Stop { task: 3 },
+        ]
+    );
 }

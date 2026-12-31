@@ -1,8 +1,9 @@
 /** The one campaign this page shows, and who wants to hear about it. */
 import { useSyncExternalStore } from 'react';
 import { type Campaign, type TaskView, type Written, newCampaign, take } from './campaign';
-import { type About, follow, readKey } from './follow';
-import type { Logged } from './events';
+import { type About, type Listener, follow, readKey } from './follow';
+import type { Logged, Piece, Status } from './events';
+import type { Line } from './feed';
 
 export interface Snapshot {
   tasks: readonly TaskView[];
@@ -10,17 +11,47 @@ export interface Snapshot {
   /** False while the past is still arriving */
   live: boolean;
   trouble: string | null;
+  status: Status;
 }
+
+/** What the model is writing this moment */
+export interface Voice {
+  pieces: readonly Piece[];
+  /** The tool that runs right now, and what it was given */
+  doing: { tool: string; arguments: string } | null;
+}
+
+function store<T>(first: T) {
+  let now = first;
+  const listeners = new Set<() => void>();
+  const subscribe = (tell: () => void) => {
+    listeners.add(tell);
+    return () => void listeners.delete(tell);
+  };
+  const get = () => now;
+  return {
+    get,
+    subscribe,
+    set(next: T) {
+      now = next;
+      for (const tell of listeners) tell();
+    },
+    use: () => useSyncExternalStore(subscribe, get),
+  };
+}
+
+const IDLE: Status = { running: false, trouble: null };
+const SILENT: Voice = { pieces: [], doing: null };
 
 let campaign: Campaign = newCampaign();
-let snapshot: Snapshot = { tasks: [], about: null, live: false, trouble: null };
-const listeners = new Set<() => void>();
+const page = store<Snapshot>({ tasks: [], about: null, live: false, trouble: null, status: IDLE });
+/** Apart from the page: words come ten times a second, and only the feed shows them */
+const voice = store<Voice>(SILENT);
 const writers = new Set<(w: Written) => void>();
+/** Calls that were written and have not run yet */
+let calls: { tool: string; arguments: string }[] = [];
 
-function publish(change: Partial<Snapshot>) {
-  snapshot = { ...snapshot, ...change };
-  for (const tell of listeners) tell();
-}
+const publish = (change: Partial<Snapshot>) => page.set({ ...page.get(), ...change });
 
 export function takeAll(events: readonly Logged[]) {
   // Of the past only the last code of each task is worth firing
@@ -28,29 +59,65 @@ export function takeAll(events: readonly Logged[]) {
   for (const event of events) {
     const written = take(campaign, event);
     if (written) code.set(written.task, written);
+    const { kind } = event.event;
+    if (kind === 'tool_call_started') voice.set({ ...voice.get(), doing: calls.shift() ?? { tool: event.event.tool, arguments: '' } });
+    else if (kind === 'tool_call_ended' || kind === 'attempt_ended') voice.set({ ...voice.get(), doing: null });
   }
   publish({ tasks: [...campaign.tasks.values()] });
   for (const written of code.values()) for (const tell of writers) tell(written);
 }
 
+/** Puts pieces after each other; words of one kind become one piece */
+export function join(before: readonly Piece[], more: readonly Piece[]): Piece[] {
+  const all = [...before];
+  for (const piece of more) {
+    const last = all.at(-1);
+    if (last && 'text' in last && 'text' in piece && last.kind === piece.kind) all[all.length - 1] = { ...last, text: last.text + piece.text };
+    else all.push(piece);
+  }
+  return all;
+}
+
+const hear: Listener['now'] = (news) => {
+  if ('status' in news) publish({ status: news.status });
+  else if ('turn' in news) {
+    calls = [];
+    voice.set({ ...voice.get(), pieces: [] });
+  } else {
+    calls.push(...news.said.filter((p) => p.kind === 'call'));
+    voice.set({ ...voice.get(), pieces: join(voice.get().pieces, news.said) });
+  }
+};
+
 /** Starts to follow the server; the answer stops it */
 export function connect(): () => void {
   campaign = newCampaign();
+  voice.set(SILENT);
   return follow(
     readKey(),
-    { events: takeAll, live: () => publish({ live: true }), trouble: (trouble) => publish({ trouble }) },
+    {
+      events: takeAll,
+      live: () => publish({ live: true }),
+      now: hear,
+      trouble: (trouble) => {
+        // without a connection no button can reach the run
+        publish(trouble ? { trouble, status: IDLE } : { trouble });
+        if (trouble) voice.set(SILENT);
+      },
+    },
     (about) => publish({ about }),
   );
 }
 
-export const current = () => snapshot;
-export function subscribe(tell: () => void) {
-  listeners.add(tell);
-  return () => void listeners.delete(tell);
-}
+export const current = page.get;
+export const { subscribe } = page;
+export const useCampaign = page.use;
+export const useVoice = voice.use;
+/** What happened to a task. The list grows in place, so read it again when the task changes. */
+export const feedOf = (task: number): readonly Line[] => campaign.feeds.get(task) ?? [];
+
 /** Hears about code the moment it is written */
 export function onWritten(tell: (w: Written) => void) {
   writers.add(tell);
   return () => void writers.delete(tell);
 }
-export const useCampaign = () => useSyncExternalStore(subscribe, current);

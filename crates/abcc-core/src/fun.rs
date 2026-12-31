@@ -507,6 +507,8 @@ pub const fn in_flight(event: &Event) -> bool {
         | Event::WorktreeOpened { .. }
         | Event::WorktreeClosed { .. }
         | Event::OperatorPrompted { .. }
+        | Event::PermissionAsked { .. }
+        | Event::PermissionAnswered { .. }
         | Event::LivenessMark { .. }
         | Event::PhaseNudged { .. }
         | Event::ControlApplied { .. }

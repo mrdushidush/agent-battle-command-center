@@ -47,6 +47,7 @@ const busy = (p: Phase) => p === 'moving' || p === 'fighting' || p === 'testing'
 export const isActive = (t: WarTask) => busy(t.phase);
 
 export function taskPhase(task: TaskView): Phase {
+  if (task.asks) return 'help';
   switch (task.state) {
     case 'deployed':
       return 'moving';

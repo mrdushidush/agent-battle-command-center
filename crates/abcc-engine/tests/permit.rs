@@ -1,0 +1,173 @@
+//! Which commands run without a question, and what happens to the others.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use abcc_engine::control::{ControlPoint, Watch};
+use abcc_engine::permit::{Answer, Permit, is_known};
+use abcc_engine::provider::ToolCall;
+use abcc_engine::tools::TOOLS;
+use abcc_engine::{ToolResult, Tools, Workspace};
+
+fn known(command: &str) -> bool {
+    is_known(command, Path::new(r"\\?\D:\work\t1-2"))
+}
+
+#[test]
+fn reading_building_and_testing_needs_no_question() {
+    for command in [
+        "ls -la src",
+        "cat src/lib.rs | head -20",
+        "cargo test",
+        "cargo test clamp -- --nocapture 2>&1 | tail -30",
+        "cargo fmt --all && cargo clippy --all-targets -- -D warnings",
+        "cd src && ls",
+        "cd /d/work/t1-2 && cargo check",
+        r#"cd "D:\work\t1-2" && cargo check"#,
+        "python -m pytest -q tests/test_a.py",
+        "npm test",
+        "npm run build",
+        "grep -rn 'fn main() {' src",
+        "grep -n '/// Clamp' src/lib.rs",
+        "sed -n '10,20p' src/lib.rs",
+        "find . -name '*.rs'",
+        "git status",
+        "git diff HEAD",
+        "git log --oneline -5",
+        "git branch --show-current",
+    ] {
+        assert!(known(command), "asked about: {command}");
+    }
+}
+
+#[test]
+fn everything_else_is_a_question() {
+    for command in [
+        "",
+        // changes the machine or reaches the network
+        "npm install left-pad",
+        "cargo install ripgrep",
+        "cargo add serde",
+        "pip install requests",
+        "curl https://example.test",
+        "npx something",
+        "rm -rf src",
+        "python setup.py",
+        "bash build.sh",
+        "make",
+        // changes the repository's history
+        "git commit -m x",
+        "git push",
+        "git branch new",
+        "git -C /tmp status",
+        "git -c core.pager=x log",
+        // outside the workspace
+        "cat /etc/passwd",
+        "cat ~/.ssh/id_ed25519",
+        "cat ../../other/secret",
+        r"cat C:\Users\x\secret",
+        "ls /d/work/t1-22",
+        "cat //server/share/secret",
+        "grep --file=/etc/passwd x",
+        // a known word in front of something else
+        "cargo test; rm -rf .",
+        "cargo test && curl example.test",
+        "ls | sh",
+        "ls & curl example.test",
+        "ls\ncurl example.test",
+        "echo $(curl example.test)",
+        "echo `curl example.test`",
+        "echo \"$(curl example.test)\"",
+        "echo $HOME",
+        "echo x > src/lib.rs",
+        "echo x >> src/lib.rs",
+        "cat <<EOF",
+        "(curl example.test)",
+        "echo 'open",
+        "FOO=1 cargo test",
+        // the flags that turn a reader into a writer or a starter
+        "find . -name x -delete",
+        "find . -exec rm {} +",
+        "sort -o src/lib.rs src/lib.rs",
+        "sort -osrc/lib.rs x",
+        "uniq a b",
+        "rg --pre ./x pattern",
+        "sed -i s/a/b/ src/lib.rs",
+        "sed -n 'w src/lib.rs' x",
+        "sed -n 1p -i src/lib.rs",
+        "git diff --output=x",
+        "cargo test --config build.rustc-wrapper='x'",
+        "cargo +nightly test",
+        "go test -exec ./x",
+    ] {
+        assert!(!known(command), "ran without a question: {command}");
+    }
+}
+
+struct Says(Answer, Mutex<Vec<String>>);
+
+impl Permit for Says {
+    fn ask(&self, command: &str, _: &Watch) -> Answer {
+        self.1.lock().expect("lock").push(command.to_owned());
+        self.0
+    }
+}
+
+fn run(root: &Path, permit: &Arc<Says>, tool: &str, arguments: &str) -> ToolResult {
+    let (point, _handle) = ControlPoint::new();
+    let spec = TOOLS.iter().find(|t| t.name == tool).expect("tool");
+    let call = ToolCall {
+        id: "c1".to_owned(),
+        tool: tool.to_owned(),
+        arguments: arguments.to_owned(),
+    };
+    Workspace::open(root)
+        .expect("open")
+        .watching(point.watch())
+        .asking(Arc::clone(permit) as Arc<dyn Permit>)
+        .run(spec, &call)
+}
+
+#[test]
+fn a_refused_command_does_not_run_and_the_model_is_told() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let command = r#"{"command":"echo x > made.txt"}"#;
+
+    let no = Arc::new(Says(Answer::Refused, Mutex::default()));
+    let result = run(dir.path(), &no, "bash", command);
+    assert_eq!(*no.1.lock().expect("lock"), ["echo x > made.txt"]);
+    assert!(result.text.contains("said no"), "{}", result.text);
+    assert_eq!(result.exit, None);
+    assert!(!dir.path().join("made.txt").exists());
+
+    let yes = Arc::new(Says(Answer::Allowed, Mutex::default()));
+    let result = run(dir.path(), &yes, "bash", command);
+    assert_eq!(result.exit, Some(0), "{}", result.text);
+    assert!(dir.path().join("made.txt").exists());
+}
+
+#[test]
+fn a_known_command_is_not_asked_about_and_every_tool_that_starts_one_can_ask() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("Cargo.toml"), "").expect("write");
+    let no = Arc::new(Says(Answer::Refused, Mutex::default()));
+
+    run(dir.path(), &no, "bash", r#"{"command":"ls"}"#);
+    run(dir.path(), &no, "git", r#"{"args":["status"]}"#);
+    assert_eq!(*no.1.lock().expect("lock"), Vec::<String>::new());
+
+    run(dir.path(), &no, "git", r#"{"args":["commit","-m","x"]}"#);
+    run(
+        dir.path(),
+        &no,
+        "run_tests",
+        r#"{"selector":"--config build.rustc-wrapper='x'"}"#,
+    );
+    assert_eq!(
+        *no.1.lock().expect("lock"),
+        [
+            "git commit -m x",
+            "cargo test --config build.rustc-wrapper='x'"
+        ]
+    );
+}

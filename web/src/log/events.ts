@@ -14,7 +14,9 @@ export type Rung =
   | { outcome: 'measured'; rung: string; exit: number; detail: string }
   | { outcome: 'unmeasured'; rung: string; why: { why: string } };
 
-export type AttemptOutcome = { outcome: string; rung?: string; detail?: string; why?: { why: string } };
+export type AttemptOutcome = { outcome: string; rung?: string; detail?: string; why?: { why: string; detail?: string } };
+
+export type Control = { control: 'pause' | 'halt' | 'kill' | 'resume' } | { control: 'redirect'; prompt: string };
 
 export type Event =
   | { kind: 'mission_created'; title: string }
@@ -25,9 +27,14 @@ export type Event =
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
   | { kind: 'attempt_phase_entered'; attempt: number; phase: AttemptPhase }
   | { kind: 'model_call_started'; attempt: number; model: string }
-  | { kind: 'tool_call_ended'; attempt: number; tool: string; exit: number | null; output?: string }
+  | { kind: 'tool_call_started'; attempt: number; tool: string }
+  | { kind: 'tool_call_ended'; attempt: number; tool: string; exit: number | null; unmeasured?: object | null; output?: string }
+  | { kind: 'claim_recorded'; attempt: number; claim: { by: string; text: string } }
   | { kind: 'rung_recorded'; attempt: number; outcome: Rung }
   | { kind: 'operator_prompted'; task: number; question: string }
+  | { kind: 'permission_asked'; task: number; command: string }
+  | { kind: 'permission_answered'; task: number; asked: number; allowed: boolean }
+  | { kind: 'control_requested'; task: number; control: Control }
   | { kind: 'change_landed'; task: number; change: string }
   | { kind: 'other' };
 
@@ -38,3 +45,20 @@ export interface Logged {
   at_ms: number;
   event: Event;
 }
+
+/** What is not in the log, because it is only true now. The Rust side is `crates/abcc-web/src/live.rs`. */
+export type Piece = { kind: 'thinking' | 'text'; text: string } | { kind: 'writing'; tool: string } | { kind: 'call'; tool: string; arguments: string };
+
+export interface Status {
+  /** This server has a run going, so the buttons reach it */
+  running: boolean;
+  /** Why the last run did not start or broke off */
+  trouble: string | null;
+}
+
+/** The buttons. The Rust side is `Order` in `crates/abcc-web/src/lib.rs`. */
+export type Order =
+  | { order: 'start' }
+  | { order: 'pause' | 'continue' | 'stop'; task: number }
+  | { order: 'redirect'; task: number; prompt: string }
+  | { order: 'answer'; asked: number; allowed: boolean };

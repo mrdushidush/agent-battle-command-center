@@ -97,6 +97,7 @@ use abcc_core::seq::{AttemptId, Seq, TaskId, UnitId};
 use abcc_core::task::TaskState;
 use abcc_drive::{DriveError, Driver, Landed};
 use abcc_engine::control::{ControlPoint, InFlight};
+use abcc_engine::permit::Permit;
 use abcc_engine::provider::Provider;
 use abcc_engine::tools::Tier;
 use abcc_engine::turn::Limits;
@@ -249,6 +250,7 @@ pub struct Fleet<'a> {
     /// `Secrets::default()` is the shapes and no literals, so a fleet nobody
     /// configured still scrubs.
     secrets: Secrets,
+    permit: Option<Arc<dyn Permit>>,
     in_flight: InFlight,
     stand_down: StandDown,
 }
@@ -279,6 +281,7 @@ impl<'a> Fleet<'a> {
             // is the role's own and an operator who sets nothing sees no change.
             ceiling: Tier::Exec,
             secrets: Secrets::default(),
+            permit: None,
             // Both default to a surface nobody is holding: a fleet with no
             // console publishes where the slot is to nothing and is never stood
             // down, which is what `abcc fleet` did before either existed.
@@ -317,6 +320,13 @@ impl<'a> Fleet<'a> {
     #[must_use]
     pub fn secrets(mut self, secrets: Secrets) -> Fleet<'a> {
         self.secrets = secrets;
+        self
+    }
+
+    /// Ask before a command that is not on the known list runs.
+    #[must_use]
+    pub fn permit(mut self, permit: Arc<dyn Permit>) -> Fleet<'a> {
+        self.permit = Some(permit);
         self
     }
 
@@ -363,23 +373,10 @@ impl<'a> Fleet<'a> {
     pub fn admit(&self) -> Result<Admission> {
         let rows = self.store.tasks()?;
 
-        if let Some(row) = rows.iter().find(|row| row.state == TaskState::Queued) {
-            // The cause is derived, never chosen: a task with attempts behind it
-            // is being retried, and one without is fresh. There is no third
-            // answer here — `Edit` and `Rescope` reach the log through the
-            // operator's verbs, and `Edit` reaches admission below.
-            let cause = match self.last_attempt(row.id)? {
-                Some(of) => Cause::Retry { of },
-                None => Cause::Fresh,
-            };
-            return self.affordable(row.id, |task, cause| Admission::Run { task, cause }, cause);
-        }
-
-        // 🚨 **F646, and the order is the design.** A held task re-enters behind
-        // the board: `Queued` is the state whose contract is *eligible for
-        // admission*, and `Holding` is the operator having stopped this one. So
-        // nothing here can delay fresh work, and a redirect issued mid-sortie is
-        // picked up on the next turn of this loop rather than jumping a queue.
+        // A held task the operator asked for goes first. `continue` and
+        // `redirect` point at one task, and until 2027-01-01 the whole board flew
+        // before it: with a task still waiting, pressing Continue started a
+        // different one. A hold nobody asked about still delays nothing.
         for row in &rows {
             if !matches!(row.state, TaskState::Holding { .. }) {
                 continue;
@@ -416,6 +413,18 @@ impl<'a> Fleet<'a> {
                 |task, cause| Admission::Resume { task, cause },
                 cause,
             );
+        }
+
+        if let Some(row) = rows.iter().find(|row| row.state == TaskState::Queued) {
+            // The cause is derived, never chosen: a task with attempts behind it
+            // is being retried, and one without is fresh. There is no third
+            // answer here — `Edit` and `Rescope` reach the log through the
+            // operator's verbs, and `Edit` reaches admission below.
+            let cause = match self.last_attempt(row.id)? {
+                Some(of) => Cause::Retry { of },
+                None => Cause::Fresh,
+            };
+            return self.affordable(row.id, |task, cause| Admission::Run { task, cause }, cause);
         }
 
         Ok(Admission::Quiet)
@@ -524,6 +533,7 @@ impl<'a> Fleet<'a> {
             .retry_available(retry_available)
             .ceiling(self.ceiling)
             .secrets(self.secrets.clone())
+            .permit(self.permit.clone())
             .redirect(redirect);
             if let Some(toolchain) = &self.toolchain {
                 driver = driver.toolchain(*toolchain);

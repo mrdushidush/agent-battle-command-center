@@ -44,6 +44,7 @@ use abcc_store::Store;
 use crossterm::event::{self as keys, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::line_editor::{LineEditor, ReadOutcome};
+use crate::lock::FleetLock;
 use crate::run::{Confirmed, confirm_model, limits_for, report_boot, report_chat};
 use crate::{AppError, Invocation, cli, land, ops};
 
@@ -74,6 +75,7 @@ pub fn chat(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
+    let _lock = FleetLock::take(&ground.home)?;
     let mut store = Store::open(&ground.home.log())?;
     report_boot(&store.boot()?, out)?;
     store.append(Event::RunStarted {

@@ -1,14 +1,17 @@
 //! `abcc serve`: the web screen, over the log of one repository.
 //!
 //! It reads the same log every other verb writes, through its own connections,
-//! so a run started in another terminal shows up on the page as it happens.
+//! so a run started in another terminal shows up on the page as it happens. A run
+//! started on the page is flown by this process: see [`crate::runner`].
 
 use std::io::{ErrorKind, Write};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
-use abcc_web::{Config, bind, key, link};
+use abcc_web::{Config, Live, bind, key, link};
 
-use crate::{AppError, Invocation, VERSION, ops};
+use crate::runner::Runner;
+use crate::{AppError, Invocation, VERSION, cli, ops};
 
 /// Serve until the process is stopped.
 ///
@@ -19,6 +22,7 @@ pub fn serve(
     invocation: &Invocation,
     port: u16,
     open: bool,
+    run: &cli::Run,
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
@@ -39,7 +43,7 @@ pub fn serve(
         out,
         "serving {}\n\n  {link}\n\n\
          The link holds a key: whoever has it can use this page from this computer.\n\
-         Ctrl+C stops the page. Runs in other terminals go on.",
+         Ctrl+C stops the page and the run it started. Runs in other terminals go on.",
         repo.display()
     )?;
     out.flush()?;
@@ -50,7 +54,10 @@ pub fn serve(
         )?;
         out.flush()?;
     }
+    let live = Arc::new(Live::default());
     let config = Config {
+        crew: Arc::new(Runner::new(invocation, run, Arc::clone(&live))?),
+        live,
         log: ground.home.log(),
         repo: repo.file_name().map_or_else(
             || repo.display().to_string(),

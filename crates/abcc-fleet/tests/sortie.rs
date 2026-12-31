@@ -457,39 +457,35 @@ fn a_hold_caused_by_a_redirect_is_admitted_with_the_prompt() {
     );
 }
 
-/// 🚨 **`Queued` is scanned first, and the order is the design.** `Queued` is the
-/// state whose contract *is* eligible for admission; `Holding` is the operator
-/// having stopped one. So a redirect issued mid-sortie cannot jump the board —
-/// it is picked up on the next turn of the admission loop.
+/// `continue` and `redirect` name one task, so that task is next, whatever else
+/// is waiting. A task that is only held delays nothing.
 #[test]
-fn fresh_work_is_admitted_before_anything_held() {
+fn a_held_task_the_operator_asked_for_goes_before_the_board() {
     let subject = subject();
     let mut store = Store::in_memory().expect("store");
-    let redirected = seed(&mut store, "the held one");
-    held_at(
-        &mut store,
-        redirected,
-        Cause::Fresh,
-        Some(Control::Redirect {
-            prompt: "instead".to_owned(),
-        }),
-    );
+    let paused = seed(&mut store, "the paused one");
+    let of = held_at(&mut store, paused, Cause::Fresh, Some(Control::Pause));
     let fresh = seed(&mut store, "the fresh one");
     let repo = Repo::open(&subject.root).expect("open");
     let provider = Scripted::new(vec![]);
-
-    let fleet = Fleet::new(
-        &mut store,
-        &repo,
-        &provider,
-        MODEL,
-        subject.worktrees.clone(),
-    );
+    let next = |store: &mut Store| {
+        Fleet::new(store, &repo, &provider, MODEL, subject.worktrees.clone())
+            .admit()
+            .expect("admit")
+    };
     assert_eq!(
-        fleet.admit().expect("admit"),
+        next(&mut store),
         Admission::Run {
             task: fresh,
             cause: Cause::Fresh
+        }
+    );
+    resume_typed(&mut store, paused);
+    assert_eq!(
+        next(&mut store),
+        Admission::Resume {
+            task: paused,
+            cause: Cause::Retry { of }
         }
     );
 }

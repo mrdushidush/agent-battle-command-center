@@ -343,9 +343,17 @@ fn every_verb_the_parser_accepts_is_in_the_usage_text() {
 #[test]
 fn serve_takes_a_port_and_opens_the_page_unless_told_not_to() {
     let command = |line: &str| parse(line).expect("parses").command;
-    let serve = |port, open| Command::Serve { port, open };
-    assert_eq!(command("serve"), serve(4620, true));
-    assert_eq!(command("serve --no-open --port 0"), serve(0, false));
+    let serve = |port, open, model: Option<&str>| Command::Serve {
+        port,
+        open,
+        run: cli::Run {
+            model: model.map(str::to_owned),
+            ..cli::Run::default()
+        },
+    };
+    assert_eq!(command("serve"), serve(4620, true, None));
+    assert_eq!(command("serve --no-open --port 0"), serve(0, false, None));
+    assert_eq!(command("serve --model m"), serve(4620, true, Some("m")));
     for line in ["serve --port 70000", "serve --port x", "serve now"] {
         assert!(matches!(parse(line), Err(CliError::Usage(_))), "{line}");
     }

@@ -500,6 +500,18 @@ pub enum Event {
         attempt: AttemptId,
         text: Scrubbed,
     },
+    /// A command the model wants to run and that is not on the known list. It
+    /// waits for the operator; the question's id is this event's own `seq`. An
+    /// attempt that ends first takes its question with it.
+    PermissionAsked {
+        task: TaskId,
+        command: Scrubbed,
+    },
+    PermissionAnswered {
+        task: TaskId,
+        asked: Seq,
+        allowed: bool,
+    },
     /// A control verb arriving from the console. It is written here first and the
     /// in-memory poke is a latency optimisation, never the truth (ADR-0006).
     ControlRequested {
@@ -807,6 +819,8 @@ impl Event {
             | Event::WorktreeClosed { task, .. }
             | Event::OperatorPrompted { task, .. }
             | Event::OperatorAnswered { task, .. }
+            | Event::PermissionAsked { task, .. }
+            | Event::PermissionAnswered { task, .. }
             | Event::ControlRequested { task, .. }
             | Event::ControlApplied { task, .. }
             | Event::ChangeLanded { task, .. } => Some(*task),
@@ -870,6 +884,8 @@ impl Event {
             Event::OperatorPrompted { .. } => "operator_prompted",
             Event::OperatorAnswered { .. } => "operator_answered",
             Event::OperatorSaid { .. } => "operator_said",
+            Event::PermissionAsked { .. } => "permission_asked",
+            Event::PermissionAnswered { .. } => "permission_answered",
             Event::ControlRequested { .. } => "control_requested",
             Event::ControlApplied { .. } => "control_applied",
             Event::LivenessMark { .. } => "liveness_mark",

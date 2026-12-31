@@ -11,8 +11,8 @@ use std::process::ExitCode;
 use abcc::{AppError, cli};
 
 fn main() -> ExitCode {
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
+    // Not locked: `abcc serve` runs for hours, and a run it starts prints too.
+    let mut out = std::io::stdout();
     match abcc::main_with(std::env::args().skip(1), &mut out) {
         Ok(()) => ExitCode::SUCCESS,
         // `--help` is not a failure, and neither is an empty invocation.

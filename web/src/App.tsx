@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import { isReady, isRunning } from './log/campaign';
 import { connect, useCampaign } from './log/store';
+import { Button, Feed, Question, useOrder } from './ui/Feed';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
@@ -16,17 +17,22 @@ function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; c
 }
 
 export function App() {
-  const { tasks, about, live, trouble } = useCampaign();
+  const { tasks, about, live, trouble, status } = useCampaign();
+  const start = useOrder();
   const [list, setList] = useState(false);
+  const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
   const [selected, setSelected] = useState<number | null>(null);
 
   useEffect(() => connect(), []);
-  const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || isReady(t)).length;
+  const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks || isReady(t)).length;
   const running = tasks.find(isRunning);
+  const waiting = tasks.filter((t) => t.state === 'queued').length;
+  // the feed follows the run, unless somebody picked a task
+  const shown = tasks.find((t) => t.id === selected) ?? running ?? tasks.at(-1);
   useEffect(() => {
-    document.title = running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
+    document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
   }, [running, needsYou]);
 
   const look = (id: number) => {
@@ -53,13 +59,35 @@ export function App() {
           </Switch>
         </header>
         <p role="status" className="glass px-3 py-1.5 text-rose-300 empty:hidden">
-          {trouble ?? (live ? '' : 'Reading the log…')}
+          {trouble ?? status.trouble ?? (live ? '' : 'Reading the log…')}
         </p>
+        {live && !trouble && (
+          <div className="glass space-y-1 px-3 py-2 empty:hidden">
+            {status.running
+              ? !running && <p className="text-amber-200">Getting the model ready…</p>
+              : (waiting > 0 || running) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      {waiting} {waiting === 1 ? 'task waits' : 'tasks wait'}
+                    </span>
+                    <Button strong disabled={start.busy} onClick={() => void start.press({ order: 'start' })}>
+                      Start
+                    </Button>
+                  </div>
+                )}
+            {start.trouble && <p className="text-rose-300">{start.trouble}</p>}
+          </div>
+        )}
         {list && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
       </div>
       {/* down here, because the top right belongs to the wall screen */}
-      <div className="absolute bottom-3 right-3 flex flex-col items-end gap-2">
+      <div className="pointer-events-none absolute bottom-3 right-3 top-[38%] flex w-88 flex-col items-end justify-end gap-2 *:pointer-events-auto *:max-w-full">
+        {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
+        {feed && shown && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} />}
         <nav className="flex gap-2" aria-label="View">
+          <Switch on={feed} onClick={toggleFeed}>
+            Feed
+          </Switch>
           <Switch on={map} onClick={toggleMap}>
             Map
           </Switch>

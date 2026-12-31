@@ -89,14 +89,11 @@ const ASK: &str = "Reply with one word: ready.";
 /// *the server decoded nothing* and *the server was not there* are two different
 /// findings and a `Result` would collapse the first into the second.
 #[must_use]
-pub fn take(base_url: &str, model: &str, api_key: Option<&str>) -> Pulse {
+pub fn take(base_url: &str, model: &str, api_key: Option<&str>, within: Duration) -> Pulse {
     let url = completions_url(base_url);
     let started = Instant::now();
 
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(PULSE_TIMEOUT)
-        .build()
-    {
+    let client = match reqwest::blocking::Client::builder().timeout(within).build() {
         Ok(client) => client,
         Err(e) => return unreachable(started, &format!("no http client: {e}")),
     };

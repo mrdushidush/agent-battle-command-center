@@ -4,8 +4,8 @@ import { clockText, phaseLook } from '../war/wallScreen';
 import { useNow } from './useNow';
 
 const GROUPS: { name: string; has: (t: TaskView) => boolean }[] = [
-  { name: 'Needs you', has: (t) => t.state === 'awaiting_orders' || isReady(t) },
-  { name: 'Running', has: isRunning },
+  { name: 'Needs you', has: (t) => t.state === 'awaiting_orders' || !!t.asks || isReady(t) },
+  { name: 'Running', has: (t) => isRunning(t) && !t.asks },
   { name: 'Waiting', has: (t) => t.state === 'queued' || t.state === 'holding' || t.state === 'commandeered' },
   { name: 'Done', has: (t) => isOver(t) && !isReady(t) },
 ];
@@ -17,6 +17,7 @@ const seconds = (t: TaskView, now: number) => (t.startedAt ? ((t.finishedAt ?? n
 function word(t: TaskView) {
   if (t.landed) return `Landed ${t.landed.slice(0, 7)}`;
   if (isReady(t)) return 'Won, not landed yet';
+  if (t.asks) return 'A command waits for your answer';
   if (t.question) return t.question;
   return t.trouble && isOver(t) ? `Lost: ${t.trouble}` : phaseLook[taskPhase(t)].word;
 }

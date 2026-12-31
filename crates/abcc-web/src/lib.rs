@@ -8,7 +8,8 @@
 //!
 //! Three rules:
 //!
-//! 1. **This crate reads.** It holds no provider and moves no task.
+//! 1. **This crate reads, and passes orders on.** It holds no provider and moves
+//!    no task: a button goes to the [`Crew`] that the program put behind it.
 //! 2. **Only this machine, and only with the key.** The server listens on the
 //!    loopback address. That alone does not keep other web pages out: any site
 //!    open in the same browser can send requests to `127.0.0.1`. See [`guard`].
@@ -19,7 +20,10 @@
 mod files;
 mod guard;
 pub mod key;
+mod live;
 mod stream;
+
+pub use live::{Live, Piece, Status};
 
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
@@ -27,11 +31,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
+use serde::Deserialize;
 
 use abcc_core::seq::Seq;
 use abcc_store::Store;
@@ -39,8 +45,45 @@ use abcc_store::Store;
 /// The port `abcc serve` takes when none is asked for.
 pub const DEFAULT_PORT: u16 = 4620;
 
+/// One button on the page.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "order", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Order {
+    /// Work through the board.
+    Start,
+    /// Finish this step, keep the work, and start nothing else.
+    Pause {
+        task: i64,
+    },
+    Continue {
+        task: i64,
+    },
+    /// End the task now. What it did so far is not used.
+    Stop {
+        task: i64,
+    },
+    /// Stop, and go on with these words added to the task.
+    Redirect {
+        task: i64,
+        prompt: String,
+    },
+    /// Whether a command may run. `asked` is the number of the question.
+    Answer {
+        asked: i64,
+        allowed: bool,
+    },
+}
+
+/// Who carries the orders out.
+pub trait Crew: Send + Sync {
+    /// # Errors
+    ///
+    /// Why it can't be done, as a sentence for the page.
+    fn order(&self, order: Order) -> Result<(), String>;
+}
+
 /// What a server needs to know.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// The event log of the repository this server shows.
     pub log: PathBuf,
@@ -49,6 +92,8 @@ pub struct Config {
     pub version: String,
     /// What a request has to carry. See [`key::load_or_create`].
     pub key: String,
+    pub live: Arc<Live>,
+    pub crew: Arc<dyn Crew>,
 }
 
 pub(crate) struct Shared {
@@ -96,6 +141,7 @@ fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
         .route("/api/about", get(about))
         .route("/api/events/{since}", get(events))
+        .route("/api/order", post(order))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             guard::key,
@@ -132,7 +178,26 @@ async fn events(State(shared): State<Arc<Shared>>, Path(since): Path<i64>) -> Re
     // Opened here, so that a log that cannot be read is an error the page gets
     // as a status, and not a stream that ends for no visible reason.
     match Store::open(&shared.config.log) {
-        Ok(store) => stream::follow(store, Seq::new(since.max(0))),
+        Ok(store) => stream::follow(
+            store,
+            Seq::new(since.max(0)),
+            Arc::clone(&shared.config.live),
+        ),
+        Err(e) => trouble(&e.to_string()),
+    }
+}
+
+async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let order: Order = match serde_json::from_slice(&body) {
+        Ok(order) => order,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("not an order: {e}")).into_response(),
+    };
+    // It opens files and may wait for another writer, so not on the thread that
+    // every open page is served from.
+    let crew = Arc::clone(&shared.config.crew);
+    match tokio::task::spawn_blocking(move || crew.order(order)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
         Err(e) => trouble(&e.to_string()),
     }
 }
