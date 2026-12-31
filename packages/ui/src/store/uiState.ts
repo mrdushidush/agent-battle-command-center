@@ -11,7 +11,7 @@ const MAX_EXECUTION_LOG_BUFFER = 500;
 
 interface Settings {
   toolLogOpenByDefault: boolean;
-  minimapStyle: 'timeline' | 'grid' | 'flow';
+  minimapStyle: 'map' | 'timeline' | 'grid' | 'flow';
 }
 
 interface UIState {
@@ -218,7 +218,7 @@ export const useUIStore = create<UIState>((set) => ({
   toggleSettingsModal: () => set((state) => ({ settingsModalOpen: !state.settingsModalOpen })),
   battlefieldEnabled: true,
   toggleBattlefield: () => set((state) => ({ battlefieldEnabled: !state.battlefieldEnabled })),
-  battlefieldViewMode: 'isometric',
+  battlefieldViewMode: '3d',
   setBattlefieldViewMode: (mode) => set({ battlefieldViewMode: mode }),
 
   // Theme
@@ -238,7 +238,7 @@ export const useUIStore = create<UIState>((set) => ({
   // Settings
   settings: {
     toolLogOpenByDefault: true,
-    minimapStyle: 'timeline',
+    minimapStyle: 'map',
   },
   updateSettings: (newSettings) =>
     set((state) => ({

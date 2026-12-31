@@ -3,19 +3,19 @@ import { TaskQueue } from '../main-view/TaskQueue';
 import { IsometricBattlefield } from '../isometric/IsometricBattlefield';
 import { useUIStore } from '../../store/uiState';
 
-// Lazy-load the heavy 3D canvas (Three.js ~600KB) for code splitting
-const BattlefieldCanvas = lazy(() => import('./BattlefieldCanvas'));
+// Loaded when it is first shown
+const WarRoom = lazy(() => import('../warroom/WarRoom'));
 
 /**
  * Main battlefield dispatcher.
  * - 'cards' mode → TaskQueue
- * - 'isometric' mode (default) → CSS sprite battlefield
- * - '3d' mode → legacy Three.js canvas (lazy-loaded)
+ * - '3d' mode (default) → the war room (lazy-loaded)
+ * - 'isometric' mode → CSS sprite battlefield
  */
 export function BattlefieldView() {
   const battlefieldEnabled = useUIStore((s) => s.battlefieldEnabled);
   const viewMode = useUIStore((s) => s.battlefieldViewMode);
-  const [ever3D, setEver3D] = useState(false);
+  const [ever3D, setEver3D] = useState(battlefieldEnabled && viewMode === '3d');
 
   // Track if we've ever switched to 3D (to trigger lazy load)
   const was3D = useRef(false);
@@ -50,7 +50,7 @@ export function BattlefieldView() {
         )}
       </div>
 
-      {/* 3D Battlefield Canvas — lazy loaded on first switch to 3D */}
+      {/* The war room — lazy loaded when it is first shown */}
       {ever3D && (
         <div
           className="absolute inset-0 transition-opacity duration-300"
@@ -59,16 +59,11 @@ export function BattlefieldView() {
           <Suspense
             fallback={
               <div className="h-full flex items-center justify-center">
-                <div
-                  className="text-sm font-mono animate-pulse"
-                  style={{ color: '#00ff88', textShadow: '0 0 8px #00ff88' }}
-                >
-                  INITIALIZING HOLOGRAPHIC DISPLAY...
-                </div>
+                <div className="font-mono text-sm text-amber-300/80">Lighting the war room…</div>
               </div>
             }
           >
-            <BattlefieldCanvas show3D={show3D} />
+            <WarRoom visible={show3D} />
           </Suspense>
         </div>
       )}

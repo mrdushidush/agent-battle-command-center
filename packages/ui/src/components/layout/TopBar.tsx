@@ -289,7 +289,7 @@ export function TopBar() {
           <span className="sr-only">{audioSettings.muted ? 'Unmute' : 'Mute'} audio</span>
         </button>
 
-        {/* View Mode Switcher: Cards / Isometric / 3D */}
+        {/* View Mode Switcher: Cards / Isometric / War room */}
         <div className="flex items-center bg-command-bg rounded border border-command-border" role="radiogroup" aria-label="View mode">
           <button
             className={`px-2 py-1.5 text-xs font-mono flex items-center gap-1 rounded-l transition-colors ${
@@ -322,10 +322,10 @@ export function TopBar() {
             onClick={() => { if (!battlefieldEnabled) toggleBattlefield(); setBattlefieldViewMode('3d'); }}
             role="radio"
             aria-checked={battlefieldEnabled && battlefieldViewMode === '3d'}
-            title="3D holographic battlefield"
+            title="War room: the hologram mountain"
           >
             <Box className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden lg:inline">3D</span>
+            <span className="hidden lg:inline">War room</span>
           </button>
         </div>
 

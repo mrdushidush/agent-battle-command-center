@@ -1,6 +1,7 @@
 import { useUIStore } from '../../store/uiState';
 import { TimelineMinimap } from './TimelineMinimap';
 import { FlowMinimap } from './FlowMinimap';
+import { TacticalMap } from '../warroom/TacticalMap';
 
 const STATUS_COLORS = {
   pending: '#6B7280',
@@ -14,6 +15,10 @@ const STATUS_COLORS = {
 
 export function Minimap() {
   const { tasks, selectTask, selectedTaskId, settings } = useUIStore();
+
+  if (settings.minimapStyle === 'map') {
+    return <TacticalMap />;
+  }
 
   // Use Timeline minimap if selected in settings
   if (settings.minimapStyle === 'timeline') {
