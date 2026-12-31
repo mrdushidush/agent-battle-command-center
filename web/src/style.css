@@ -40,6 +40,6 @@ body,
 @utility glass {
   border: 1px solid rgb(255 180 84 / 0.18);
   border-radius: 3px;
-  background: rgb(7 9 11 / 0.72);
+  background: rgb(7 9 11 / 0.8);
   backdrop-filter: blur(6px);
 }

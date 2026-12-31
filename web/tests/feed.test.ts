@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newCampaign, take } from '../src/log/campaign';
+import { latest, newCampaign, take } from '../src/log/campaign';
 import type { Event, Logged } from '../src/log/events';
 import { join } from '../src/log/store';
 import { doingText } from '../src/ui/Feed';
@@ -97,4 +97,21 @@ it('says what runs right now, also when the call was cut off', () => {
   expect(doingText('git', '{"args":["status"]}')).toBe('$ git status');
   expect(doingText('read_file', '{"path":"src/lib.rs"}')).toBe('read file src/lib.rs');
   expect(doingText('write_file', '{"path":"src/li')).toBe('write file');
+});
+
+it('stays on the task that was paused, although others are newer', () => {
+  const campaign = fold(log(created, started, to('engaged'), { kind: 'task_created', mission: 1, title: 'b', prompt: 'b' }, to('holding')));
+  const feedOf = (id: number) => campaign.feeds.get(id) ?? [];
+  expect(latest([...campaign.tasks.values()], feedOf)?.id).toBe(1);
+  expect(latest([], feedOf)).toBeUndefined();
+});
+
+it('shows the beginning of a long report, and the rest behind a click', () => {
+  const say = (text: string): Event => ({ kind: 'claim_recorded', attempt: 2, claim: { by: 'Recon', text } });
+  const long = `## Brief\n\n**File:** \`src/lib.rs\`\n${'more words '.repeat(40)}`;
+  expect(lines(say('Done.'), say(long), say('{"assessment":"It is fine.","findings":[]}'))).toEqual([
+    { text: 'Done.', more: '', ok: null },
+    { text: 'File: src/lib.rs', more: long.trim(), ok: null },
+    { text: 'It is fine.', more: '', ok: null },
+  ]);
 });

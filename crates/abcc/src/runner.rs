@@ -87,20 +87,17 @@ impl Runner {
             running: true,
             trouble: None,
         });
-        let over = Over {
+        let mut over = Over {
             inner: Arc::clone(inner),
-            trouble: Some("The run broke off. The terminal of `abcc serve` says why.".to_owned()),
+            lock: Some(lock),
         };
         thread::spawn(move || {
-            let (mut over, lock) = (over, lock);
+            let inner = Arc::clone(&over.inner);
             loop {
-                over.trouble = over.inner.fly().err().map(|e| in_words(&e));
-                let mut now = locked(&over.inner.now);
-                if over.trouble.is_some() || !std::mem::take(&mut now.again) {
-                    // In one piece with the look at `again`, or a click between
-                    // them would be lost, or would find the lock still taken.
-                    drop(lock);
-                    now.running = false;
+                let trouble = inner.fly().err().map(|e| in_words(&e));
+                let mut now = locked(&inner.now);
+                if trouble.is_some() || !std::mem::take(&mut now.again) {
+                    over.end(&mut now, trouble);
                     break;
                 }
             }
@@ -250,22 +247,35 @@ impl Inner {
     }
 }
 
-/// Tells the page that the run is over, also when it ended in a panic.
+/// The end of a run, also of one that ended in a panic.
 struct Over {
     inner: Arc<Inner>,
-    trouble: Option<String>,
+    /// Gone once the end has been told.
+    lock: Option<FleetLock>,
 }
 
-impl Drop for Over {
-    fn drop(&mut self) {
-        let mut now = locked(&self.inner.now);
-        now.running = false;
+impl Over {
+    /// All of it while nobody else has `now`. A click in between would start a
+    /// new run, and the end of the old one would then be told about the new one.
+    fn end(&mut self, now: &mut Now, trouble: Option<String>) {
         self.inner.in_flight.released();
         self.inner.live.turn();
         self.inner.live.status(Status {
             running: false,
-            trouble: self.trouble.take(),
+            trouble,
         });
+        self.lock = None;
+        now.running = false;
+    }
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        if self.lock.is_some() {
+            let inner = Arc::clone(&self.inner);
+            let why = "The run broke off. The terminal of `abcc serve` says why.";
+            self.end(&mut locked(&inner.now), Some(why.to_owned()));
+        }
     }
 }
 

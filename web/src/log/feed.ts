@@ -68,6 +68,16 @@ function said(text: string): string {
   return text.trim();
 }
 
+/** A report can be long. Its beginning is enough in the feed, the rest is behind a click. */
+const SHORT = 180;
+function report(text: string): { text: string; more: string } {
+  if (text.length <= SHORT && text.split('\n').length <= 3) return { text, more: '' };
+  // a heading says less than the sentence after it
+  const lines = text.split('\n').map((l) => l.replace(/^[#>\s]+|[*`]{1,3}/g, '').trim());
+  const first = lines.find((l, i) => l && !/^#/.test(text.split('\n')[i])) ?? lines[0];
+  return { text: first.length > SHORT ? `${first.slice(0, SHORT).trimEnd()}…` : first, more: text };
+}
+
 /** How a task comes to rest. Waiting for the operator has its own line, with the question. */
 const REST: Record<string, [string, boolean | null]> = {
   accomplished: ['Won: every check passed', true],
@@ -91,7 +101,10 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       break;
     }
     case 'claim_recorded':
-      if (event.claim.text.trim()) add('say', said(event.claim.text));
+      if (event.claim.text.trim()) {
+        const { text, more } = report(said(event.claim.text));
+        add('say', text, more);
+      }
       break;
     case 'rung_recorded': {
       const { outcome } = event;

@@ -66,6 +66,11 @@ export const isOver = (t: TaskView) => OVER.includes(t.state);
 export const isRunning = (t: TaskView) => t.state === 'deployed' || t.state === 'engaged';
 /** The work is good and nobody has put it on the branch yet */
 export const isReady = (t: TaskView) => t.state === 'accomplished' && !t.landed;
+/** The task that something happened to last, or the newest one when nothing has happened yet */
+export function latest(tasks: readonly TaskView[], feedOf: (task: number) => readonly Line[]): TaskView | undefined {
+  const last = (t: TaskView) => feedOf(t.id).at(-1)?.seq ?? 0;
+  return tasks.reduce<TaskView | undefined>((best, t) => (!best || last(t) >= last(best) ? t : best), undefined);
+}
 /** Won, by the crew or by the operator's own hand */
 export const isWon = (t: TaskView) => t.state === 'accomplished' || (t.state === 'aborted' && t.reason === 'completed_by_operator');
 

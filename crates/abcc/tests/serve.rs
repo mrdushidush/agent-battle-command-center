@@ -366,6 +366,19 @@ impl Page {
         found
     }
 
+    /// Waits until this task is being worked on.
+    fn goes_on(&self, task: TaskId) {
+        let from = Instant::now();
+        while !matches!(self.state(task), TaskState::Engaged { .. }) {
+            if from.elapsed() > Duration::from_secs(12) {
+                let events = self.events();
+                let last = &events[events.len().saturating_sub(12)..];
+                panic!("{task} did not go on: {:?}, {last:#?}", self.told("status"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits for the end of the run, and answers with what went wrong.
     fn over(&self) -> Option<String> {
         wait("the end of the run", || {
@@ -438,11 +451,25 @@ fn a_paused_task_waits_goes_on_first_and_can_be_removed() {
     // Pause holds everything: the task behind it has not begun.
     assert_eq!(page.state(other), TaskState::Queued);
 
+    // Pressed again and again while the run comes down: whenever it is taken, the
+    // page knows about the new run and can steer it.
+    for _ in 0..6 {
+        page.do_press(&json!({"order": "continue", "task": id}));
+        page.goes_on(paused);
+        page.do_press(&json!({"order": "pause", "task": id}));
+        wait("the pause", || {
+            matches!(page.state(paused), TaskState::Holding { .. }).then_some(())
+        });
+    }
+    page.do_press(&json!({"order": "continue", "task": id}));
+    page.goes_on(paused);
+    assert_eq!(page.told("status").expect("status")["running"], json!(true));
+    page.do_press(&json!({"order": "pause", "task": id}));
+    assert_eq!(page.over(), None);
+
     let before = brain.asked().len();
     page.do_press(&json!({"order": "continue", "task": id}));
-    wait("the task to go on", || {
-        matches!(page.state(paused), TaskState::Engaged { .. }).then_some(())
-    });
+    page.goes_on(paused);
     assert_eq!(page.state(other), TaskState::Queued);
     assert!(brain.asked().len() > before);
     page.do_press(&json!({"order": "pause", "task": id}));

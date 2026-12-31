@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react';
-import { isReady, isRunning } from './log/campaign';
-import { connect, useCampaign } from './log/store';
+import { isReady, isRunning, latest } from './log/campaign';
+import { connect, feedOf, useCampaign } from './log/store';
 import { Button, Feed, Question, useOrder } from './ui/Feed';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
@@ -29,8 +29,8 @@ export function App() {
   const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks || isReady(t)).length;
   const running = tasks.find(isRunning);
   const waiting = tasks.filter((t) => t.state === 'queued').length;
-  // the feed follows the run, unless somebody picked a task
-  const shown = tasks.find((t) => t.id === selected) ?? running ?? tasks.at(-1);
+  // the feed follows the run, unless somebody picked a task, and stays there when the run ends
+  const shown = tasks.find((t) => t.id === selected) ?? running ?? latest(tasks, feedOf);
   useEffect(() => {
     document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
   }, [running, needsYou]);

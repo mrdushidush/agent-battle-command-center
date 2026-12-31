@@ -56,9 +56,14 @@ Open a new shell (or run `source ~/.bashrc` / `source ~/.zshrc`) and
 ## Once, at the start of a session
 
 ```powershell
-lms load qwen3.6-35b-a3b-mtp@iq3_s -c 40960 --parallel 1
+lms ps
 abcc check
 ```
+
+⚠ **Never load a second model.** Two don't fit on the card, and the PC freezes.
+`lms ps` shows what is loaded. When nothing is, the first request makes LM
+Studio load the model with the settings you saved there. When another one is
+loaded, `abcc` refuses: unload that one first, or name it.
 
 `abcc check` asks the server which model it is actually holding and stops if the
 answer is not the one you asked for. It is the whole of the pre-flight: if it

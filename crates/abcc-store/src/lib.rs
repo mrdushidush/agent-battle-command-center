@@ -48,7 +48,7 @@ use abcc_core::event::{Event, Logged};
 use abcc_core::run::Mode;
 use abcc_core::seq::{AttemptId, CheckpointId, MissionId, Seq, TaskId};
 use abcc_core::task::{BootAction, Command, Refused, RequeueReason, TaskState};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// Anything that can go wrong that is *not* a refusal. A refused command is a
 /// normal outcome and is reported as [`Applied::Refused`], never as an error.
@@ -225,6 +225,17 @@ impl Store {
 
     // -- writing -----------------------------------------------------------
 
+    /// A transaction that takes its turn to write from the start.
+    ///
+    /// The default one begins as a reader. When it then writes, and another
+    /// connection has written since, `SQLite` refuses at once: `busy_timeout`
+    /// does not count there, because waiting could never help.
+    fn writing(&mut self) -> Result<Transaction<'_>> {
+        Ok(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
     /// Append an event that is not a lifecycle transition.
     ///
     /// The projection is folded in the same transaction, so a reader can never
@@ -235,7 +246,7 @@ impl Store {
     /// Fails if the write fails or the event cannot be projected.
     pub fn append(&mut self, event: Event) -> Result<Logged> {
         let at_ms = now_ms();
-        let tx = self.conn.transaction()?;
+        let tx = self.writing()?;
         let logged = write_event(&tx, at_ms, event)?;
         project(&tx, &logged)?;
         tx.commit()?;
@@ -253,7 +264,7 @@ impl Store {
     /// [`Applied::Refused`], with the refusal recorded on the log.
     pub fn apply(&mut self, task: TaskId, command: Command) -> Result<Applied> {
         let at_ms = now_ms();
-        let tx = self.conn.transaction()?;
+        let tx = self.writing()?;
 
         let from = read_state(&tx, task)?.ok_or(StoreError::NoSuchTask(task))?;
 
@@ -443,7 +454,7 @@ impl Store {
     /// Fails if the log cannot be read or holds an event the projection cannot
     /// fold.
     pub fn rebuild(&mut self) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self.writing()?;
         // Order matters: the children first, because the projection declares its
         // foreign keys and the pragma that enforces them is on.
         tx.execute("DELETE FROM depends_on", [])?;

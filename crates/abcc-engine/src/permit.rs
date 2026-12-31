@@ -38,7 +38,7 @@ pub fn is_known(command: &str, root: &Path) -> bool {
     !parts.is_empty()
         && parts
             .iter()
-            .all(|words| words.iter().all(|w| stays_inside(w, root)) && knows(words))
+            .all(|words| paths(words).all(|w| stays_inside(w, root)) && knows(words))
 }
 
 /// The simple commands of a shell line, each as its words, or `None` for
@@ -103,21 +103,40 @@ fn split(line: &str) -> Option<Vec<Vec<String>>> {
     Some(parts)
 }
 
-/// Whether a word, read as a path, stays in the workspace. A flag's value counts
-/// too: `--file=/etc/passwd`.
+/// The words of a command that may name a file: all but the program, and but the
+/// text that a search looks for (`grep "/// TODO"`).
+fn paths(words: &[String]) -> impl Iterator<Item = &String> {
+    let args = &words[1..];
+    // With one of these flags the first plain word is a file and not the text.
+    let elsewhere = |a: &String| match a.strip_prefix("--") {
+        Some(long) => long.starts_with("fi") || long.starts_with("reg"),
+        None => a.starts_with('-') && a.contains(['e', 'f']),
+    };
+    let text = (["grep", "rg"].contains(&words[0].as_str()) && !args.iter().any(elsewhere))
+        .then(|| args.iter().position(|a| !a.starts_with('-')))
+        .flatten();
+    args.iter()
+        .enumerate()
+        .filter(move |(at, _)| Some(*at) != text)
+        .map(|(_, word)| word)
+}
+
+/// Whether a word, read as a path, stays in the workspace.
 fn stays_inside(word: &str, root: &Path) -> bool {
+    // A flag can carry its file behind a `=`, or glued on: `-f../secret`.
     let path = match word.split_once('=') {
         Some((flag, value)) if flag.starts_with('-') => value,
+        _ if word.starts_with('-') => {
+            return !word.contains(['/', '\\', '~', ':']) && !word.contains("..");
+        }
         _ => word,
     }
     .replace('\\', "/");
-    if path.split('/').any(|part| part == "..") || path.starts_with('~') {
+    // The shell can also make `..` out of `.*`, `.?` and `.[.]`.
+    let leaves =
+        |part: &str| part == ".." || (part.starts_with('.') && part.contains(['*', '?', '[']));
+    if path.split('/').any(leaves) || path.starts_with('~') {
         return false;
-    }
-    // A comment that is searched for (`grep "/// TODO"`), and no place on a disk.
-    if matches!(path.strip_prefix("//"), Some(rest) if rest.is_empty() || rest.starts_with(['/', ' ', '!']))
-    {
-        return true;
     }
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
@@ -148,31 +167,29 @@ fn plain(path: &str) -> String {
 fn knows(words: &[String]) -> bool {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let (program, args) = (words[0], &words[1..]);
-    let has = |bad: &[&str]| {
-        args.iter().any(|a| {
-            bad.iter()
-                .any(|b| a == b || a.starts_with(&format!("{b}=")))
-        })
-    };
+    // By its beginning, because many programs take the first letters of a long
+    // flag for the whole of it.
+    let has = |bad: &[&str]| args.iter().any(|a| bad.iter().any(|b| a.starts_with(b)));
     let first = args.first().copied().unwrap_or_default();
+    if args == ["--version"] {
+        return [
+            "cargo", "rustc", "node", "npm", "pnpm", "yarn", "python", "python3", "py", "git",
+        ]
+        .contains(&program);
+    }
     match program {
         "ls" | "cat" | "head" | "tail" | "wc" | "grep" | "pwd" | "echo" | "true" | "false"
-        | "cut" | "diff" | "stat" | "file" | "which" | "dirname" | "basename" | "test" | "cd"
-        | "tr" | "nl" | "printf" | "mkdir" | "touch" | "pytest" | "mypy" | "tsc" | "vitest"
-        | "jest" | "eslint" => true,
+        | "cut" | "diff" | "stat" | "file" | "which" | "dirname" | "basename" | "test" | "tr"
+        | "nl" | "printf" | "mkdir" | "touch" | "tsc" | "vitest" | "jest" | "eslint" => true,
+        // Alone it goes home, and `cd -` goes wherever it was before.
+        "cd" => args.len() == 1 && first != "-",
         // These read too, and have a flag that writes a file or starts a program.
-        "sort" | "tree" | "uniq" => {
-            !args
-                .iter()
-                .any(|a| a.starts_with("-o") || a.starts_with("--o"))
-                && (program != "uniq" || args.iter().filter(|a| !a.starts_with('-')).count() < 2)
-        }
-        "rg" => !has(&["--pre", "--hostname-bin"]),
-        "find" => !args.iter().any(|a| {
-            ["-exec", "-ok", "-delete", "-fprint", "-fls"]
-                .iter()
-                .any(|bad| a.starts_with(bad))
+        "sort" | "tree" => !has(&["-o", "--o", "--co"]),
+        "uniq" => args.iter().filter(|a| !a.starts_with('-')).count() < 2,
+        "rg" => !args.iter().any(|a| {
+            ["--pre", "--hostname-bin"].contains(&a.split('=').next().unwrap_or_default())
         }),
+        "find" => !has(&["-exec", "-ok", "-delete", "-fprint", "-fls"]),
         // Printing lines. A sed script can also write files and run programs.
         "sed" => {
             args.len() >= 2
@@ -189,55 +206,70 @@ fn knows(words: &[String]) -> bool {
                 "metadata", "bench", "run", "r",
             ]
             .contains(&first)
-                && !has(&[
-                    "--config",
-                    "-Z",
-                    "--target-dir",
-                    "--manifest-path",
-                    "--open",
-                ])
-        }
-        "rustc" | "node" | "npm" | "java" | "go"
-            if args == ["--version"] || args == ["version"] =>
-        {
-            true
+                && !has(&["--config", "-Z", "--target-dir", "--open"])
         }
         "python" | "python3" | "py" => {
-            args == ["--version"]
-                || (first == "-m"
-                    && ["pytest", "unittest", "compileall", "py_compile", "mypy"]
-                        .contains(&args.get(1).copied().unwrap_or_default()))
+            first == "-m" && args.len() > 1 && checks(args[1], &args[2..])
         }
+        "pytest" | "mypy" => checks(program, args),
         "ruff" => ["check", "format"].contains(&first),
-        "node" => ["--test", "--check"].contains(&first),
+        // A flag here can load code from the command line itself.
+        "node" => {
+            ["--test", "--check"].contains(&first) && !args[1..].iter().any(|a| a.starts_with('-'))
+        }
         "npm" | "pnpm" | "yarn" => {
             let script = if first == "run" {
-                args.get(1).copied()
+                args.get(1).copied().unwrap_or_default()
             } else {
-                Some(first)
+                first
             };
-            ["test", "build", "lint", "typecheck", "check"].contains(&script.unwrap_or_default())
+            ["test", "build", "lint", "typecheck", "check"].contains(&script)
         }
-        "go" => ["build", "test", "vet"].contains(&first) && !has(&["-exec", "-toolexec", "-o"]),
-        "git" => {
-            let reads = [
-                "status",
-                "diff",
-                "log",
-                "show",
-                "blame",
-                "ls-files",
-                "rev-parse",
-                "describe",
-                "shortlog",
-                "add",
-            ];
-            let lists = first == "branch"
-                && args[1..]
-                    .iter()
-                    .all(|a| ["-a", "-v", "-vv", "--list", "--show-current"].contains(a));
-            (reads.contains(&first) || lists) && !has(&["--output", "--ext-diff", "--textconv"])
+        // Too many of its flags start a program, so these are the ones that don't.
+        "go" => {
+            ["build", "test", "vet"].contains(&first)
+                && args[1..].iter().all(|a| {
+                    let flag = a.trim_start_matches('-').split('=').next();
+                    !a.starts_with('-')
+                        || [
+                            "v", "run", "race", "count", "cover", "short", "bench", "timeout",
+                        ]
+                        .contains(&flag.unwrap_or_default())
+                })
         }
+        "git" => git_reads(first, args),
         _ => false,
     }
+}
+
+/// The Python tools that only look at the code, without their flags that send
+/// something out or install something.
+fn checks(tool: &str, args: &[&str]) -> bool {
+    ["pytest", "unittest", "compileall", "py_compile", "mypy"].contains(&tool)
+        && !args
+            .iter()
+            .any(|a| a.starts_with("--pas") || a.starts_with("--ins"))
+}
+
+fn git_reads(verb: &str, args: &[&str]) -> bool {
+    let reads = [
+        "status",
+        "diff",
+        "log",
+        "show",
+        "blame",
+        "ls-files",
+        "rev-parse",
+        "describe",
+        "shortlog",
+        "add",
+    ];
+    let lists = verb == "branch"
+        && args[1..]
+            .iter()
+            .all(|a| ["-a", "-v", "-vv", "--list", "--show-current"].contains(a));
+    // `--output`, `--ext-diff` and `--textconv`, however short.
+    let writes_or_starts =
+        |a: &&str| ["--ou", "--ex", "--te"].iter().any(|b| a.starts_with(b)) && *a != "--text";
+    (reads.contains(&verb) || lists) && !args.iter().any(writes_or_starts)
 }

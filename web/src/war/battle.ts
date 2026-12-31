@@ -210,8 +210,8 @@ export class Battle {
     this.hand = Math.max(0, this.hand - dt);
     this.held = Math.max(0, this.held - dt);
     if (this.hand > 0 || this.held > 0) return;
-    // work that goes on comes before a task that waits for an answer
-    const rank = (t?: WarTask) => (!t || !isActive(t) ? 0 : t.phase === 'help' ? 1 : 2);
+    // work that goes on comes before a task that waits for the operator
+    const rank = (t?: WarTask) => (t?.phase === 'help' || t?.phase === 'paused' ? 1 : t && isActive(t) ? 2 : 0);
     let next = this.focus;
     for (const [slot, t] of this.tasks) if (rank(t) > rank(this.tasks.get(next))) next = slot;
     if (!rank(this.tasks.get(next))) next = -1;

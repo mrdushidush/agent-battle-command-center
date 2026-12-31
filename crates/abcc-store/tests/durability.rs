@@ -5,6 +5,10 @@
 //! [`killing_the_process_mid_attempt_requeues_and_tombstones_it`]. The rest are
 //! the invariants those two depend on.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+
 use abcc_core::attempt::{AttemptOutcome, Cause};
 use abcc_core::event::Event;
 use abcc_core::outcome::Why;
@@ -459,4 +463,36 @@ fn the_effective_mode_is_a_projection_of_the_log() {
         store.effective_mode().expect("mode"),
         Some(Mode::SinglePlayer)
     );
+}
+
+/// A button on the page writes to the log while a run moves its task. `apply`
+/// reads before it writes, and a write from somebody else in between is a
+/// *database is locked* at once, without the wait of `busy_timeout`. It ended
+/// the whole run.
+#[test]
+fn a_verb_written_during_a_transition_does_not_break_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = dir.path().join("log.sqlite");
+    let mut run = Store::open(&log).expect("run");
+    let (_, task) = seed(&mut run);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (began, begins) = mpsc::channel();
+    let page = thread::spawn({
+        let (log, stop) = (log.clone(), Arc::clone(&stop));
+        move || {
+            let mut page = Store::open(&log).expect("page");
+            while !stop.load(Ordering::Relaxed) {
+                page.append(Event::Note { text: "x".into() }).expect("note");
+                let _ = began.send(());
+            }
+        }
+    });
+    begins.recv().expect("the first note");
+    let moved: Result<Vec<_>, _> = (0..150)
+        .map(|n| run.apply(task, Command::Deploy { unit: UnitId(n) }))
+        .collect();
+    stop.store(true, Ordering::Relaxed);
+    page.join().expect("page");
+    assert_eq!(moved.expect("no transition is lost").len(), 150);
 }

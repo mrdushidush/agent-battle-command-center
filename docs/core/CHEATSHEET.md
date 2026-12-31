@@ -94,18 +94,26 @@ command nobody but you may type.
   firehose on purpose. `q` quits.
 * `abcc serve` — the war room in your browser, fed by the same log. It opens the
   page itself; the link it prints holds the key, so keep it to yourself. The
-  plain list of events is at `/log`. `abcc task "…" --level 7` puts a task
+  plain list of events is at `/log`. **Start** flies the waiting tasks, and each
+  task has **Pause**, **Continue**, **Redirect** and **Stop**. A command that
+  `abcc` doesn't know waits for your yes. Ctrl+C in the terminal ends the page
+  and the run it started. `abcc task "…" --level 7` puts a task
   higher up the mountain; the number changes nothing else.
 
 ## Before the first run of the day
 
 ```powershell
-lms load qwen3.6-35b-a3b-mtp@iq3_s -c 40960 --parallel 1
+lms ps
 abcc check
 ```
 
-If `abcc check` says *model confirmed*, you are good. If it refuses, the model
-is not loaded and nothing else will work.
+`lms ps` shows what is loaded. **Never load a second model:** two don't fit on
+the card, and the PC freezes. When nothing is loaded, the first request makes LM
+Studio load the model with the settings you saved there. When another model is
+loaded, `abcc` refuses instead of loading a second one: unload it first, or name
+it with `--model`.
+
+If `abcc check` says *model confirmed*, you are good.
 
 ## The only trap worth knowing
 
