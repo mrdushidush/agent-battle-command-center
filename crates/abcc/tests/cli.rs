@@ -307,8 +307,8 @@ fn every_verb_the_parser_accepts_is_in_the_usage_text() {
     // does not fail when the workspace grows, it just stops covering things.
     // Check it against the `match` in `cli::parse` when a verb is added.
     for verb in [
-        "where", "task", "board", "replay", "fun", "run", "fleet", "watch", "check", "breaker",
-        "review", "accept", "reject", "paint", "take", "release",
+        "where", "task", "board", "replay", "fun", "run", "fleet", "watch", "serve", "check",
+        "breaker", "review", "accept", "reject", "paint", "take", "release",
     ] {
         // The verb is known to the parser: whatever else it complains about, it
         // never complains that this is not a command.
@@ -324,6 +324,17 @@ fn every_verb_the_parser_accepts_is_in_the_usage_text() {
             cli::USAGE.contains(&format!("abcc {verb}")),
             "{verb} is missing from the usage text"
         );
+    }
+}
+
+#[test]
+fn serve_takes_a_port_and_opens_the_page_unless_told_not_to() {
+    let command = |line: &str| parse(line).expect("parses").command;
+    let serve = |port, open| Command::Serve { port, open };
+    assert_eq!(command("serve"), serve(4620, true));
+    assert_eq!(command("serve --no-open --port 0"), serve(0, false));
+    for line in ["serve --port 70000", "serve --port x", "serve now"] {
+        assert!(matches!(parse(line), Err(CliError::Usage(_))), "{line}");
     }
 }
 

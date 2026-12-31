@@ -1,0 +1,163 @@
+//! The web edge: the event log as a live stream, for a browser on this machine.
+//!
+//! The browser gets what every other reader gets: the log, from any position,
+//! in order. A page that was closed for an hour asks for everything after the
+//! last `seq` it saw and is up to date again; a page that is opened for the
+//! first time asks from the origin. There is no second source of truth and no
+//! "current state" message that could disagree with the log.
+//!
+//! Three rules:
+//!
+//! 1. **This crate reads.** It holds no provider and moves no task.
+//! 2. **Only this machine, and only with the key.** The server listens on the
+//!    loopback address. That alone does not keep other web pages out: any site
+//!    open in the same browser can send requests to `127.0.0.1`. See [`guard`].
+//! 3. **The async runtime stays in here.** The rest of the workspace is plain
+//!    threads (ADR-0006). [`serve`] blocks like any other function, and each
+//!    open page is followed by one thread that reads its own connection.
+
+mod guard;
+pub mod key;
+mod stream;
+
+use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+
+use abcc_core::seq::Seq;
+use abcc_store::Store;
+
+/// The port `abcc serve` takes when none is asked for.
+pub const DEFAULT_PORT: u16 = 4620;
+
+/// What a server needs to know.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The event log of the repository this server shows.
+    pub log: PathBuf,
+    /// The repository, as the page's header names it.
+    pub repo: String,
+    pub version: String,
+    /// What a request has to carry. See [`key::load_or_create`].
+    pub key: String,
+}
+
+pub(crate) struct Shared {
+    pub(crate) config: Config,
+    pub(crate) port: u16,
+}
+
+/// Take a port on the loopback address. `0` takes any free one.
+///
+/// # Errors
+///
+/// Fails if the port is in use.
+pub fn bind(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+}
+
+/// The address to open, with the key in the part a browser never sends.
+///
+/// Everything after `#` stays inside the page: it reaches no server, no log and
+/// no `Referer` header.
+#[must_use]
+pub fn link(port: u16, key: &str) -> String {
+    format!("http://127.0.0.1:{port}/#key={key}")
+}
+
+/// Answer requests until the process ends.
+///
+/// # Errors
+///
+/// Fails if the listener cannot be used or the runtime cannot start.
+pub fn serve(listener: TcpListener, config: Config) -> io::Result<()> {
+    let port = listener.local_addr()?.port();
+    listener.set_nonblocking(true)?;
+    let app = router(Arc::new(Shared { config, port }));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            axum::serve(listener, app).await
+        })
+}
+
+fn router(shared: Arc<Shared>) -> Router {
+    let api = Router::new()
+        .route("/api/about", get(about))
+        .route("/api/events/{since}", get(events))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            guard::key,
+        ));
+    Router::new()
+        .route(
+            "/",
+            get(async || page("text/html", include_str!("../assets/index.html"))),
+        )
+        .route(
+            "/app.js",
+            get(async || page("text/javascript", include_str!("../assets/app.js"))),
+        )
+        .route(
+            "/style.css",
+            get(async || page("text/css", include_str!("../assets/style.css"))),
+        )
+        .merge(api)
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            guard::origin,
+        ))
+        .with_state(shared)
+}
+
+fn page(kind: &'static str, text: &'static str) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, format!("{kind}; charset=utf-8"))],
+        text,
+    )
+}
+
+async fn about(State(shared): State<Arc<Shared>>) -> Response {
+    let config = &shared.config;
+    let head = match Store::open(&config.log).and_then(|store| store.head()) {
+        Ok(head) => head.get(),
+        Err(e) => return trouble(&e.to_string()),
+    };
+    let body = serde_json::json!({
+        "repo": config.repo,
+        "version": config.version,
+        "head": head,
+    });
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+async fn events(State(shared): State<Arc<Shared>>, Path(since): Path<i64>) -> Response {
+    // Opened here, so that a log that cannot be read is an error the page gets
+    // as a status, and not a stream that ends for no visible reason.
+    match Store::open(&shared.config.log) {
+        Ok(store) => stream::follow(store, Seq::new(since.max(0))),
+        Err(e) => trouble(&e.to_string()),
+    }
+}
+
+fn trouble(detail: &str) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("the log could not be read: {detail}"),
+    )
+        .into_response()
+}

@@ -51,6 +51,7 @@ mod paint;
 pub mod pulse;
 pub mod replay;
 pub mod run;
+pub mod serve;
 pub mod takeover;
 pub mod weights;
 
@@ -150,6 +151,7 @@ pub fn dispatch(invocation: &Invocation, out: &mut impl Write) -> Result<(), App
             breaker::report(invocation, model.as_deref(), base_url.as_deref(), out)
         }
         Command::Watch { theme } => ops::watch(invocation, *theme),
+        Command::Serve { port, open } => serve::serve(invocation, *port, *open, out),
         Command::Paint(args) => paint::paint(invocation, args, out),
         Command::Check {
             model,

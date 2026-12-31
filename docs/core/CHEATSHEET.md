@@ -87,11 +87,13 @@ your checkout is dirty, so commit your own work first.
 it. That number is the only thing this project is scored on, and it is the one
 command nobody but you may type.
 
-## Two commands for looking
+## Three commands for looking
 
 * `abcc replay t42` — one task, after the fact. Start here, always.
 * `abcc watch` — the live console, every event as it happens. It is a
   firehose on purpose. `q` quits.
+* `abcc serve` — the same log in your browser. It opens the page itself; the
+  link it prints holds the key, so keep it to yourself.
 
 ## Before the first run of the day
 

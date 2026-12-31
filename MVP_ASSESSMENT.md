@@ -36,6 +36,7 @@ Since the initial assessment earlier today, **significant improvements** have be
 
 - **Decision:** ABCC becomes one program without Docker. The backend is the Rust core of ABCC 2.0 (event log in SQLite, one git worktree per attempt, tests decide). The web screen is the 3D war room, full screen.
 - **Step 1:** the core moved in from the `abcc` repository with its full history: `Cargo.toml`, `crates/`, `docs/core/`, and its own CI file `rust-core.yml`. Nothing of the old code was removed yet; its last state is the tag `legacy-final`.
+- **Step 2:** `abcc serve` (new crate `abcc-web`) shows the event log live in a browser. It listens on this computer only, asks for a key that is in the printed link, and refuses requests from other web pages. The first page is a plain list of events. Tried with two real jobs on Qwen 3.6: the page showed the past at once and each new event as it happened.
 - **Goes away before v1.0:** the TypeScript API, the Python agents, Postgres, Redis, the 2D map, cards, isometric view, three.js, the CTO chat, and the old benchmark scripts.
 
 ## Update 2026-12-31: war room, LM Studio, LangGraph

@@ -1,0 +1,26 @@
+[package]
+name = "abcc-web"
+description = "The web edge: the event log as a live stream for a browser on this machine."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+abcc-core = { workspace = true }
+abcc-store = { workspace = true }
+axum = { workspace = true }
+futures-core = { workspace = true }
+getrandom = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

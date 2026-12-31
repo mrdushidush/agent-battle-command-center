@@ -9,6 +9,7 @@ members = [
     "crates/abcc-drive",
     "crates/abcc-fleet",
     "crates/abcc-tui",
+    "crates/abcc-web",
     "crates/abcc",
 ]
 
@@ -37,6 +38,7 @@ abcc-gate = { path = "crates/abcc-gate" }
 abcc-drive = { path = "crates/abcc-drive" }
 abcc-fleet = { path = "crates/abcc-fleet" }
 abcc-tui = { path = "crates/abcc-tui" }
+abcc-web = { path = "crates/abcc-web" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -53,6 +55,13 @@ shared_child = "1"
 # ⚠ Pinned 0.13 rather than the donor's 0.12 (OQ-W3-22), and the upgrade is only
 # safe because `tests/http.rs` pins the per-read timeout semantic F198 measured.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
+# The web edge (`abcc-web`) and nothing else. hyper, tokio and tower are in the
+# lock file already, through reqwest; axum adds the router on top of them. Its
+# default features (JSON, forms, queries, websockets' ground work) stay off.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync"] }
+futures-core = { version = "0.3", default-features = false }
+getrandom = "0.4"
 # ripgrep's own crates. `list_files` advertises that it honours the repository's
 # ignore rules and `search` advertises a regular expression, so the choice is
 # between the reference implementation of those two sentences and a subset that

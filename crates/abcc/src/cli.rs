@@ -64,6 +64,8 @@ pub enum Command {
     Fleet(Box<Run>),
     /// The reader, over the durable log.
     Watch { theme: Theme },
+    /// The web screen, over the same log. Runs until it is stopped.
+    Serve { port: u16, open: bool },
     /// The model-confirmation check on its own.
     Check {
         model: Option<String>,
@@ -265,6 +267,8 @@ abcc — the command center. One attempt at a time, over one repository.
   abcc run [--task t42] [options]     run one attempt on a queued task
   abcc fleet [options]                attempts until the board is quiet, one slot
   abcc watch [--theme command|classic]  the reader, over the log alone
+  abcc serve [--port N] [--no-open]   the web screen, for a browser on this computer
+                                      (default port: 4620)
   abcc check [--model M]              ask the server which model it is holding
   abcc breaker [--model M]            one real token, and what the log says about retrying
   abcc review <change> <minutes> [--by W] [--boundary]
@@ -399,19 +403,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, CliE
         "run" => Command::Run(Box::new(run_args(&mut args, true)?)),
         "chat" => Command::Chat(Box::new(chat_args(&mut args)?)),
         "fleet" => Command::Fleet(Box::new(run_args(&mut args, false)?)),
-        "watch" => {
-            let theme = match take_flag(&mut args, "--theme")?.as_deref() {
-                None | Some("command") => Theme::Command,
-                Some("classic") => Theme::Classic,
-                Some(other) => {
-                    return Err(CliError::Usage(format!(
-                        "--theme takes `command` or `classic`, not {other:?}"
-                    )));
-                }
-            };
-            no_positionals(&args, "watch")?;
-            Command::Watch { theme }
-        }
+        "watch" => watch_args(&mut args)?,
+        "serve" => serve_args(&mut args)?,
         "check" => {
             let model = take_flag(&mut args, "--model")?;
             let base_url = take_flag(&mut args, "--url")?;
@@ -558,6 +551,33 @@ fn seconds(raw: &str, flag: &str) -> Result<Duration, CliError> {
         .filter(|s| s.is_finite() && *s > 0.0)
         .ok_or_else(|| CliError::Usage(format!("{flag} takes seconds, not {raw:?}")))?;
     Ok(Duration::from_secs_f64(secs))
+}
+
+fn watch_args(args: &mut Vec<String>) -> Result<Command, CliError> {
+    let theme = match take_flag(args, "--theme")?.as_deref() {
+        None | Some("command") => Theme::Command,
+        Some("classic") => Theme::Classic,
+        Some(other) => {
+            return Err(CliError::Usage(format!(
+                "--theme takes `command` or `classic`, not {other:?}"
+            )));
+        }
+    };
+    no_positionals(args, "watch")?;
+    Ok(Command::Watch { theme })
+}
+
+/// The web screen's two choices.
+fn serve_args(args: &mut Vec<String>) -> Result<Command, CliError> {
+    let port = match take_flag(args, "--port")? {
+        None => abcc_web::DEFAULT_PORT,
+        Some(given) => given.parse().map_err(|_| {
+            CliError::Usage(format!("--port takes a number up to 65535, not {given:?}"))
+        })?,
+    };
+    let open = !take_switch(args, "--no-open");
+    no_positionals(args, "serve")?;
+    Ok(Command::Serve { port, open })
 }
 
 /// Remove `--flag value` wherever it appears and return the value.
