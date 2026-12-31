@@ -1,0 +1,45 @@
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/jetbrainsmono-400-latin.woff2') format('woff2');
+  font-weight: 100 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Orbitron';
+  src: url('/fonts/orbitron-700-latin.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@theme {
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-display: Orbitron, sans-serif;
+  --color-room: #07090b;
+  --color-amber-ink: #ffd9a8;
+}
+
+:root {
+  color-scheme: dark;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--color-room);
+}
+:focus-visible {
+  outline: 2px solid #ffb454;
+  outline-offset: 2px;
+}
+
+/* The panels on top of the room: dark glass, so the battle stays visible */
+@utility glass {
+  border: 1px solid rgb(255 180 84 / 0.18);
+  border-radius: 3px;
+  background: rgb(7 9 11 / 0.72);
+  backdrop-filter: blur(6px);
+}

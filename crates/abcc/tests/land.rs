@@ -115,6 +115,7 @@ fn a_green_task(subject: &Subject, change: &str, rungs: &[(&str, i32)]) -> (Task
         .run(Command::Task {
             prompt: "make one() return two".to_owned(),
             title: Some("one() returns two".to_owned()),
+            level: None,
         })
         .expect("task");
     let task = subject

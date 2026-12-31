@@ -516,6 +516,7 @@ pub const fn in_flight(event: &Event) -> bool {
         Event::MissionCreated { .. }
         | Event::TaskCreated { .. }
         | Event::TaskDependsOn { .. }
+        | Event::TaskRated { .. }
         | Event::MissionPhaseEntered { .. }
         | Event::TaskTransitioned { .. }
         | Event::CommandRefused { .. }

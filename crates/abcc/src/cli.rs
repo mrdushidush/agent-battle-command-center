@@ -29,6 +29,8 @@ pub enum Command {
     Task {
         prompt: String,
         title: Option<String>,
+        /// How hard it looks, 1 to 10. For the map only.
+        level: Option<u8>,
     },
     /// The board, from the projection.
     ///
@@ -257,7 +259,9 @@ pub const USAGE: &str = "\
 abcc — the command center. One attempt at a time, over one repository.
 
   abcc where                          where this repository's log and worktrees are
-  abcc task <prompt> [--title T]      put a task on the board
+  abcc task <prompt> [--title T] [--level N]
+                                      put a task on the board; the level, 1 to 10, is
+                                      how large its fortress is on the web screen
   abcc board [--all]                  what is waiting on you; --all adds the finished
   abcc replay [t42]                   after-action: how a task got where it is
   abcc fun                            ADR-0012 §5's six queries, over the log
@@ -397,8 +401,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, CliE
         }
         "task" => {
             let title = take_flag(&mut args, "--title")?;
+            let level = take_level(&mut args)?;
             let prompt = one_positional(&args, "task", "a prompt")?;
-            Command::Task { prompt, title }
+            Command::Task {
+                prompt,
+                title,
+                level,
+            }
         }
         "run" => Command::Run(Box::new(run_args(&mut args, true)?)),
         "chat" => Command::Chat(Box::new(chat_args(&mut args)?)),
@@ -551,6 +560,18 @@ fn seconds(raw: &str, flag: &str) -> Result<Duration, CliError> {
         .filter(|s| s.is_finite() && *s > 0.0)
         .ok_or_else(|| CliError::Usage(format!("{flag} takes seconds, not {raw:?}")))?;
     Ok(Duration::from_secs_f64(secs))
+}
+
+fn take_level(args: &mut Vec<String>) -> Result<Option<u8>, CliError> {
+    let Some(given) = take_flag(args, "--level")? else {
+        return Ok(None);
+    };
+    match given.parse() {
+        Ok(level @ 1..=10) => Ok(Some(level)),
+        _ => Err(CliError::Usage(format!(
+            "--level takes a number from 1 to 10, not {given:?}"
+        ))),
+    }
 }
 
 fn watch_args(args: &mut Vec<String>) -> Result<Command, CliError> {

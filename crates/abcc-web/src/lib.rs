@@ -16,6 +16,7 @@
 //!    threads (ADR-0006). [`serve`] blocks like any other function, and each
 //!    open page is followed by one thread that reads its own connection.
 
+mod files;
 mod guard;
 pub mod key;
 mod stream;
@@ -100,31 +101,13 @@ fn router(shared: Arc<Shared>) -> Router {
             guard::key,
         ));
     Router::new()
-        .route(
-            "/",
-            get(async || page("text/html", include_str!("../assets/index.html"))),
-        )
-        .route(
-            "/app.js",
-            get(async || page("text/javascript", include_str!("../assets/app.js"))),
-        )
-        .route(
-            "/style.css",
-            get(async || page("text/css", include_str!("../assets/style.css"))),
-        )
         .merge(api)
+        .fallback(files::file)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             guard::origin,
         ))
         .with_state(shared)
-}
-
-fn page(kind: &'static str, text: &'static str) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, format!("{kind}; charset=utf-8"))],
-        text,
-    )
 }
 
 async fn about(State(shared): State<Arc<Shared>>) -> Response {

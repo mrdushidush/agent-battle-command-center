@@ -9,6 +9,7 @@
 On this branch the project is being rebuilt as one Rust program with the war room as its web screen. Two generations of code sit side by side until v1.0:
 
 - **New:** `Cargo.toml` and `crates/` (the core that came from the `abcc` repository, with its history). How to work in it: `crates/CLAUDE.md`. Its user documents are in `docs/core/`.
+- **New:** `web/`, the war room in the browser. It only reads the event log (`web/src/log/`), and `web/src/war/` draws it. Build it before the program, because the program carries it inside: `pnpm --filter @abcc/web build`, then `cargo build`. While working on it: `abcc serve --no-open`, then `pnpm --filter @abcc/web dev`, and open the dev address with the `#key=…` of the printed link. Checks: `lint` and `test` of the same package.
 - **Old:** everything under `packages/`, the compose files and `scripts/`. It gets no new features and leaves before v1.0. The last state is under the tag `legacy-final`.
 
 The rest of this file describes the old generation.

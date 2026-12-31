@@ -112,11 +112,19 @@ pub fn task(
     invocation: &Invocation,
     prompt: &str,
     title: Option<&str>,
+    level: Option<u8>,
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ground(invocation)?;
     let mut store = open_log(&ground.home)?;
     let (id, title) = new_task(&mut store, &ground, prompt, title)?;
+    if let Some(level) = level {
+        store.append(Event::TaskRated {
+            task: id,
+            level,
+            by: operator(),
+        })?;
+    }
     writeln!(out, "{id}  queued  {title}")?;
     writeln!(out, "\nrun it with:  abcc run --task {id}")?;
     Ok(())

@@ -1,5 +1,5 @@
-// The first screen of the web edge: the log as a list, newest on top.
-// The war room takes its place; what stays is the way the log is followed.
+// The plain event list: the log, newest on top. For a closer look than the war
+// room gives, and the first page when the screen was not built.
 
 const SHOWN = 300;
 const $ = (id) => document.getElementById(id);

@@ -136,6 +136,7 @@ impl Subject {
         self.run(Command::Task {
             prompt: prompt.to_owned(),
             title: None,
+            level: None,
         });
     }
 }

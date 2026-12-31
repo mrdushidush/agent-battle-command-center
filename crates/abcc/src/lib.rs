@@ -140,7 +140,11 @@ pub fn main_with<I: IntoIterator<Item = String>>(
 pub fn dispatch(invocation: &Invocation, out: &mut impl Write) -> Result<(), AppError> {
     match &invocation.command {
         Command::Where => ops::show_where(invocation, out),
-        Command::Task { prompt, title } => ops::task(invocation, prompt, title.as_deref(), out),
+        Command::Task {
+            prompt,
+            title,
+            level,
+        } => ops::task(invocation, prompt, title.as_deref(), *level, out),
         Command::Board { all } => ops::board(invocation, out, *all),
         Command::Replay { task } => replay::report(invocation, *task, out),
         Command::Fun => fun::report(invocation, out),

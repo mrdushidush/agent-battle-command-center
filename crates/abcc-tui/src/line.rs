@@ -69,6 +69,7 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
             format!("task created in {mission} · {}", clip(title))
         }
         Event::TaskDependsOn { on, .. } => format!("waits on {on}"),
+        Event::TaskRated { level, by, .. } => format!("level {level} of 10, says {by}"),
         Event::MissionPhaseEntered { mission, phase } => {
             format!("{mission} · {}", theme.mission_phase(*phase))
         }

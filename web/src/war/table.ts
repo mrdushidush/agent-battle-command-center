@@ -1,0 +1,80 @@
+/**
+ * The battle on the table, fed by the log. The war room and the minimap both
+ * show it, so a squad is at the same place in both.
+ */
+import { type Snapshot, current, onWritten, subscribe } from '../log/store';
+import { type Written, isOver, isRunning } from '../log/campaign';
+import { Battle } from './battle';
+import { CREW, selectTasks } from './board';
+import { type Contours, buildContours } from './contours';
+import { type LandMesh, buildLand } from './mountain';
+
+export const battle = new Battle();
+
+/** A local model and these pictures share one graphics card, and the model comes first */
+export const isModelBusy = (s: Snapshot) => s.tasks.some(isRunning);
+
+/** Code from the past is on the wall at once; only new code is fired letter by letter */
+function write({ task, file, text }: Written) {
+  battle.write(String(task), file, text);
+  const script = battle.scripts.get(String(task));
+  const { live, tasks } = current();
+  const view = tasks.find((t) => t.id === task);
+  if (script && (!live || !view || isOver(view))) script.fired = script.text.length;
+}
+
+let users = 0;
+let disconnect = () => {};
+
+/** Keeps the battle up to date while at least one view shows it */
+export function connectBattle(): () => void {
+  if (users++ === 0) {
+    let seen: Snapshot['tasks'] | null = null;
+    const feed = () => {
+      const { tasks, live } = current();
+      // The past goes up in one piece. Shown bit by bit, every old battle would
+      // be fought again each time the page is opened.
+      if (!live || tasks === seen) return;
+      seen = tasks;
+      battle.update(selectTasks(tasks), CREW);
+    };
+    feed();
+    const stops = [subscribe(feed), onWritten(write)];
+    disconnect = () => stops.forEach((stop) => stop());
+  }
+  return () => {
+    if (--users === 0) disconnect();
+  };
+}
+
+let last = 0;
+/** Moves the battle on. Every view calls this; time only passes once. */
+export function stepBattle(now: number) {
+  if (now - last < 8) return;
+  battle.step(Math.min(0.1, (now - last) / 1000));
+  last = now;
+}
+
+export interface Terrain {
+  land: LandMesh;
+  contours: Contours;
+}
+let terrain: Promise<Terrain> | null = null;
+
+/** The mountain, worked out once in the background */
+export function loadTerrain(): Promise<Terrain> {
+  const here = (): Terrain => {
+    const land = buildLand();
+    return { land, contours: buildContours(land) };
+  };
+  return (terrain ??= new Promise((resolve) => {
+    if (typeof Worker === 'undefined') return resolve(here());
+    const worker = new Worker(new URL('./mountain.worker.ts', import.meta.url), { type: 'module' });
+    const done = (t: Terrain) => {
+      worker.terminate();
+      resolve(t);
+    };
+    worker.onmessage = (e: MessageEvent<Terrain>) => done(e.data);
+    worker.onerror = () => done(here());
+  }));
+}

@@ -75,6 +75,18 @@ pub enum Event {
         title: String,
         prompt: String,
     },
+    /// How hard a task looks, from 1 to 10. The last rating counts.
+    ///
+    /// ⚠ It is for the map and the statistics and decides nothing: which model
+    /// runs a task, or how often, does not depend on a guess made before the
+    /// work (W4). ⚠ An event of its own and not a field of `TaskCreated`,
+    /// because the rating may come later and from somebody else, and because a
+    /// task that nobody rated has to look different from a task rated 5.
+    TaskRated {
+        task: TaskId,
+        level: u8,
+        by: String,
+    },
     /// An edge in the dependency graph. `Blocked` is derived from these rows for
     /// display and is deliberately not a lifecycle variant.
     TaskDependsOn {
@@ -785,6 +797,7 @@ impl Event {
     pub fn task(&self) -> Option<TaskId> {
         match self {
             Event::TaskDependsOn { task, .. }
+            | Event::TaskRated { task, .. }
             | Event::TaskTransitioned { task, .. }
             | Event::CommandRefused { task, .. }
             | Event::AttemptStarted { task, .. }
@@ -835,6 +848,7 @@ impl Event {
             Event::ModeDowngraded { .. } => "mode_downgraded",
             Event::MissionCreated { .. } => "mission_created",
             Event::TaskCreated { .. } => "task_created",
+            Event::TaskRated { .. } => "task_rated",
             Event::TaskDependsOn { .. } => "task_depends_on",
             Event::MissionPhaseEntered { .. } => "mission_phase_entered",
             Event::TaskTransitioned { .. } => "task_transitioned",

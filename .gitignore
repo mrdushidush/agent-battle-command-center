@@ -104,3 +104,8 @@ target/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# The built web screen (the folder itself has to exist for Cargo)
+!/web/dist/
+/web/dist/*
+!/web/dist/README.md

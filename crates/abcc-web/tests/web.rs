@@ -184,8 +184,9 @@ fn the_page_is_served_with_a_strict_policy_and_without_a_key() {
     let server = Server::start();
     for (path, kind) in [
         ("/", "text/html; charset=utf-8"),
-        ("/app.js", "text/javascript; charset=utf-8"),
-        ("/style.css", "text/css; charset=utf-8"),
+        ("/log", "text/html; charset=utf-8"),
+        ("/log.js", "text/javascript; charset=utf-8"),
+        ("/log.css", "text/css; charset=utf-8"),
     ] {
         let answer = server.get(path).send().expect("answer");
         assert_eq!(answer.status(), 200);

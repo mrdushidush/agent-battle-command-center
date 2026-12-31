@@ -130,9 +130,22 @@ fn a_prompt_with_spaces_arrives_whole() {
         parsed.command,
         Command::Task {
             prompt: "make one() return two".to_owned(),
-            title: None
+            title: None,
+            level: None,
         }
     );
+}
+
+#[test]
+fn a_level_is_a_number_from_one_to_ten() {
+    let Command::Task { level, .. } = parse("task it --level 7").expect("task").command else {
+        panic!("not a task");
+    };
+    assert_eq!(level, Some(7));
+    for bad in ["0", "11", "-1", "hard"] {
+        let parsed = parse(&format!("task it --level {bad}"));
+        assert!(matches!(parsed, Err(CliError::Usage(_))), "{bad}");
+    }
 }
 
 #[test]

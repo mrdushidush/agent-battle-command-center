@@ -92,8 +92,10 @@ command nobody but you may type.
 * `abcc replay t42` — one task, after the fact. Start here, always.
 * `abcc watch` — the live console, every event as it happens. It is a
   firehose on purpose. `q` quits.
-* `abcc serve` — the same log in your browser. It opens the page itself; the
-  link it prints holds the key, so keep it to yourself.
+* `abcc serve` — the war room in your browser, fed by the same log. It opens the
+  page itself; the link it prints holds the key, so keep it to yourself. The
+  plain list of events is at `/log`. `abcc task "…" --level 7` puts a task
+  higher up the mountain; the number changes nothing else.
 
 ## Before the first run of the day
 

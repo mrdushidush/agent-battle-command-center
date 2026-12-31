@@ -113,6 +113,7 @@ fn queue(subject: &Subject, prompt: &str) -> TaskId {
         .run(Command::Task {
             prompt: prompt.to_owned(),
             title: None,
+            level: None,
         })
         .expect("task");
     let store = subject.store();
@@ -173,6 +174,7 @@ fn a_task_lands_queued_and_the_board_shows_it() {
         .run(Command::Task {
             prompt: "make one() return two".to_owned(),
             title: None,
+            level: None,
         })
         .expect("task");
     assert!(said.contains("queued"), "{said}");

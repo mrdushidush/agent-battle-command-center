@@ -1138,6 +1138,7 @@ const fn attempt_of(event: &Event) -> Option<AttemptId> {
         | Event::MissionCreated { .. }
         | Event::TaskCreated { .. }
         | Event::TaskDependsOn { .. }
+        | Event::TaskRated { .. }
         | Event::MissionPhaseEntered { .. }
         | Event::TaskTransitioned { .. }
         | Event::CommandRefused { .. }
