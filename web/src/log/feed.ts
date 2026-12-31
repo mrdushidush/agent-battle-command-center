@@ -72,9 +72,9 @@ function said(text: string): string {
 const SHORT = 180;
 function report(text: string): { text: string; more: string } {
   if (text.length <= SHORT && text.split('\n').length <= 3) return { text, more: '' };
-  // a heading says less than the sentence after it
+  // a heading, or a line that only announces a list, says less than what comes after it
   const lines = text.split('\n').map((l) => l.replace(/^[#>\s]+|[*`]{1,3}/g, '').trim());
-  const first = lines.find((l, i) => l && !/^#/.test(text.split('\n')[i])) ?? lines[0];
+  const first = lines.find((l, i) => l && !l.endsWith(':') && !/^#/.test(text.split('\n')[i]))?.replace(/^[-*] /, '') ?? lines[0];
   return { text: first.length > SHORT ? `${first.slice(0, SHORT).trimEnd()}…` : first, more: text };
 }
 
@@ -100,6 +100,11 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       add('step', text, more.trimEnd(), event.unmeasured ? false : event.exit === null ? null : event.exit === 0);
       break;
     }
+    case 'model_call_ended':
+      // Nobody should think that a change was reviewed when the reviewer said nothing.
+      if (event.finish.content_empty) add('say', 'Thought for too long and gave no answer.');
+      else if (event.finish.finish === 'truncated') add('say', 'The model broke off in the middle.');
+      break;
     case 'claim_recorded':
       if (event.claim.text.trim()) {
         const { text, more } = report(said(event.claim.text));
@@ -141,6 +146,8 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       if (to.state === 'aborted') {
         const byHand = 'reason' in to && to.reason.reason === 'completed_by_operator';
         add('end', byHand ? 'Accepted by you' : 'Stopped', '', byHand);
+      } else if (to.state === 'holding' && event.from?.state === 'awaiting_orders') {
+        // on its way back to work, with the answer that comes next
       } else if (REST[to.state]) add('end', REST[to.state][0], '', REST[to.state][1]);
       break;
     }

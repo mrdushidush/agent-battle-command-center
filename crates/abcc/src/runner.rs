@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use abcc_core::event::{Control, Event};
-use abcc_core::seq::{Seq, TaskId};
-use abcc_core::task::TaskState;
+use abcc_core::seq::{CheckpointId, Seq, TaskId};
+use abcc_core::task::{Command, TaskState};
 use abcc_engine::control::InFlight;
 use abcc_fleet::StandDown;
 use abcc_store::Store;
@@ -154,7 +154,7 @@ impl Runner {
         }
         // Paused already, so there is no worker to acknowledge the new words. It
         // is on the log as taken, which is what the next attempt reads.
-        let mut store = self.held(id)?;
+        let mut store = self.answered(id, prompt)?;
         locked(&self.0.desk).request(id, control.clone())?;
         store.append(Event::ControlApplied { task: id, control })?;
         self.start()
@@ -178,6 +178,33 @@ impl Runner {
                 "Only a paused task can go on.".to_owned(),
             )),
         }
+    }
+
+    /// The log, if this task is paused or waits for the operator. The words
+    /// answer its question then, and it is paused at the work it left.
+    fn answered(&self, task: TaskId, words: &str) -> Result<Store, AppError> {
+        let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
+        let TaskState::AwaitingOrders { prompt, .. } = ops::row(&store, task)?.state else {
+            return self.held(task);
+        };
+        let left = store
+            .task_history(task)?
+            .iter()
+            .rev()
+            .find(|l| matches!(l.event, Event::CheckpointTaken { .. }))
+            .map(|l| CheckpointId::at(l.seq));
+        let Some(checkpoint) = left else {
+            return Err(AppError::Refused(
+                "That task left no work to go on from. Order it again as a new task.".to_owned(),
+            ));
+        };
+        store.append(Event::OperatorAnswered {
+            task,
+            prompt,
+            answer: words.to_owned(),
+        })?;
+        ops::command(&mut store, task, Command::Hold { checkpoint })?;
+        Ok(store)
     }
 
     fn not_elsewhere(&self, task: TaskId) -> Result<(), AppError> {

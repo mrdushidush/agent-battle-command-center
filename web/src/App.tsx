@@ -29,6 +29,10 @@ export function App() {
   const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks || isReady(t)).length;
   const running = tasks.find(isRunning);
   const waiting = tasks.filter((t) => t.state === 'queued').length;
+  const held = latest(
+    tasks.filter((t) => t.state === 'holding'),
+    feedOf,
+  );
   // the feed follows the run, unless somebody picked a task, and stays there when the run ends
   const shown = tasks.find((t) => t.id === selected) ?? running ?? latest(tasks, feedOf);
   useEffect(() => {
@@ -75,6 +79,16 @@ export function App() {
                     </Button>
                   </div>
                 )}
+            {!status.running && held && (
+              <div className="flex items-center justify-between gap-2">
+                <button type="button" onClick={() => look(held.id)} title={held.title} className="min-w-0 cursor-pointer truncate text-left hover:text-gray-100">
+                  Paused: {held.title}
+                </button>
+                <Button strong disabled={start.busy} onClick={() => void start.press({ order: 'continue', task: held.id })}>
+                  Continue
+                </Button>
+              </div>
+            )}
             {start.trouble && <p className="text-rose-300">{start.trouble}</p>}
           </div>
         )}

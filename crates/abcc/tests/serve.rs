@@ -34,6 +34,8 @@ enum Mood {
     Thinks,
     /// Looks around, one step after the other, and never gets to work.
     Looks,
+    /// Says that it is done and has done nothing.
+    Idles,
     /// Runs this command as soon as it may, and is done after it.
     Runs(&'static str),
 }
@@ -141,7 +143,7 @@ impl Brain {
             Mood::Runs(command) if has("bash") && !answered => {
                 call(socket, "bash", &json!({ "command": command }))
             }
-            Mood::Looks | Mood::Runs(_) => {
+            Mood::Looks | Mood::Idles | Mood::Runs(_) => {
                 chunk(socket, &json!({"content": "Done."}), None)?;
                 chunk(socket, &json!({}), Some("stop"))
             }
@@ -495,6 +497,45 @@ fn a_paused_task_waits_goes_on_first_and_can_be_removed() {
             ..
         }
     ));
+}
+
+/// The crew gave up and asks. An answer in words is all it takes to go on.
+#[test]
+fn a_task_that_needs_the_operator_goes_on_with_their_words() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let task = page.task("add a line");
+    let id = task.born().get();
+    page.do_press(&json!({"order": "start"}));
+    wait("the question", || {
+        matches!(page.state(task), TaskState::AwaitingOrders { .. }).then_some(())
+    });
+    assert_eq!(page.over(), None);
+    let tries = |page: &Page| {
+        let started = |e: &Event| matches!(e, Event::AttemptStarted { .. });
+        page.events().iter().filter(|(_, e)| started(e)).count()
+    };
+    let before = tries(&page);
+
+    // Going on without a word would only ask the same thing again.
+    let (status, why) = page.press(&json!({"order": "continue", "task": id}));
+    assert_eq!(
+        (status, why.as_str()),
+        (409, "Only a paused task can go on.")
+    );
+
+    page.do_press(&json!({"order": "redirect", "task": id, "prompt": "write it in notes.txt"}));
+    wait("the words to arrive", || {
+        brain.was_told("write it in notes.txt").then_some(())
+    });
+    wait("the next question", || {
+        matches!(page.state(task), TaskState::AwaitingOrders { .. }).then_some(())
+    });
+    assert!(tries(&page) > before);
+    assert_eq!(page.over(), None);
+    assert!(page.events().iter().any(|(_, e)| {
+        matches!(e, Event::OperatorAnswered { answer, .. } if answer == "write it in notes.txt")
+    }));
 }
 
 #[test]

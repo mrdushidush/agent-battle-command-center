@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { latest, newCampaign, take } from '../src/log/campaign';
 import type { Event, Logged } from '../src/log/events';
-import { join } from '../src/log/store';
+import { currentVoice, hear, join, takeAll } from '../src/log/store';
 import { doingText } from '../src/ui/Feed';
 import { taskPhase } from '../src/war/board';
 import realRun from './real-run.json';
@@ -108,10 +108,34 @@ it('stays on the task that was paused, although others are newer', () => {
 
 it('shows the beginning of a long report, and the rest behind a click', () => {
   const say = (text: string): Event => ({ kind: 'claim_recorded', attempt: 2, claim: { by: 'Recon', text } });
-  const long = `## Brief\n\n**File:** \`src/lib.rs\`\n${'more words '.repeat(40)}`;
+  const long = `## Brief\n\n**What matters:**\n\n- **File:** \`src/lib.rs\`\n${'more words '.repeat(40)}`;
   expect(lines(say('Done.'), say(long), say('{"assessment":"It is fine.","findings":[]}'))).toEqual([
     { text: 'Done.', more: '', ok: null },
     { text: 'File: src/lib.rs', more: long.trim(), ok: null },
     { text: 'It is fine.', more: '', ok: null },
   ]);
+});
+
+it('says so when the model gave no answer', () => {
+  const ended = (finish: { finish: string; content_empty?: boolean }): Event => ({ kind: 'model_call_ended', attempt: 2, finish });
+  const texts = lines(ended({ finish: 'stop' }), ended({ finish: 'length', content_empty: false }), ended({ finish: 'length', content_empty: true }), ended({ finish: 'truncated' })).map((l) => l.text);
+  expect(texts).toEqual(['Thought for too long and gave no answer.', 'The model broke off in the middle.']);
+});
+
+it('shows the command that runs, also when the page is opened in the middle of it', () => {
+  const call = (tool: string, args: string) => ({ kind: 'call' as const, tool, arguments: args });
+  const begins = (tool: string): Event => ({ kind: 'tool_call_started', attempt: 2, tool }) as Event;
+  const answered: Event = { kind: 'model_call_ended', attempt: 2, finish: { finish: 'tool_calls' } };
+  // the server sends the words of this turn first, then the whole log
+  hear({ turn: 3 });
+  hear({ said: [call('read_file', '{"path":"a"}'), call('bash', '{"command":"cargo test"}')] });
+  takeAll(log(created, started, answered, begins('list_files'), ran('list_files', ''), answered, begins('read_file'), ran('read_file', ''), begins('bash')));
+  expect(currentVoice().doing).toEqual(call('bash', '{"command":"cargo test"}'));
+  takeAll(log(ran('bash', '', 0)));
+  expect(currentVoice().doing).toBeNull();
+});
+
+it('does not call an answered task paused', () => {
+  const back = { kind: 'task_transitioned', task: 1, from: { state: 'awaiting_orders' }, to: { state: 'holding' } } as Event;
+  expect(lines(back, { kind: 'control_requested', task: 1, control: { control: 'redirect', prompt: 'add a test' } } as Event).map((l) => l.text)).toEqual(['You said: add a test']);
 });

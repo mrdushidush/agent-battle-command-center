@@ -22,11 +22,12 @@ export type Event =
   | { kind: 'mission_created'; title: string }
   | { kind: 'task_created'; mission: number; title: string; prompt: string }
   | { kind: 'task_rated'; task: number; level: number; by: string }
-  | { kind: 'task_transitioned'; task: number; to: TaskState }
+  | { kind: 'task_transitioned'; task: number; from?: { state: string }; to: TaskState }
   | { kind: 'attempt_started'; task: number }
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
   | { kind: 'attempt_phase_entered'; attempt: number; phase: AttemptPhase }
   | { kind: 'model_call_started'; attempt: number; model: string }
+  | { kind: 'model_call_ended'; attempt: number; finish: { finish: string; content_empty?: boolean } }
   | { kind: 'tool_call_started'; attempt: number; tool: string }
   | { kind: 'tool_call_ended'; attempt: number; tool: string; exit: number | null; unmeasured?: object | null; output?: string }
   | { kind: 'claim_recorded'; attempt: number; claim: { by: string; text: string } }

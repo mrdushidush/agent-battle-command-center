@@ -46,6 +46,63 @@ fn reading_building_and_testing_needs_no_question() {
     }
 }
 
+/// A link in the project can lead out of it, and the shell follows it.
+#[test]
+fn a_link_that_leads_out_is_a_question() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (root, outside) = (dir.path().join("work"), dir.path().join("outside"));
+    std::fs::create_dir_all(root.join("src/deep")).expect("work");
+    std::fs::create_dir_all(&outside).expect("outside");
+    std::fs::write(outside.join("secret"), "x").expect("write");
+    std::fs::write(root.join("src/lib.rs"), "x").expect("write");
+    link(&outside, &root.join("out"));
+    link(&outside, &root.join("src").join("deep").join("out"));
+
+    for command in [
+        "cat out/secret",
+        "ls out",
+        "touch out/new.txt",
+        "cat out/*",
+        "cd out && cat secret",
+        "cd src && cat deep/out/secret",
+        "cd src && cd deep && cat out/secret",
+        "cd nowhere || cd src/deep && cat out/secret",
+        "cargo test --manifest-path=out/Cargo.toml",
+    ] {
+        assert!(
+            !is_known(command, &root),
+            "ran without a question: {command}"
+        );
+    }
+    let whole = format!("cat '{}'", root.join("src/lib.rs").display());
+    for command in [
+        "cat src/lib.rs",
+        "touch src/new.rs",
+        "cd src && cat lib.rs && ls deep",
+        "grep -rn out src",
+        "cargo test clamp",
+        whole.as_str(),
+    ] {
+        assert!(is_known(command, &root), "asked about: {command}");
+    }
+}
+
+#[cfg(windows)]
+fn link(to: &Path, at: &Path) {
+    // A junction, because a symbolic link needs more rights than a test has.
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([at, to])
+        .output()
+        .expect("cmd");
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(unix)]
+fn link(to: &Path, at: &Path) {
+    std::os::unix::fs::symlink(to, at).expect("symlink");
+}
+
 #[test]
 fn everything_else_is_a_question() {
     for command in [
@@ -75,6 +132,8 @@ fn everything_else_is_a_question() {
         "ls /d/work/t1-22",
         "cat //server/share/secret",
         "cat ///etc/passwd",
+        "cargo run",
+        "cargo r --release",
         "mkdir ///tmp/out",
         "cd && cat .ssh/id_ed25519",
         "cd - && ls",

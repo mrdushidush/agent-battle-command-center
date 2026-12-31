@@ -191,7 +191,8 @@ describe('the battle', () => {
   });
 
   it('looks at the work before a task that waits for an answer', () => {
-    const now = (a: WarTask['phase'], b: WarTask['phase']) => battle.update([war('a', 2, { phase: a }), war('b', 8, { phase: b })], [coder]);
+    const at = (phase: WarTask['phase'], agentId = phase === 'help' ? null : 'coder') => ({ phase, agentId });
+    const now = (a: WarTask['phase'], b: WarTask['phase'], asks = false) => battle.update([war('a', 2, at(a)), war('b', 8, asks ? at(b, 'coder') : at(b))], [coder]);
     const looksAt = () => [...battle.slots].find(([, slot]) => slot === battle.focus)?.[0];
     now('help', 'waiting');
     run(6);
@@ -205,6 +206,9 @@ describe('the battle', () => {
     now('help', 'taken');
     run(10);
     expect(looksAt()).toBe('a');
+    now('help', 'help', true); // the crew itself asks something
+    run(6);
+    expect(looksAt()).toBe('b');
   });
 
   it('leaves the camera to the hand for a while', () => {

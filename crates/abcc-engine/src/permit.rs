@@ -9,7 +9,7 @@
 //! So [`is_known`] only ever says yes to what it fully understood. Everything
 //! else, a typo included, is a question and not a refusal.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::control::Watch;
 
@@ -35,10 +35,21 @@ pub fn is_known(command: &str, root: &Path) -> bool {
     let Some(parts) = split(command) else {
         return false;
     };
+    // Every folder a `cd` may have led to by now: after `cd a || cd b` nobody
+    // here knows which of them worked.
+    let mut stands = vec![root.to_path_buf()];
+    for words in &parts {
+        let inside =
+            |w: &String| stays_inside(w, root) && stands.iter().all(|at| no_link_out(w, at, root));
+        if !paths(words).all(inside) || !knows(words) || stands.len() > 16 {
+            return false;
+        }
+        if words[0] == "cd" {
+            let further: Vec<PathBuf> = stands.iter().map(|at| at.join(&words[1])).collect();
+            stands.extend(further);
+        }
+    }
     !parts.is_empty()
-        && parts
-            .iter()
-            .all(|words| paths(words).all(|w| stays_inside(w, root)) && knows(words))
 }
 
 /// The simple commands of a shell line, each as its words, or `None` for
@@ -147,6 +158,26 @@ fn stays_inside(word: &str, root: &Path) -> bool {
     path == root || path.starts_with(&format!("{root}/"))
 }
 
+/// Whether the place this word names, seen from `at`, is really in the
+/// workspace: a link in it can lead anywhere. What is not there yet counts as
+/// the folder it would be made in.
+fn no_link_out(word: &str, at: &Path, root: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return true;
+    };
+    let path = word.split_once('=').map_or(word, |(_, value)| value);
+    // `/d/dev/x` is git's bash; Rust only finds `d:/dev/x`.
+    let path = if cfg!(windows) {
+        plain(path)
+    } else {
+        path.to_owned()
+    };
+    at.join(path)
+        .ancestors()
+        .find_map(|p| p.canonicalize().ok())
+        .is_none_or(|real| real.starts_with(&root))
+}
+
 /// One spelling for a path that Windows, git's bash and Rust each write in their
 /// own way: `\\?\D:\dev\x`, `/d/dev/x` and `D:/dev/x` are the same folder.
 fn plain(path: &str) -> String {
@@ -203,7 +234,7 @@ fn knows(words: &[String]) -> bool {
         "cargo" => {
             [
                 "build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree",
-                "metadata", "bench", "run", "r",
+                "metadata", "bench",
             ]
             .contains(&first)
                 && !has(&["--config", "-Z", "--target-dir", "--open"])

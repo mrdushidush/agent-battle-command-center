@@ -42,6 +42,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   const [words, setWords] = useState('');
   const running = isRunning(task);
   const held = task.state === 'holding';
+  const asks = task.state === 'awaiting_orders';
   // what was asked about a moment ago may not be there any more
   useEffect(() => setAsking(null), [task.id, task.state]);
 
@@ -65,7 +66,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
         }}
       >
         <label className="block text-gray-200" htmlFor="redirect">
-          What should it do instead? {running ? 'It stops now and goes on with your words.' : 'It goes on with your words.'}
+          {asks ? 'What should it do?' : 'What should it do instead?'} {running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}
         </label>
         <textarea
           id="redirect"
@@ -119,7 +120,11 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
             Continue
           </Button>
         )}
-        {(running || held) && <Button onClick={() => setAsking('redirect')}>Redirect</Button>}
+        {(running || held || asks) && (
+          <Button strong={asks} onClick={() => setAsking('redirect')}>
+            {asks ? 'Answer' : 'Redirect'}
+          </Button>
+        )}
         <Button onClick={() => setAsking('stop')}>{running ? 'Stop' : 'Remove'}</Button>
       </div>
       {trouble && <p className="text-rose-300">{trouble}</p>}

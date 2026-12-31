@@ -48,8 +48,12 @@ const page = store<Snapshot>({ tasks: [], about: null, live: false, trouble: nul
 /** Apart from the page: words come ten times a second, and only the feed shows them */
 const voice = store<Voice>(SILENT);
 const writers = new Set<(w: Written) => void>();
-/** Calls that were written and have not run yet */
+/** The calls of this turn as the model wrote them, how many of them have begun, and the tool that runs */
 let calls: { tool: string; arguments: string }[] = [];
+let begun = 0;
+let runs: string | null = null;
+/** The words come first and the log after them, also when the page is opened in the middle of a step */
+const doing = (): Voice['doing'] => (runs === null ? null : (calls[begun - 1] ?? { tool: runs, arguments: '' }));
 
 const publish = (change: Partial<Snapshot>) => page.set({ ...page.get(), ...change });
 
@@ -60,9 +64,13 @@ export function takeAll(events: readonly Logged[]) {
     const written = take(campaign, event);
     if (written) code.set(written.task, written);
     const { kind } = event.event;
-    if (kind === 'tool_call_started') voice.set({ ...voice.get(), doing: calls.shift() ?? { tool: event.event.tool, arguments: '' } });
-    else if (kind === 'tool_call_ended' || kind === 'attempt_ended') voice.set({ ...voice.get(), doing: null });
+    if (kind === 'model_call_ended') begun = 0;
+    else if (kind === 'tool_call_started') {
+      begun++;
+      runs = event.event.tool;
+    } else if (kind === 'tool_call_ended' || kind === 'attempt_ended') runs = null;
   }
+  voice.set({ ...voice.get(), doing: doing() });
   publish({ tasks: [...campaign.tasks.values()] });
   for (const written of code.values()) for (const tell of writers) tell(written);
 }
@@ -78,20 +86,23 @@ export function join(before: readonly Piece[], more: readonly Piece[]): Piece[] 
   return all;
 }
 
-const hear: Listener['now'] = (news) => {
+export const hear: Listener['now'] = (news) => {
   if ('status' in news) publish({ status: news.status });
   else if ('turn' in news) {
     calls = [];
     voice.set({ ...voice.get(), pieces: [] });
   } else {
     calls.push(...news.said.filter((p) => p.kind === 'call'));
-    voice.set({ ...voice.get(), pieces: join(voice.get().pieces, news.said) });
+    voice.set({ pieces: join(voice.get().pieces, news.said), doing: doing() });
   }
 };
 
 /** Starts to follow the server; the answer stops it */
 export function connect(): () => void {
   campaign = newCampaign();
+  calls = [];
+  begun = 0;
+  runs = null;
   voice.set(SILENT);
   return follow(
     readKey(),
@@ -110,6 +121,7 @@ export function connect(): () => void {
 }
 
 export const current = page.get;
+export const currentVoice = voice.get;
 export const { subscribe } = page;
 export const useCampaign = page.use;
 export const useVoice = voice.use;
