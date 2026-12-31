@@ -11,6 +11,9 @@ export interface CreateExecutionLogInput {
   durationMs?: number;
   isLoop?: boolean;
   errorTrace?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  modelUsed?: string;
 }
 
 export class ExecutionLogService {
@@ -32,6 +35,9 @@ export class ExecutionLogService {
         durationMs: input.durationMs,
         isLoop: input.isLoop || false,
         errorTrace: input.errorTrace,
+        inputTokens: input.inputTokens,
+        outputTokens: input.outputTokens,
+        modelUsed: input.modelUsed?.slice(0, 50), // the column's length
       },
     });
   }

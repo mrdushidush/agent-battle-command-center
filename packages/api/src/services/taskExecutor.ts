@@ -98,6 +98,12 @@ export class TaskExecutor {
       throw new Error(`Task ${taskId} not found`);
     }
 
+    // The late answer of an execution that was stopped
+    if (task.status === 'aborted') {
+      log.info('Ignoring the result of a stopped task', { taskId });
+      return;
+    }
+
     // === SAFETY NET: Validate test results from agent output ===
     if (result.output && typeof result.output === 'string') {
       try {
@@ -221,6 +227,12 @@ export class TaskExecutor {
       throw new Error(`Task ${taskId} not found`);
     }
 
+    // The late answer of an execution that was stopped
+    if (task.status === 'aborted') {
+      log.info('Ignoring the result of a stopped task', { taskId });
+      return;
+    }
+
     // Update execution record
     await this.prisma.taskExecution.updateMany({
       where: {
@@ -288,6 +300,14 @@ export class TaskExecutor {
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
     }
+
+    // The model works on until it is told to stop. Not awaited: it never throws.
+    void new ExecutorService().abortExecution(taskId);
+
+    await this.prisma.taskExecution.updateMany({
+      where: { taskId, status: 'started' },
+      data: { status: 'failed', error, completedAt: new Date() },
+    });
 
     // Release file locks
     await this.taskAssigner.releaseFileLocks(taskId);

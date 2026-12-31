@@ -10,6 +10,10 @@ const mockIo = {
   emit: jest.fn(),
 } as unknown as SocketIOServer;
 
+// The agents service is not there
+const fetchMock = jest.fn(async (..._args: unknown[]) => new Response('{}'));
+globalThis.fetch = fetchMock as unknown as typeof fetch;
+
 describe('TaskQueueService', () => {
   let service: TaskQueueService;
 
@@ -408,6 +412,28 @@ describe('TaskQueueService', () => {
         })
       );
     }, 15000);
+
+    it.each(['handleTaskFailure', 'handleTaskCompletion'] as const)('%s leaves a stopped task alone', async (handle) => {
+      prismaMock.task.findUnique.mockResolvedValue(createTask({ status: 'aborted', currentIteration: 1, maxIterations: 3 }));
+
+      await service[handle]('task-1', (handle === 'handleTaskFailure' ? 'Stopped by the user' : { output: 'done' }) as never);
+
+      expect(prismaMock.task.update).not.toHaveBeenCalled();
+    });
+
+    it('stopping a task stops the model', async () => {
+      const task = createTask({ status: 'in_progress', assignedAgentId: null });
+      prismaMock.task.findUnique.mockResolvedValue(task);
+      prismaMock.taskExecution.updateMany.mockResolvedValue({ count: 1 });
+      prismaMock.fileLock.deleteMany.mockResolvedValue({ count: 0 });
+      prismaMock.task.update.mockResolvedValue({ ...task, status: 'aborted' });
+
+      await service.abortTask('task-1', 'Manually aborted');
+
+      const [url, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+      expect(url).toMatch(/\/execute\/abort$/);
+      expect(JSON.parse(init.body)).toEqual({ task_id: 'task-1' });
+    });
 
     it('should abort if max iterations reached', async () => {
       const task = createTask({

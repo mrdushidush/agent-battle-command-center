@@ -17,6 +17,10 @@ jest.mock('../taskAssigner.js', () => ({
   })),
 }));
 
+jest.mock('../executor.js', () => ({
+  ExecutorService: jest.fn().mockImplementation(() => ({ abortExecution: jest.fn() })),
+}));
+
 jest.mock('../mcpBridge.js', () => ({
   mcpBridge: { publishEvent: jest.fn() },
 }));
