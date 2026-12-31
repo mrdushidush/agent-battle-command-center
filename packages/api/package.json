@@ -46,7 +46,7 @@
     "jest-mock-extended": "^3.0.6",
     "minimatch": "^11.0.8",
     "prisma": "^5.9.0",
-    "ts-jest": "^29.4.15",
+    "ts-jest": "^29.4.16",
     "typescript": "^5.3.3"
   }
 }
