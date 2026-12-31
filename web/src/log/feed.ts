@@ -78,6 +78,12 @@ function report(text: string): { text: string; more: string } {
   return { text: first.length > SHORT ? `${first.slice(0, SHORT).trimEnd()}…` : first, more: text };
 }
 
+/** The question is written for a log. What stopped the work is in it, and that is what matters here. */
+function asked(question: string): string {
+  const said = question.split('what the check said:')[1]?.trim().split('\n')[0];
+  return said ? `It stopped and needs your answer. The check said: ${said}` : report(question).text;
+}
+
 /** How a task comes to rest. Waiting for the operator has its own line, with the question. */
 const REST: Record<string, [string, boolean | null]> = {
   accomplished: ['Won: every check passed', true],
@@ -138,9 +144,11 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       if (outcome !== 'success' && why?.why !== 'cancelled') add('end', `This try ended: ${reason}`, event.outcome.detail ?? why?.detail ?? '', false);
       break;
     }
-    case 'operator_prompted':
-      add('ask', event.question);
+    case 'operator_prompted': {
+      const text = asked(event.question);
+      add('ask', text, text === event.question ? '' : event.question);
       break;
+    }
     case 'task_transitioned': {
       const { to } = event;
       if (to.state === 'aborted') {

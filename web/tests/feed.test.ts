@@ -139,3 +139,12 @@ it('does not call an answered task paused', () => {
   const back = { kind: 'task_transitioned', task: 1, from: { state: 'awaiting_orders' }, to: { state: 'holding' } } as Event;
   expect(lines(back, { kind: 'control_requested', task: 1, control: { control: 'redirect', prompt: 'add a test' } } as Event).map((l) => l.text)).toEqual(['You said: add a test']);
 });
+
+it('asks in plain words, with the whole question behind a click', () => {
+  const question = 'The structural rung refused this change. The change is snapshotted at 363b, and this is what the check said:\n\nthe attempt changed no file\n\nSay which.';
+  const ask = (q: string): Event => ({ kind: 'operator_prompted', task: 1, question: q }) as Event;
+  expect(lines(ask(question), ask('Which file?')).map(({ text, more }) => [text, more])).toEqual([
+    ['It stopped and needs your answer. The check said: the attempt changed no file', question],
+    ['Which file?', ''],
+  ]);
+});
