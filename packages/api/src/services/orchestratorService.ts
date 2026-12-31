@@ -3,9 +3,10 @@
  *
  * Pipeline:
  *   1. Create Mission record
- *   2. POST agents:8000/orchestrate/decompose (Sonnet)
+ *   2. POST agents:8000/orchestrate/decompose (the local model with LM Studio, otherwise Sonnet)
  *   3. Create Task records per subtask (linked via missionId)
- *   4. Sequential execution: route → assign → execute → auto-retry per subtask
+ *   4. Sequential execution: route → assign → execute → auto-retry per subtask,
+ *      then a Haiku review and, if that fails, one repair
  *   5. POST agents:8000/orchestrate/review (Sonnet)
  *   6. Status → awaiting_approval (or auto-approve)
  *
@@ -17,11 +18,13 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { TaskRouter, type ModelTier } from './taskRouter.js';
 import { ExecutorService } from './executor.js';
 import { AutoRetryService } from './autoRetryService.js';
-import { localModelFor } from './localModel.js';
-import { CodeReviewService } from './codeReviewService.js';
-import { calculateTotalCost } from './costCalculator.js';
+import { isLmStudioEnabled } from './localModel.js';
+import { modelForTier } from './modelResolver.js';
+import { taskPrompt } from './taskPrompt.js';
+import { CodeReviewService, readTaskCode, type CodeReviewFinding } from './codeReviewService.js';
+import { budgetService } from './budgetService.js';
+import { calculateTotalCost, getModelRate } from './costCalculator.js';
 import { calculateSavings } from './costSavingsCalculator.js';
-import { getRemoteModelForComplexity } from './resourcePool.js';
 import { config, agentsHeaders } from '../config.js';
 import { createLogger } from '../logger.js';
 
@@ -60,6 +63,14 @@ interface MissionFiles {
 // ─── Constants ──────────────────────────────────────────────────────────────
 
 const AGENTS_URL = config.agents.url;
+interface MissionReview {
+  approved: boolean;
+  score: number;
+  summary: string;
+  findings: Array<{ severity: string; issue: string }>;
+  usage?: { model: string; input_tokens: number; output_tokens: number };
+}
+
 const DECOMPOSE_TIMEOUT_MS = parseInt(process.env.DECOMPOSE_TIMEOUT_MS || '300000', 10);  // 5 min default
 const REVIEW_TIMEOUT_MS = parseInt(process.env.REVIEW_TIMEOUT_MS || '300000', 10);        // 5 min default
 const SUBTASK_TIMEOUT_MS = parseInt(process.env.MISSION_SUBTASK_TIMEOUT_MS || '300000', 10); // 5 min per subtask (was 10 min)
@@ -281,8 +292,8 @@ export class OrchestratorService {
         }
 
         // ── Fix 2: Rest delays between subtasks ──────────────────────
-        // Prevents Ollama context pollution that causes syntax errors in later subtasks
-        if (i < taskIds.length - 1) {
+        // Prevents Ollama context pollution that causes syntax errors in later subtasks (LM Studio needs none)
+        if (i < taskIds.length - 1 && !isLmStudioEnabled()) {
           const isExtendedRest = (i + 1) % SUBTASK_REST_EVERY_N === 0;
           const restMs = isExtendedRest ? SUBTASK_EXTENDED_REST_MS : SUBTASK_REST_DELAY_MS;
           log.info('Subtask done, resting', { subtask: i + 1, total: taskIds.length, restMs, isExtendedRest });
@@ -304,6 +315,14 @@ export class OrchestratorService {
       for (const taskId of taskIds) {
         const logs = await this.prisma.executionLog.findMany({ where: { taskId } });
         totalCost += calculateTotalCost(logs);
+      }
+      const reviews = await this.prisma.codeReview.aggregate({ where: { taskId: { in: taskIds } }, _sum: { totalCost: true } });
+      totalCost += Number(reviews._sum.totalCost ?? 0);
+      if (review.usage) {
+        const { model, input_tokens: input, output_tokens: output } = review.usage;
+        const rate = getModelRate(model);
+        totalCost += (input * rate.input + output * rate.output) / 1_000_000;
+        budgetService.recordUsage(input, output, model);
       }
 
       await this.prisma.mission.update({
@@ -431,18 +450,7 @@ export class OrchestratorService {
       this.emitAgentUpdate(agentId, 'busy');
 
       // Determine execution model based on routing tier
-      let execUseClaude = routing.modelTier !== 'ollama' && routing.modelTier !== 'remote_ollama';
-      let execModel: string | undefined;
-      let execEnv: Record<string, string> | undefined;
-
-      if (routing.modelTier === 'remote_ollama') {
-        execModel = getRemoteModelForComplexity(routing.complexity || 7);
-        execEnv = { OLLAMA_API_BASE: process.env.REMOTE_OLLAMA_URL || '' };
-      } else if (routing.modelTier === 'sonnet') {
-        execModel = 'anthropic/claude-sonnet-4-20250514';
-      } else if (routing.modelTier === 'ollama') {
-        execModel = localModelFor(routing.complexity);
-      }
+      const exec = modelForTier(routing.modelTier, routing.complexity);
 
       // Execute
       const execResult = await this.executor.executeTask({
@@ -450,9 +458,7 @@ export class OrchestratorService {
         agentId,
         taskDescription: plan.description,
         expectedOutput: `Write code to: ${plan.description}`,
-        useClaude: execUseClaude,
-        model: execModel,
-        env: execEnv,
+        ...exec,
       });
 
       // Auto-retry validation
@@ -498,8 +504,7 @@ export class OrchestratorService {
               summary: sentinelResult.summary,
               findings: sentinelResult.findings,
             });
-            // Note: we don't fail the subtask — Sentinel failure is informational
-            // The CTO review at the end will catch critical issues
+            validated = await this.repairSubtask(taskId, agentId, exec, sentinelResult);
           }
         } catch (err) {
           log.error('Sentinel review error', { taskId, error: err instanceof Error ? err.message : String(err) });
@@ -515,14 +520,14 @@ export class OrchestratorService {
       this.emitTaskUpdate(taskId);
 
       // Read generated code from execution logs
-      const code = await this.readGeneratedCode(taskId);
+      const code = await readTaskCode(this.prisma, taskId);
 
       return {
         title: plan.title,
         file_name: plan.file_name,
         validation_passed: validated,
         code: code || undefined,
-        error: execResult.success ? undefined : (execResult.error || 'Execution failed'),
+        error: validated ? undefined : (await this.prisma.task.findUnique({ where: { id: taskId } }))?.error || 'Execution failed',
       };
     } catch (error) {
       // Clean up on failure
@@ -797,6 +802,47 @@ export class OrchestratorService {
   // ─── Private Helpers ──────────────────────────────────────────────────────
 
   /**
+   * One more try at a subtask that did not pass its review, with the findings.
+   * The review of the whole mission comes after it.
+   */
+  private async repairSubtask(
+    taskId: string,
+    agentId: string,
+    exec: ReturnType<typeof modelForTier>,
+    review: { score: number; summary: string; findings: CodeReviewFinding[] },
+  ): Promise<boolean> {
+    const task = await this.prisma.task.update({ where: { id: taskId }, data: { status: 'in_progress', completedAt: null } });
+    this.emitTaskUpdate(taskId);
+
+    const reviewContext = { qualityScore: review.score, summary: review.summary, findings: review.findings };
+    let check: { validated: boolean; finalError?: string };
+    try {
+      const result = await this.executor.executeTask({
+        taskId,
+        agentId,
+        taskDescription: taskPrompt({ ...task, result: { reviewContext } }),
+        expectedOutput: 'The listed problems are repaired and the code is tested',
+        ...exec,
+      });
+      // Also after a failed attempt: the file may be changed, so its check decides
+      check = await new AutoRetryService(this.prisma, this.io)
+        .validateAndRetry(taskId, result as unknown as Record<string, unknown>);
+    } catch (error) {
+      check = { validated: false, finalError: error instanceof Error ? error.message : String(error) };
+    }
+
+    await this.prisma.task.update({
+      where: { id: taskId },
+      data: {
+        status: check.validated ? 'completed' : 'failed',
+        error: check.validated ? null : check.finalError || 'Validation failed after a repair',
+        completedAt: check.validated ? new Date() : null,
+      },
+    });
+    return check.validated;
+  }
+
+  /**
    * Call Python agents service to decompose a prompt.
    */
   private async decompose(prompt: string, language: string): Promise<SubtaskPlan[]> {
@@ -833,7 +879,10 @@ export class OrchestratorService {
   private async reviewMission(
     prompt: string,
     subtaskResults: SubtaskResult[],
-  ): Promise<{ approved: boolean; score: number; summary: string; findings: Array<{ severity: string; issue: string }> }> {
+  ): Promise<MissionReview> {
+    if (budgetService.isClaudeBlocked()) {
+      return { approved: false, score: 0, summary: 'Not reviewed: the daily budget for Claude is used up', findings: [] };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REVIEW_TIMEOUT_MS);
 
@@ -850,7 +899,7 @@ export class OrchestratorService {
         throw new Error(`Review failed: ${text}`);
       }
 
-      const result = await response.json() as { success: boolean; review: { approved: boolean; score: number; summary: string; findings: Array<{ severity: string; issue: string }> }; error?: string };
+      const result = await response.json() as { success: boolean; review: MissionReview; error?: string };
       if (!result.success) {
         // If review fails, return a conservative result
         return { approved: false, score: 0, summary: result.error || 'Review failed', findings: [] };
@@ -860,27 +909,6 @@ export class OrchestratorService {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * Read generated code from execution logs for a task.
-   */
-  private async readGeneratedCode(taskId: string): Promise<string | null> {
-    const logs = await this.prisma.executionLog.findMany({
-      where: {
-        taskId,
-        action: { in: ['file_write', 'write_file'] },
-      },
-      orderBy: { timestamp: 'desc' },
-      take: 1,
-    });
-
-    if (logs.length === 0) return null;
-
-    const actionInput = logs[0].actionInput as Record<string, unknown> | null;
-    if (!actionInput) return null;
-
-    return (actionInput.content || actionInput.code) as string | null;
   }
 
   /**

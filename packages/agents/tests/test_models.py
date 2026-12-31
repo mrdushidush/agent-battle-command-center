@@ -71,3 +71,23 @@ def test_a_stopped_server_is_named(monkeypatch):
 def test_the_local_tier_is_free():
     tier = main.get_model_tier(f"lm_studio/{NAME}")
     assert tier == "ollama" and main.calculate_api_credits(tier, 1_000_000, 1_000_000) == 0
+
+
+@pytest.mark.parametrize("url, agent, use_claude, model, expected", [
+    (URL, "coder-01", True, None, False),
+    (URL, "cto-01", True, None, False),
+    (URL, "qa-01", True, "anthropic/claude-sonnet-5-6", True),  # picked for this agent
+    ("", "cto-01", False, None, True),
+    ("", "coder-01", False, None, False),
+])
+def test_who_runs_a_task(monkeypatch, url, agent, use_claude, model, expected):
+    asked = []
+
+    def get_model(wants_claude, *_):
+        asked.append(wants_claude)
+        raise ValueError("far enough")
+
+    monkeypatch.setattr(settings, "LMSTUDIO_URL", url)
+    monkeypatch.setattr(main, "get_model", get_model)
+    main.execute_task(main.ExecuteRequest(task_id="t", agent_id=agent, use_claude=use_claude, model=model))
+    assert asked == [expected]

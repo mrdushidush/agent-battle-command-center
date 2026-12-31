@@ -56,7 +56,7 @@ def get_model(use_claude: bool, model: str | None = None, remote_ollama_url: str
     if use_claude and settings.ANTHROPIC_API_KEY:
         name = (model or settings.DEFAULT_MODEL).removeprefix("anthropic/")
         return f"anthropic/{name}", ChatAnthropic(
-            model=name, api_key=settings.ANTHROPIC_API_KEY, max_tokens=4096,
+            model=name, api_key=settings.ANTHROPIC_API_KEY, max_tokens=16000,  # the thinking counts too
             timeout=settings.ANTHROPIC_TIMEOUT, max_retries=settings.ANTHROPIC_MAX_RETRIES,
         )
 

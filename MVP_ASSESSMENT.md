@@ -38,7 +38,10 @@ Since the initial assessment earlier today, **significant improvements** have be
 - **LM Studio** can serve the local tier (`docker-compose.lmstudio.yml`), tested with Qwen 3.6 35B-A3B on an RTX 5060 Ti 16 GB.
 - **LangGraph** replaces CrewAI in the agents service. Same endpoints. On three tasks (levels 2, 6, 9) with Qwen 3.6: 9 s, 9 s, 24 s, all validated. With the model's thinking turned off (`LMSTUDIO_REASONING_EFFORT=none`): 4 s, 6 s, 7 s, also all validated. With CrewAI the first took 52 s and the second never finished. This is a smoke test, not a benchmark: the 40-task run has not been repeated.
 - **Token counts are stored now.** The API accepted them and dropped them, so cost, budget and burn rate always showed 0, also for Claude.
-- **Not tested since the change:** Ollama, remote Ollama, xAI, and Claude with a real key. Sonnet 4 and 4.5 are retired, so missions and level 10 tasks cannot work until the model names are changed.
+- **Claude only reviews** when LM Studio is on. The local model plans missions, rates tasks, writes the code (level 10 too) and repairs it. Haiku 5.5 reads every finished task, Sonnet 5.6 the finished mission. A failed review sends the task back once, with the findings. Checked live with Qwen 3.6 and a stand-in for Claude: a planted bug was found, repaired in 7 s and accepted on the second review.
+- **The review reads the current files.** Before, it read the first version an agent wrote.
+- **Claude models are current** (Haiku 5.5, Sonnet 5.6, Opus 5.6). Missions and level 10 tasks asked for retired ones.
+- **Not tested since the change:** Ollama, remote Ollama, xAI, and Claude with a real key.
 
 ---
 

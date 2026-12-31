@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../db/client.js';
 import { asyncHandler } from '../types/index.js';
 import { ExecutorService } from '../services/executor.js';
+import { taskPrompt } from '../services/taskPrompt.js';
 import type { TaskQueueService } from '../services/taskQueue.js';
 import type { Server as SocketIOServer } from 'socket.io';
 import { createLogger } from '../logger.js';
@@ -62,7 +63,7 @@ executeRouter.post('/', asyncHandler(async (req, res) => {
       const result = await executor.executeTask({
         taskId: data.taskId,
         agentId: task.assignedAgentId!,
-        taskDescription: task.description || task.title,
+        taskDescription: taskPrompt(task),
         expectedOutput: `Successfully completed: ${task.title}`,
         useClaude: data.useClaude,
         model: data.model,

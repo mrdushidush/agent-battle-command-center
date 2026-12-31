@@ -1,48 +1,53 @@
 /**
- * Code Review Service - Tiered Review System
+ * Code Review Service
  *
- * REVIEW SCHEDULE:
- * ================
- * - Haiku reviews: Every 5th Ollama task (cheap quality gate)
- * - Opus reviews: Every 10th task with complexity > 5 (deep analysis)
+ * Claude reads the files a finished task left in the workspace and gives a
+ * score and a list of findings.
  *
- * FAILURE CRITERIA:
- * =================
- * - Quality score < 6
- * - Any "critical" severity finding
- * - Syntax errors detected
+ * SCHEDULE
+ * - Haiku: every OLLAMA_REVIEW_INTERVAL-th local task (5; 1 with LM Studio)
+ * - Opus: every OPUS_REVIEW_INTERVAL-th other task with complexity > 5
  *
- * ESCALATION:
- * ===========
- * - Failed review → task marked pending, context added to MCP
- * - Ollama → Haiku → Human
+ * A review fails on a score under REVIEW_QUALITY_THRESHOLD, a critical finding,
+ * a syntax error, or when the task's own check failed. Then the task goes back
+ * to the queue with the findings, once. With LM Studio the local model repairs
+ * it, otherwise Haiku. If the second review fails too, a person has to look.
  */
 
-import type { PrismaClient, Task } from '@prisma/client';
+import type { Prisma, PrismaClient, Task } from '@prisma/client';
 import type { Server as SocketIOServer } from 'socket.io';
-import Anthropic from '@anthropic-ai/sdk';
+import fs from 'fs/promises';
+import path from 'path';
+import { z } from 'zod';
+import { CLAUDE_MODELS, askClaude, claudeOnlyReviews, isClaudeEnabled } from './claude.js';
 import { mcpBridge } from './mcpBridge.js';
+import type { ReviewContext } from './taskPrompt.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('CodeReview');
 
-export interface CodeReviewFinding {
-  severity: 'critical' | 'high' | 'medium' | 'low';
-  category: string;
-  description: string;
-  location?: string;
-  suggestion?: string;
-}
+const Review = z.object({
+  qualityScore: z.number().describe('0 to 10, 10 is excellent'),
+  hasSyntaxErrors: z.boolean(),
+  summary: z.string().describe('One or two sentences'),
+  findings: z.array(
+    z.object({
+      severity: z.enum(['critical', 'high', 'medium', 'low']),
+      category: z.string().describe('bug, security, performance, syntax, missing requirement, ...'),
+      location: z.string().describe('File and function or line'),
+      description: z.string().describe('What goes wrong, with an input that shows it'),
+      suggestion: z.string().describe('How to fix it'),
+    }),
+  ),
+});
 
-export interface CodeReviewResult {
-  qualityScore: number;
-  findings: CodeReviewFinding[];
-  summary: string;
-  approved: boolean;
+export type CodeReviewFinding = z.infer<typeof Review>['findings'][number];
+
+export type CodeReviewResult = z.infer<typeof Review> & {
   inputTokens: number;
   outputTokens: number;
-  hasSyntaxErrors: boolean;
-}
+  costUSD: number;
+};
 
 export interface ReviewDecision {
   shouldReview: boolean;
@@ -54,18 +59,60 @@ export interface ReviewDecision {
 const SKIP_REVIEW_TYPES = ['review', 'decomposition', 'debug'];
 
 // Review schedule configuration (can be overridden via env vars)
-const OLLAMA_REVIEW_INTERVAL = parseInt(process.env.OLLAMA_REVIEW_INTERVAL || '5', 10);
+// With LM Studio Claude has no other work, and a review costs about a tenth of a cent
+const OLLAMA_REVIEW_INTERVAL = parseInt(process.env.OLLAMA_REVIEW_INTERVAL || (claudeOnlyReviews() ? '1' : '5'), 10);
 const OPUS_REVIEW_INTERVAL = parseInt(process.env.OPUS_REVIEW_INTERVAL || '10', 10);
 const OPUS_MIN_COMPLEXITY = 5;
 const REVIEW_QUALITY_THRESHOLD = parseInt(process.env.REVIEW_QUALITY_THRESHOLD || '6', 10);
 
 // Sentinel review configuration
 const SENTINEL_REVIEW_ENABLED = process.env.SENTINEL_REVIEW_ENABLED !== 'false'; // default: true
-const SENTINEL_REVIEW_MODEL = process.env.SENTINEL_REVIEW_MODEL || 'claude-haiku-4-5-20251001';
+const SENTINEL_REVIEW_MODEL = process.env.SENTINEL_REVIEW_MODEL || CLAUDE_MODELS.haiku;
+
+/** How often a task goes back to be repaired before a person has to look */
+const MAX_FIXES = 1;
+
+/** More than this is cut, and the reviewer is told (about 60,000 tokens) */
+const MAX_CODE_CHARS = 200_000;
+
+const REVIEW_SYSTEM = `You review code that another model wrote for a task. Check that it does what the task asks, and look for bugs, wrong results at the edges, and security problems. Do not report style, missing comments or missing features that the task does not ask for.
+
+Report only what you can show with an input or a line of the code. An empty list of findings is a good answer for correct code.
+
+Severity: critical = it does not run, gives wrong results for normal input, or loses data. high = wrong for an input the task clearly includes. medium and low = worth knowing, no repair needed.
+Score: 9-10 correct and complete, 7-8 correct with small weaknesses, 4-5 partly wrong, 0-3 does not work.`;
+
+/**
+ * The files a task wrote or changed, as they are now. The log only has what
+ * the first write said, not the corrections after it.
+ */
+export async function readTaskCode(prisma: PrismaClient, taskId: string): Promise<string | null> {
+  const logs = await prisma.executionLog.findMany({
+    where: { taskId, action: { in: ['file_write', 'file_edit'] } },
+    orderBy: { timestamp: 'asc' },
+  });
+  const files = new Map<string, string>(); // path -> what the log says
+  for (const { actionInput } of logs) {
+    const input = actionInput as { path?: string; content?: string } | null;
+    if (input?.path) files.set(input.path, input.content ?? files.get(input.path) ?? '');
+  }
+
+  const workspace = path.resolve(process.env.WORKSPACE_PATH || '/app/workspace');
+  const blocks: string[] = [];
+  for (const [name, logged] of files) {
+    const file = path.resolve(workspace, name);
+    const inside = file.startsWith(workspace + path.sep);
+    const content = inside ? await fs.readFile(file, 'utf-8').catch(() => logged) : logged;
+    if (content) blocks.push(`<file path="${name}">\n${content}\n</file>`);
+  }
+  const code = blocks.join('\n\n');
+  if (!code) return null;
+  return code.length > MAX_CODE_CHARS ? `${code.slice(0, MAX_CODE_CHARS)}\n\n(The rest is left out here because it is too long.)` : code;
+}
 
 export class CodeReviewService {
-  private anthropic: Anthropic | null = null;
   private enabled: boolean = true;
+  private reviewing = new Set<string>();
 
   // In-memory counters (will be persisted to Redis when MCP is ready)
   private ollamaTaskCounter: number = 0;
@@ -75,11 +122,7 @@ export class CodeReviewService {
     private prisma: PrismaClient,
     private io: SocketIOServer
   ) {
-    // Initialize Anthropic client if API key available
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (apiKey) {
-      this.anthropic = new Anthropic({ apiKey });
-    } else {
+    if (!isClaudeEnabled()) {
       log.warn('ANTHROPIC_API_KEY not set, auto-review disabled');
       this.enabled = false;
     }
@@ -161,111 +204,80 @@ export class CodeReviewService {
   }
 
   /**
-   * Trigger code review for a completed task (async, non-blocking)
+   * Review a completed task.
+   *
+   * @param failedCheck what the task's own validation command said, when it failed
+   * @returns true when the task went back to the queue to be repaired
    */
-  async triggerReview(taskId: string, executedByModel?: string | null): Promise<void> {
+  async triggerReview(taskId: string, executedByModel?: string | null, failedCheck?: string): Promise<boolean> {
+    // Some callers report a finished task twice
+    if (this.reviewing.has(taskId)) return false;
+    this.reviewing.add(taskId);
     try {
-      const task = await this.prisma.task.findUnique({
-        where: { id: taskId },
-        include: { assignedAgent: true },
-      });
-
+      const task = await this.prisma.task.findUnique({ where: { id: taskId } });
       if (!task) {
         log.error('Task not found', { taskId });
-        return;
+        return false;
       }
 
-      // Check review decision
+      const earlier = await this.prisma.codeReview.count({ where: { taskId, reviewerId: 'auto-review' } });
+      if (earlier >= Math.max(1, task.currentIteration)) {
+        log.debug('This run was reviewed already', { taskId });
+        return false;
+      }
+
       const decision = this.getReviewDecision(task, executedByModel || null);
-
-      if (!decision.shouldReview) {
-        log.debug('Skipping review', { taskId, reason: decision.reason });
-        return;
+      if (!decision.shouldReview && earlier > 0 && this.enabled && task.status === 'completed') {
+        // A repaired task is always looked at again
+        Object.assign(decision, { shouldReview: true, reviewer: 'haiku', reason: 'Second review, after a repair' });
       }
-
-      // Check if already reviewed
-      const existingReview = await this.prisma.codeReview.findFirst({
-        where: { taskId },
-      });
-
-      if (existingReview) {
-        log.debug('Task already reviewed', { taskId });
-        return;
+      if (!decision.shouldReview || !decision.reviewer) {
+        log.debug('Skipping review', { taskId, reason: decision.reason });
+        return false;
       }
 
       log.info('Starting review', { taskId, reason: decision.reason });
+      const result = await this.review(task, CLAUDE_MODELS[decision.reviewer], 'auto-review', failedCheck);
+      if (!result) return false;
 
-      // Get execution logs for context
-      const executionLogs = await this.prisma.executionLog.findMany({
-        where: { taskId },
-        orderBy: { step: 'asc' },
-        take: 20,
-      });
+      const failed = !!failedCheck || this.checkReviewFailed(result);
+      const requeued = failed && (await this.handleReviewFailure(task, result, executedByModel || null, earlier, failedCheck));
 
-      // Extract code from execution logs
-      const codeContent = this.extractCodeFromLogs(executionLogs, task);
-
-      if (!codeContent) {
-        log.info('No code found for task', { taskId });
-        return;
-      }
-
-      // Perform the review with appropriate model
-      const reviewResult = await this.performReview(task, codeContent, decision.reviewer!);
-
-      // Check if review failed
-      const reviewFailed = this.checkReviewFailed(reviewResult);
-
-      // Create code review record
-      const review = await this.prisma.codeReview.create({
-        data: {
-          taskId,
-          reviewerId: 'auto-review',
-          reviewerModel: decision.reviewer === 'opus' ? 'claude-opus-4-5-20251101' : 'claude-haiku-4-5-20251001',
-          initialComplexity: task.complexity || 5,
-          opusComplexity: reviewResult.qualityScore,
-          findings: reviewResult.findings as unknown as undefined,
-          summary: reviewResult.summary,
-          codeQualityScore: reviewResult.qualityScore,
-          status: reviewFailed ? 'needs_fixes' : 'approved',
-          inputTokens: reviewResult.inputTokens,
-          outputTokens: reviewResult.outputTokens,
-          totalCost: this.calculateCost(reviewResult.inputTokens, reviewResult.outputTokens, decision.reviewer!),
-        },
-      });
-
-      // Handle review failure - escalate task
-      if (reviewFailed) {
-        await this.handleReviewFailure(task, reviewResult, executedByModel || null);
-      }
-
-      // Emit event
       this.io.emit('code_review_completed', {
         type: 'code_review_completed',
         payload: {
           taskId,
-          reviewId: review.id,
           reviewer: decision.reviewer,
-          qualityScore: reviewResult.qualityScore,
-          approved: !reviewFailed,
-          findingsCount: reviewResult.findings.length,
-          hasSyntaxErrors: reviewResult.hasSyntaxErrors,
+          qualityScore: result.qualityScore,
+          approved: !failed,
+          findingsCount: result.findings.length,
+          hasSyntaxErrors: result.hasSyntaxErrors,
         },
         timestamp: new Date(),
       });
 
-      log.info('Review completed', { taskId, reviewer: decision.reviewer, score: reviewResult.qualityScore, passed: !reviewFailed });
+      log.info('Review completed', { taskId, reviewer: decision.reviewer, score: result.qualityScore, passed: !failed, requeued });
+      return requeued;
     } catch (error) {
-      log.error('Error reviewing task', { taskId, error });
+      const message = error instanceof Error ? error.message : String(error);
+      log.error('Error reviewing task', { taskId, error: message });
+      // Otherwise a wrong key looks like a task that needs no review
+      this.io.emit('alert', {
+        type: 'system',
+        severity: 'warning',
+        title: 'Task not reviewed',
+        message: message.slice(0, 200),
+        taskId,
+        createdAt: new Date(),
+      });
+      return false;
+    } finally {
+      this.reviewing.delete(taskId);
     }
   }
 
   /**
-   * Sentinel Review — lightweight Haiku review on every completed task.
-   * Checks syntax, validation pass, and obvious logic errors.
-   * Max 500 output tokens (~$0.003/review).
-   *
-   * Returns: { passed: boolean, score: number, summary: string, findings: CodeReviewFinding[] }
+   * Review of one subtask of a mission. The mission decides what to do with it.
    */
   async triggerSentinelReview(taskId: string): Promise<{
     passed: boolean;
@@ -273,85 +285,67 @@ export class CodeReviewService {
     summary: string;
     findings: CodeReviewFinding[];
   } | null> {
-    if (!SENTINEL_REVIEW_ENABLED || !this.anthropic) {
-      return null;
-    }
+    if (!SENTINEL_REVIEW_ENABLED || !isClaudeEnabled()) return null;
 
     try {
       const task = await this.prisma.task.findUnique({ where: { id: taskId } });
       if (!task || task.status !== 'completed') return null;
 
-      // Get code from execution logs
-      const executionLogs = await this.prisma.executionLog.findMany({
-        where: { taskId },
-        orderBy: { step: 'asc' },
-        take: 20,
-      });
-      const codeContent = this.extractCodeFromLogs(executionLogs, task);
-      if (!codeContent) return null;
+      const result = await this.review(task, SENTINEL_REVIEW_MODEL, 'sentinel-review');
+      if (!result) return null;
 
-      const response = await this.anthropic.messages.create({
-        model: SENTINEL_REVIEW_MODEL,
-        max_tokens: 500,
-        system: `You are a quick code reviewer. Check for: syntax errors, obvious logic bugs, missing edge cases.
-Return ONLY valid JSON: {"score": 0-10, "passed": boolean, "summary": "one sentence", "findings": [{"severity": "critical|high|medium|low", "category": string, "description": string}]}
-passed=true if score >= 6 and no critical findings.`,
-        messages: [{
-          role: 'user',
-          content: `Task: "${task.title}"\nCode:\n\`\`\`\n${codeContent.substring(0, 4000)}\n\`\`\``,
-        }],
-      });
-
-      const textContent = response.content.find(c => c.type === 'text');
-      if (!textContent || textContent.type !== 'text') return null;
-
-      const jsonMatch = textContent.text.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) return null;
-
-      const result = JSON.parse(jsonMatch[0]);
-
-      // Save to database as sentinel review
-      await this.prisma.codeReview.create({
-        data: {
-          taskId,
-          reviewerId: 'sentinel-review',
-          reviewerModel: SENTINEL_REVIEW_MODEL,
-          initialComplexity: task.complexity || 5,
-          findings: (result.findings || []) as unknown as undefined,
-          summary: result.summary || '',
-          codeQualityScore: result.score || 5,
-          status: result.passed ? 'approved' : 'needs_fixes',
-          inputTokens: response.usage.input_tokens,
-          outputTokens: response.usage.output_tokens,
-          totalCost: this.calculateCost(response.usage.input_tokens, response.usage.output_tokens, 'haiku'),
-        },
-      });
-
-      // Emit event
+      const passed = !this.checkReviewFailed(result);
       this.io.emit('sentinel_review_completed', {
         type: 'sentinel_review_completed',
-        payload: {
-          taskId,
-          score: result.score,
-          passed: result.passed,
-          summary: result.summary,
-          findingsCount: (result.findings || []).length,
-        },
+        payload: { taskId, score: result.qualityScore, passed, summary: result.summary, findingsCount: result.findings.length },
         timestamp: new Date(),
       });
-
-      log.info('Sentinel review completed', { taskId, score: result.score, passed: result.passed });
-
-      return {
-        passed: result.passed ?? false,
-        score: result.score ?? 5,
-        summary: result.summary ?? '',
-        findings: result.findings ?? [],
-      };
+      log.info('Sentinel review completed', { taskId, score: result.qualityScore, passed });
+      return { passed, score: result.qualityScore, summary: result.summary, findings: result.findings };
     } catch (error) {
-      log.error('Sentinel review error', { taskId, error });
+      log.error('Sentinel review error', { taskId, error: error instanceof Error ? error.message : String(error) });
       return null;
     }
+  }
+
+  /**
+   * Ask Claude about the files of a task and store the answer
+   */
+  private async review(task: Task, model: string, reviewerId: string, failedCheck?: string): Promise<CodeReviewResult | null> {
+    const code = await readTaskCode(this.prisma, task.id);
+    if (!code) {
+      log.info('No code found for task', { taskId: task.id });
+      return null;
+    }
+
+    const check = failedCheck
+      ? `\n\nThe task's own check failed. Find out why:\n<check>\n${failedCheck}\n</check>`
+      : task.validationCommand ? "\n\nThe task's own check passed." : '';
+    const { answer, ...usage } = await askClaude({
+      model,
+      system: REVIEW_SYSTEM,
+      prompt: `<task>\n${task.title}\n\n${task.description ?? ''}\n</task>\n\n${code}${check}`,
+      format: Review,
+      effort: 'high',
+    });
+    const result: CodeReviewResult = { ...answer, qualityScore: Math.min(10, Math.max(0, answer.qualityScore)), ...usage };
+
+    await this.prisma.codeReview.create({
+      data: {
+        taskId: task.id,
+        reviewerId,
+        reviewerModel: model,
+        initialComplexity: task.complexity || 5,
+        findings: result.findings,
+        summary: result.summary,
+        codeQualityScore: result.qualityScore,
+        status: failedCheck || this.checkReviewFailed(result) ? 'needs_fixes' : 'approved',
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        totalCost: result.costUSD,
+      },
+    });
+    return result;
   }
 
   /**
@@ -378,228 +372,83 @@ passed=true if score >= 6 and no critical findings.`,
   }
 
   /**
-   * Handle review failure - mark task pending and add context to MCP
+   * Send a task back with the findings, or hand it to a person.
+   * @returns true when it is in the queue again
    */
   private async handleReviewFailure(
     task: Task,
-    reviewResult: CodeReviewResult,
-    executedByModel: string | null
-  ): Promise<void> {
-    // Determine escalation tier
-    const nextTier = this.getEscalationTier(executedByModel);
-
+    review: CodeReviewResult,
+    executedByModel: string | null,
+    earlierReviews: number,
+    failedCheck?: string,
+  ): Promise<boolean> {
+    const nextTier = this.getEscalationTier(executedByModel, earlierReviews);
     log.info('Review failed, escalating', { taskId: task.id, from: executedByModel || 'unknown', to: nextTier });
 
-    // Update task status
-    if (nextTier === 'human') {
-      await this.prisma.task.update({
-        where: { id: task.id },
-        data: {
-          status: 'failed',
-          result: {
-            ...((task.result as object) || {}),
-            reviewFailed: true,
-            reviewScore: reviewResult.qualityScore,
-            needsHumanReview: true,
-            criticalFindings: reviewResult.findings.filter(f => f.severity === 'critical') as unknown as object[],
-          },
-        },
-      });
+    const critical = review.findings.filter((f) => f.severity === 'critical');
+    const reviewContext: ReviewContext = {
+      qualityScore: review.qualityScore,
+      summary: review.summary,
+      findings: review.findings,
+      failedCheck,
+    };
+    const result = {
+      ...((task.result as object) || {}),
+      reviewFailed: true,
+      reviewScore: review.qualityScore,
+      reviewContext: reviewContext as unknown as Prisma.InputJsonObject,
+    };
 
-      // Emit human escalation event
+    const updated = await this.prisma.task.update({
+      where: { id: task.id },
+      data: nextTier === 'human'
+        ? { status: 'failed', error: `Review: ${review.summary}`, result: { ...result, needsHumanReview: true } }
+        : {
+            status: 'pending',
+            assignedAgentId: null,
+            assignedAt: null,
+            completedAt: null,
+            // A task that was reported without being started is at 0; the repair is a second run
+            currentIteration: Math.max(1, task.currentIteration),
+            result: { ...result, previousModel: executedByModel, preferredModel: nextTier },
+          },
+    });
+    this.io.emit('task_updated', { type: 'task_updated', payload: updated, timestamp: new Date() });
+
+    if (nextTier === 'human') {
       this.io.emit('task_needs_human_review', {
         type: 'task_needs_human_review',
         payload: {
           taskId: task.id,
           reason: 'Review failed after escalation',
-          reviewScore: reviewResult.qualityScore,
-          criticalFindings: reviewResult.findings.filter(f => f.severity === 'critical').length,
+          reviewScore: review.qualityScore,
+          criticalFindings: critical.length,
         },
         timestamp: new Date(),
       });
-    } else {
-      // Mark task as pending for retry by higher tier
-      await this.prisma.task.update({
-        where: { id: task.id },
-        data: {
-          status: 'pending',
-          assignedAgentId: null,
-          currentIteration: task.currentIteration + 1,
-          result: {
-            ...((task.result as object) || {}),
-            reviewFailed: true,
-            reviewScore: reviewResult.qualityScore,
-            previousModel: executedByModel,
-            preferredModel: nextTier,
-            reviewContext: {
-              qualityScore: reviewResult.qualityScore,
-              findings: reviewResult.findings as unknown as object[],
-              summary: reviewResult.summary,
-              hasSyntaxErrors: reviewResult.hasSyntaxErrors,
-            },
-          },
-        },
-      });
-
-      // Publish to MCP for context sharing
-      await mcpBridge.publishTaskUpdated(task.id, {
-        status: 'pending',
-        reviewFailed: true,
-        preferredModel: nextTier,
-        reviewContext: {
-          qualityScore: reviewResult.qualityScore,
-          criticalFindings: reviewResult.findings.filter(f => f.severity === 'critical'),
-          suggestions: reviewResult.findings.map(f => f.suggestion).filter(Boolean),
-        },
-      });
+      return false;
     }
+
+    // Publish to MCP for context sharing
+    await mcpBridge.publishTaskUpdated(task.id, {
+      status: 'pending',
+      reviewFailed: true,
+      preferredModel: nextTier,
+      reviewContext: {
+        qualityScore: review.qualityScore,
+        criticalFindings: critical,
+        suggestions: review.findings.map((f) => f.suggestion).filter(Boolean),
+      },
+    });
+    return true;
   }
 
   /**
    * Get escalation tier based on current model
    */
-  private getEscalationTier(currentModel: string | null): 'haiku' | 'human' {
-    switch (currentModel) {
-      case 'ollama':
-        return 'haiku';
-      case 'haiku':
-      case 'sonnet':
-      case 'opus':
-      default:
-        return 'human';
-    }
-  }
-
-  /**
-   * Extract code content from execution logs
-   */
-  private extractCodeFromLogs(logs: Array<{ action: string; actionInput: unknown; observation: string | null }>, task: Task): string | null {
-    const codeBlocks: string[] = [];
-
-    for (const log of logs) {
-      // Look for file_write actions
-      if (log.action === 'file_write' && log.actionInput) {
-        const input = log.actionInput as { path?: string; content?: string };
-        if (input.content) {
-          codeBlocks.push(`// File: ${input.path || 'unknown'}\n${input.content}`);
-        }
-      }
-
-      // Look for code in observations
-      if (log.observation && (log.observation.includes('def ') || log.observation.includes('function ') || log.observation.includes('class '))) {
-        const codeMatch = log.observation.match(/```[\w]*\n([\s\S]*?)```/);
-        if (codeMatch) {
-          codeBlocks.push(codeMatch[1]);
-        }
-      }
-    }
-
-    // Also check task result for code
-    const result = task.result as { output?: string; code?: string } | null;
-    if (result?.code) {
-      codeBlocks.push(result.code);
-    }
-
-    return codeBlocks.length > 0 ? codeBlocks.join('\n\n---\n\n') : null;
-  }
-
-  /**
-   * Perform code review using specified model
-   */
-  private async performReview(task: Task, codeContent: string, reviewer: 'haiku' | 'opus'): Promise<CodeReviewResult> {
-    if (!this.anthropic) {
-      throw new Error('Anthropic client not initialized');
-    }
-
-    const model = reviewer === 'opus' ? 'claude-opus-4-5-20251101' : 'claude-haiku-4-5-20251001';
-
-    const systemPrompt = `You are an expert code reviewer. Analyze the provided code and return a JSON response with:
-- qualityScore: 0-10 (10 = excellent)
-- findings: array of issues found
-- summary: brief overall assessment
-- approved: boolean (true if qualityScore >= ${REVIEW_QUALITY_THRESHOLD} and no critical/high issues)
-- hasSyntaxErrors: boolean (true if syntax errors detected)
-
-For each finding, include:
-- severity: "critical" | "high" | "medium" | "low"
-- category: e.g., "bug", "security", "performance", "style", "syntax", "best-practice"
-- description: what the issue is
-- suggestion: how to fix it
-
-CRITICAL findings should include:
-- Syntax errors that prevent code from running
-- Security vulnerabilities (injection, XSS, etc.)
-- Data loss or corruption risks
-
-Be constructive and specific. Focus on actual issues.`;
-
-    const userPrompt = `Review this code for task: "${task.title}"
-
-Task Description: ${task.description}
-
-Code:
-\`\`\`
-${codeContent.substring(0, 8000)}
-\`\`\`
-
-Return ONLY valid JSON matching this schema:
-{
-  "qualityScore": number,
-  "findings": [{"severity": string, "category": string, "description": string, "suggestion": string}],
-  "summary": string,
-  "approved": boolean,
-  "hasSyntaxErrors": boolean
-}`;
-
-    const response = await this.anthropic.messages.create({
-      model,
-      max_tokens: 2000,
-      messages: [
-        { role: 'user', content: userPrompt }
-      ],
-      system: systemPrompt,
-    });
-
-    // Extract text content
-    const textContent = response.content.find(c => c.type === 'text');
-    if (!textContent || textContent.type !== 'text') {
-      throw new Error('No text response from Claude');
-    }
-
-    // Parse JSON response
-    const jsonMatch = textContent.text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      throw new Error('Could not parse JSON response');
-    }
-
-    const result = JSON.parse(jsonMatch[0]);
-
-    return {
-      qualityScore: Math.min(10, Math.max(0, result.qualityScore || 5)),
-      findings: result.findings || [],
-      summary: result.summary || 'Review completed',
-      approved: result.approved ?? (result.qualityScore >= REVIEW_QUALITY_THRESHOLD),
-      inputTokens: response.usage.input_tokens,
-      outputTokens: response.usage.output_tokens,
-      hasSyntaxErrors: result.hasSyntaxErrors ?? false,
-    };
-  }
-
-  /**
-   * Calculate cost for review
-   * Opus: $15/M input, $75/M output
-   * Haiku: $0.25/M input, $1.25/M output
-   */
-  private calculateCost(inputTokens: number, outputTokens: number, reviewer: 'haiku' | 'opus'): number {
-    if (reviewer === 'opus') {
-      const inputCost = (inputTokens / 1_000_000) * 15;
-      const outputCost = (outputTokens / 1_000_000) * 75;
-      return Math.round((inputCost + outputCost) * 10000) / 10000;
-    } else {
-      const inputCost = (inputTokens / 1_000_000) * 0.25;
-      const outputCost = (outputTokens / 1_000_000) * 1.25;
-      return Math.round((inputCost + outputCost) * 10000) / 10000;
-    }
+  private getEscalationTier(currentModel: string | null, earlierReviews: number): 'ollama' | 'haiku' | 'human' {
+    if (currentModel !== 'ollama' || earlierReviews >= MAX_FIXES) return 'human';
+    return claudeOnlyReviews() ? 'ollama' : 'haiku';
   }
 
   /**
@@ -614,7 +463,7 @@ Return ONLY valid JSON matching this schema:
    * Check if service is enabled
    */
   isEnabled(): boolean {
-    return this.enabled && this.anthropic !== null;
+    return this.enabled && isClaudeEnabled();
   }
 
   /**

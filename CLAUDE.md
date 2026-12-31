@@ -41,6 +41,10 @@ docker compose -f docker-compose.yml -f docker-compose.lmstudio.yml up --build
 - `packages/api/src/services/localModel.ts` picks the local model for routing, retries and missions. Do not write model names anywhere else.
 - Write the full `name@quant`: LM Studio loads a similar name without a warning.
 - On a 16 GB card, keep the model's `mmproj` (vision) file out of its folder, and check that nothing spills: about 15 tokens/s instead of 70 means part of the model is in normal RAM. Reload it with the card free.
+- **Claude only reviews** in this mode (`claudeOnlyReviews()` in `services/claude.ts`). The local model plans missions, rates tasks, writes the code (level 10 too) and repairs it. A model picked for an agent in the UI still wins.
+  - Haiku 5.5 reads every finished task (`codeReviewService.ts`), after its own check. Score < 6, a critical finding, a syntax error or a failed check → back to the queue with the findings (`taskPrompt.ts`), once. Then `failed` + `needsHumanReview`.
+  - In a mission, Haiku reads each subtask (one repair in place) and Sonnet 5.6 the whole result (`orchestrator.py`). `orchestrator.py` decides on approval: score ≥ 7, no critical finding, all checks passed.
+  - No `ANTHROPIC_API_KEY`: everything works, tasks are not reviewed and missions say "Not reviewed".
 - `LMSTUDIO_REASONING_EFFORT` (none, low, medium, high) sets how much the model thinks; empty is its own default.
 
 ### Ollama Configuration (Critical)
@@ -122,9 +126,11 @@ Sliding window rate limiter (80% buffer). Limits: Opus/Sonnet 50 RPM, Haiku 50 R
 **Models in use (per million tokens):**
 | Model | ID | Input | Output |
 |-------|----|-------|--------|
-| **Haiku 4.5** | `claude-haiku-4-5-20251001` | $1 | $5 |
-| **Sonnet 4** | `claude-sonnet-4-20250514` | $3 | $15 |
-| **Opus 4.5** | `claude-opus-4-5-20251101` | $5 | $25 |
+| **Haiku 5.5** | `claude-haiku-5-5` | $0.10 | $0.50 |
+| **Sonnet 5.6** | `claude-sonnet-5-6` | $2 | $10 |
+| **Opus 5.6** | `claude-opus-5-6` | $4 | $20 |
+
+The names are in `packages/api/src/services/claude.ts` and in `ORCHESTRATOR_MODEL` / `DEFAULT_MODEL` of the agents service, nowhere else. These models refuse `temperature`, prefills and forced tool choice, and their thinking counts towards `max_tokens`. Ask with `askClaude()`: fixed answer format, budget, rate limit.
 
 **Est. costs:** Ollama C1-C9 = FREE, Sonnet C10 = ~$0.04, Opus review = ~$0.075
 **Cost tracking:** `costCalculator.ts`, `budgetService.ts`, TopBar budget display
@@ -195,7 +201,7 @@ Task Arrives → calculateComplexity()
        │   NOTE: Opus NEVER writes code
        │
        ├─ CODE REVIEW (tiered, scheduled)
-       │   ├─ Every 5th Ollama task → Haiku review
+       │   ├─ Every 5th Ollama task → Haiku review (with LM Studio: every task, and nothing else on Claude)
        │   └─ Every 10th task (complexity > 5) → Opus review
        │
        ├─ AUTO-RETRY (if validationCommand present)
@@ -239,7 +245,7 @@ CTO agent breaks complex tasks into atomic subtasks:
 
 Based on **Campbell's Task Complexity Theory** and NLP Research Difficulty scales.
 
-Tasks are scored 1-10 using **dual assessment** (router + Haiku AI):
+Tasks are scored 1-10 using **dual assessment** (router + Haiku, or the local model with LM Studio):
 - Router calculates rule-based score using keyword matching and structural analysis
 - Haiku AI provides semantic assessment understanding actual problem complexity
 - **Smart weighting (Feb 2026):** When Haiku rates 2+ points higher than router, use Haiku's score directly
@@ -257,7 +263,7 @@ Tasks are scored 1-10 using **dual assessment** (router + Haiku AI):
 | 5-6   | Moderate | Multiple conditions; validation; helper logic            | Local Ollama   | qwen2.5-coder:16k      | FREE      |
 | 7-8   | Complex  | Multiple functions; algorithms; data structures          | **Remote***    | qwen2.5-coder:32k      | ~FREE     |
 | 9     | Extreme  | Single-class tasks (Stack, LRU, RPN)                     | **Remote***    | qwen2.5-coder:32k      | ~FREE     |
-| 10    | Decomp   | Multi-class; fuzzy goals; architectural scope            | Claude (Sonnet)| claude-sonnet-4-5       | ~$0.01    |
+| 10    | Decomp   | Multi-class; fuzzy goals; architectural scope            | Claude (Sonnet)| claude-sonnet-5-6       | ~$0.01    |
 
 *Remote = Remote Ollama if `REMOTE_OLLAMA_URL` is set, otherwise falls back to Local Ollama with 32K context.
 
@@ -550,7 +556,7 @@ pnpm run security:audit   # Fail on HIGH/CRITICAL
 | `LMSTUDIO_MODEL` | No | qwen3.6-35b-a3b-mtp@iq3_s | Full `name@quant` as in `lms ls` |
 | `LMSTUDIO_REASONING_EFFORT` | No | (empty) | none, low, medium, high; empty = the model's default |
 | `OLLAMA_MODEL` | No | qwen2.5-coder:7b | Default local model (best for code tasks) |
-| `DEFAULT_MODEL` | No | anthropic/claude-sonnet-4-20250514 | Default Claude model |
+| `DEFAULT_MODEL` | No | claude-sonnet-5-6 | Default Claude model |
 | `REMOTE_OLLAMA_URL` | No | (empty) | Remote Ollama URL (e.g., http://mac-studio.local:11434) |
 | `REMOTE_OLLAMA_MODEL` | No | qwen2.5-coder:70b | Model on remote Ollama server |
 | `REMOTE_OLLAMA_MIN_COMPLEXITY` | No | 7 | Tasks >= this go to remote |
@@ -581,7 +587,7 @@ Dependabot configured in `.github/dependabot.yml` — weekly Monday scans.
 Reference: `scripts/run-8-mixed-test.js`. Critical rules:
 
 1. **MUST call `/tasks/{id}/complete`** after execution — otherwise agents get stuck
-2. **Model names:** Haiku: `claude-haiku-4-5-20251001`, Sonnet: `claude-sonnet-4-5-20250929`, Opus: `claude-opus-4-5-20251101`, Ollama: `null`
+2. **Model names:** Haiku: `claude-haiku-5-5`, Sonnet: `claude-sonnet-5-6`, Opus: `claude-opus-5-6`, Ollama: `null`
 3. **Agents:** `coder-01` (Ollama), `qa-01` (Claude, has file_write), `cto-01` (supervisor, NO file_write)
 4. **Validation escaping:** Use base64 — `docker exec abcc-agents python3 -c "import base64; exec(base64.b64decode('${b64}').decode())"`
 5. **Wait for agent:** Poll status until `idle` before assigning next task

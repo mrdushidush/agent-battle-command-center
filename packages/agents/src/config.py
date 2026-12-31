@@ -17,7 +17,7 @@ class Settings:
     LMSTUDIO_REASONING_EFFORT: str = os.getenv("LMSTUDIO_REASONING_EFFORT", "")
     LMSTUDIO_TIMEOUT: int = int(os.getenv("LMSTUDIO_TIMEOUT", "300"))
 
-    DEFAULT_MODEL: str = os.getenv("DEFAULT_MODEL", "anthropic/claude-sonnet-4-5-20250929")
+    DEFAULT_MODEL: str = os.getenv("DEFAULT_MODEL", "claude-sonnet-5-6")
     WORKSPACE_PATH: str = os.getenv("WORKSPACE_PATH", "/app/workspace")
     API_KEY: str = os.getenv("API_KEY", "")
 
@@ -30,6 +30,7 @@ class Settings:
 
     # Network resilience settings
     ANTHROPIC_TIMEOUT: int = int(os.getenv("ANTHROPIC_TIMEOUT", "120"))  # seconds
+    ANTHROPIC_REVIEW_TIMEOUT: int = int(os.getenv("ANTHROPIC_REVIEW_TIMEOUT", "240"))  # one review, with thinking
     ANTHROPIC_MAX_RETRIES: int = int(os.getenv("ANTHROPIC_MAX_RETRIES", "3"))
 
     # Retries and time limit for OpenAI-style servers (the names are historical)

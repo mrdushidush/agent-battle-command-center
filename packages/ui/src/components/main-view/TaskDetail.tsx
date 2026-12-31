@@ -301,7 +301,7 @@ export function TaskDetail({ task }: TaskDetailProps) {
           <div className="mb-4">
             <div className="text-xs text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-2">
               <Star className="w-3 h-3" />
-              Code Review (Opus)
+              Code Review
             </div>
 
             {reviewLoading ? (

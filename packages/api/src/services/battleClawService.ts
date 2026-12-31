@@ -18,7 +18,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { TaskRouter, type ModelTier } from './taskRouter.js';
 import { ExecutorService } from './executor.js';
 import { AutoRetryService } from './autoRetryService.js';
-import { localModelFor } from './localModel.js';
+import { modelForTier } from './modelResolver.js';
 import { calculateTotalCost } from './costCalculator.js';
 import { calculateSavings, type CostSavings } from './costSavingsCalculator.js';
 import { generateMissionZip } from './zipService.js';
@@ -275,9 +275,7 @@ export class BattleClawService {
         agentId,
         taskDescription: request.description,
         expectedOutput: `Write code to: ${request.description}`,
-        useClaude: routing.modelTier !== 'ollama' && routing.modelTier !== 'remote_ollama',
-        model: routing.modelTier === 'sonnet' ? 'anthropic/claude-sonnet-4-20250514'
-          : routing.modelTier === 'ollama' ? localModelFor(routing.complexity) : undefined,
+        ...modelForTier(routing.modelTier, routing.complexity),
       });
 
       // 6. Run auto-retry validation pipeline (C1 fix: 90% → 98% pass rate)
@@ -360,7 +358,7 @@ export class BattleClawService {
             reasoning: routing.complexityReasoning,
           },
           execution: {
-            model: this.getModelName(routing.modelTier, routing.complexity),
+            model: modelForTier(routing.modelTier, routing.complexity).model,
             tier: routing.modelTier,
             timeMs: elapsed,
           },
@@ -403,7 +401,7 @@ export class BattleClawService {
           reasoning: routing.complexityReasoning,
         },
         execution: {
-          model: this.getModelName(routing.modelTier, routing.complexity),
+          model: modelForTier(routing.modelTier, routing.complexity).model,
           tier: routing.modelTier,
           timeMs: elapsed,
         },
@@ -603,15 +601,5 @@ export class BattleClawService {
 
     const base = words.length > 0 ? words.join('_') : 'task';
     return `${base}${LANGUAGE_EXTENSIONS[language]}`;
-  }
-
-  private getModelName(tier: ModelTier, complexity: number): string {
-    switch (tier) {
-      case 'ollama': return localModelFor(complexity);
-      case 'remote_ollama': return process.env.REMOTE_OLLAMA_MODEL || 'remote-ollama';
-      case 'haiku': return 'claude-haiku-4-5-20251001';
-      case 'sonnet': return 'claude-sonnet-4-20250514';
-      case 'opus': return 'claude-opus-4-5-20251101';
-    }
   }
 }

@@ -41,6 +41,7 @@
 import type { PrismaClient, Task, Agent } from '@prisma/client';
 import { getDualComplexityAssessment } from './complexityAssessor.js';
 import { budgetService } from './budgetService.js';
+import { claudeOnlyReviews } from './claude.js';
 import { localModelLabel } from './localModel.js';
 import { isRemoteOllamaEnabled } from './resourcePool.js';
 import { createLogger } from '../logger.js';
@@ -262,6 +263,22 @@ export class TaskRouter {
     });
 
     if (agents.length === 0) {
+      // The local model does the work, so the task waits for the coder
+      if (claudeOnlyReviews()) {
+        const coder = await this.prisma.agent.findFirst({ where: { agentType: { name: 'coder' } } });
+        if (!coder) throw new Error('No agents available');
+        return {
+          agentId: coder.id,
+          agentName: coder.name,
+          reason: `All agents busy - waits for ${coder.name}`,
+          confidence: 0.8,
+          modelTier: 'ollama',
+          estimatedCost: 0,
+          complexity: this.calculateComplexity(task),
+          complexitySource: 'router',
+        };
+      }
+
       // No idle agents - escalate to CTO for queue management
       const cto = await this.prisma.agent.findFirst({
         where: {
@@ -277,7 +294,7 @@ export class TaskRouter {
           agentName: cto.name,
           reason: 'All agents busy - CTO will manage queue and prioritize',
           confidence: 0.8,
-          modelTier: 'opus' as ModelTier,
+          modelTier: 'opus',
           estimatedCost: 0.04,
           complexity: 10, // High complexity if no agents available
           complexitySource: 'router',
@@ -287,13 +304,13 @@ export class TaskRouter {
       throw new Error('No agents available');
     }
 
-    // Calculate complexity using dual assessment (router + Haiku)
+    // Calculate complexity using dual assessment (router + a model)
     const routerComplexity = this.calculateComplexity(task);
     let complexity = routerComplexity;
     let complexitySource: string = 'router';
     let complexityReasoning: string | undefined;
 
-    // Try dual assessment with Haiku (always, unless already high complexity)
+    // Ask a model too (always, unless already high complexity)
     // Note: Router can underestimate (e.g. "LRU cache" = 1.5 but should be 7+)
     if (routerComplexity <= 8) {
       try {
@@ -338,7 +355,7 @@ export class TaskRouter {
       if (selectedAgent) {
         reason = `Task explicitly requires ${task.requiredAgent} agent`;
         confidence = 1.0;
-        modelTier = requiredAgentName === 'cto' ? 'opus' : requiredAgentName === 'qa' ? 'haiku' : 'ollama';
+        modelTier = claudeOnlyReviews() ? 'ollama' : requiredAgentName === 'cto' ? 'opus' : requiredAgentName === 'qa' ? 'haiku' : 'ollama';
         estimatedCost = modelTier === 'opus' ? 0.04 : modelTier === 'haiku' ? 0.001 : 0;
       }
     }
@@ -372,7 +389,8 @@ export class TaskRouter {
     // Context size adapts to complexity: 16K (C1-C6, default), 32K (C7+)
     // 8K context deprecated - insufficient for complex multi-component projects
     // Also route here if Claude is blocked due to budget
-    const localMaxComplexity = remoteEnabled ? REMOTE_OLLAMA_MIN_COMPLEXITY : 10;
+    // When Claude only reviews, level 10 is local work too
+    const localMaxComplexity = remoteEnabled ? REMOTE_OLLAMA_MIN_COMPLEXITY : claudeOnlyReviews() ? Infinity : 10;
     if (!selectedAgent && (complexity < localMaxComplexity || claudeBlocked)) {
       selectedAgent = agents.find((a) => a.agentType.name === 'coder') || null;
       if (selectedAgent) {
@@ -390,7 +408,8 @@ export class TaskRouter {
     }
 
     // DECOMPOSITION (10): Multi-class, architectural scope → Sonnet (Opus never codes)
-    if (!selectedAgent && complexity >= 10) {
+    const needsClaude = complexity >= 10 && !claudeOnlyReviews();
+    if (!selectedAgent && needsClaude) {
       selectedAgent = agents.find((a) => a.agentType.name === 'qa') || null;
       if (selectedAgent) {
         reason = `Decomposition-level complexity (${complexity.toFixed(1)}/10) → Sonnet (expert coding, ~$0.005)`;
@@ -404,7 +423,7 @@ export class TaskRouter {
     if (!selectedAgent) {
       // For decomposition tasks (10), ONLY allow qa agent - don't fall back to coder
       // C1-C9 can all go to Ollama with dynamic context sizing
-      if (complexity >= 10) {
+      if (needsClaude) {
         const qaAgent = agents.find((a) => a.agentType.name === 'qa');
         if (qaAgent) {
           selectedAgent = qaAgent;
@@ -417,13 +436,13 @@ export class TaskRouter {
           throw new Error(`No suitable agent for decomposition task (${complexity.toFixed(1)}/10). QA agent required but not idle.`);
         }
       } else {
-        // For all other tasks (<10), coder is fine
+        // For all other tasks, coder is fine
         selectedAgent = agents.find((a) => a.agentType.name === 'coder')
           || agents.find((a) => a.agentType.name === 'qa')
           || agents[0];
 
         if (selectedAgent) {
-          reason = `Fallback: ${complexity.toFixed(1)}/10 → Ollama`;
+          reason = `Fallback: ${complexity.toFixed(1)}/10 → ${localModelLabel(complexity)}`;
           modelTier = 'ollama';
           estimatedCost = 0;
           confidence = 0.6;

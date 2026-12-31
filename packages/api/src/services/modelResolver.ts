@@ -7,9 +7,11 @@
  * by the task executor.
  */
 
+import { CLAUDE_MODELS } from './claude.js';
+import type { ModelTier } from './taskRouter.js';
 import type { ModelOverride } from '@abcc/shared';
 import { localModelFor } from './localModel.js';
-import type { ResourceType } from './resourcePool.js';
+import { getRemoteModelForComplexity, type ResourceType } from './resourcePool.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('ModelResolver');
@@ -26,6 +28,27 @@ export interface ResolvedModel {
  */
 export function isGrokEnabled(): boolean {
   return !!(process.env.XAI_API_KEY && process.env.XAI_API_KEY.length > 0);
+}
+
+/**
+ * What to run for the tier that the router picked
+ */
+export function modelForTier(
+  tier: ModelTier,
+  complexity: number | undefined
+): { useClaude: boolean; model: string; env?: Record<string, string> } {
+  switch (tier) {
+    case 'ollama':
+      return { useClaude: false, model: localModelFor(complexity || 0) };
+    case 'remote_ollama':
+      return {
+        useClaude: false,
+        model: getRemoteModelForComplexity(complexity || 7),
+        env: { OLLAMA_API_BASE: process.env.REMOTE_OLLAMA_URL || '' },
+      };
+    default:
+      return { useClaude: true, model: `anthropic/${CLAUDE_MODELS[tier]}` };
+  }
 }
 
 /**
@@ -58,21 +81,21 @@ export function resolveModelOverride(
     case 'haiku':
       return {
         useClaude: true,
-        model: 'anthropic/claude-haiku-4-5-20251001',
+        model: `anthropic/${CLAUDE_MODELS.haiku}`,
         resourceType: 'claude',
       };
 
     case 'sonnet':
       return {
         useClaude: true,
-        model: 'anthropic/claude-sonnet-4-20250514',
+        model: `anthropic/${CLAUDE_MODELS.sonnet}`,
         resourceType: 'claude',
       };
 
     case 'opus':
       return {
         useClaude: true,
-        model: 'anthropic/claude-opus-4-5-20251101',
+        model: `anthropic/${CLAUDE_MODELS.opus}`,
         resourceType: 'claude',
       };
 

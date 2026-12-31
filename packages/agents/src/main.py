@@ -138,9 +138,9 @@ def get_model_tier(model: str) -> str:
 COST_RATES = {
     "ollama": {"input": 0, "output": 0},
     "grok": {"input": 5, "output": 15},  # xAI grok-code-fast-1 pricing (estimated)
-    "haiku": {"input": 1, "output": 5},
-    "sonnet": {"input": 3, "output": 15},
-    "opus": {"input": 5, "output": 25},
+    "haiku": {"input": 0.10, "output": 0.50},  # Haiku 5.5
+    "sonnet": {"input": 2, "output": 10},  # Sonnet 5.6
+    "opus": {"input": 4, "output": 20},  # Opus 5.6
 }
 
 
@@ -176,8 +176,11 @@ def _execute(request: ExecuteRequest) -> ExecuteResponse:
         ActionHistory.reset()
 
         remote_url = (request.env or {}).get("OLLAMA_API_BASE")
-        # The CTO needs Claude
-        use_claude = request.use_claude or "cto" in request.agent_id.lower()
+        if settings.LMSTUDIO_URL:
+            # Claude only reviews, unless someone picked it for this agent
+            use_claude = "claude" in (request.model or "")
+        else:
+            use_claude = request.use_claude or "cto" in request.agent_id.lower()  # the CTO needs Claude
         model_name, llm = get_model(use_claude, request.model, remote_url)
         tier = get_model_tier(model_name)
         agent = get_agent(request.agent_id, use_mcp=use_claude and settings.USE_MCP)
@@ -359,9 +362,10 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# Plain functions: a model call takes a while, and the service must stay reachable
 @app.post("/orchestrate/decompose")
-async def orchestrate_decompose(request: DecomposeRequest):
-    """Decompose a user prompt into atomic subtasks using Sonnet."""
+def orchestrate_decompose(request: DecomposeRequest):
+    """Decompose a user prompt into atomic subtasks."""
     try:
         subtasks = decompose_prompt(request.prompt, request.language, request.context)
         return {"success": True, "subtasks": subtasks}
@@ -370,7 +374,7 @@ async def orchestrate_decompose(request: DecomposeRequest):
 
 
 @app.post("/orchestrate/review")
-async def orchestrate_review(request: ReviewRequest):
+def orchestrate_review(request: ReviewRequest):
     """Review completed subtask results against original prompt."""
     try:
         result = review_results(request.prompt, request.subtasks)
@@ -380,7 +384,7 @@ async def orchestrate_review(request: ReviewRequest):
 
 
 @app.post("/orchestrate/clarify")
-async def orchestrate_clarify(request: ClarifyRequest):
+def orchestrate_clarify(request: ClarifyRequest):
     """Generate clarifying questions for a user request."""
     try:
         result = clarify_intent(request.prompt)

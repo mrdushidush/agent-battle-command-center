@@ -231,6 +231,7 @@ For contributors and developers who want to modify the code.
 - **Combined pass rate:** 88% (35/40) and 98% (39/40) on two single-pass runs of the 40-task C1-C9 stress benchmark
 - **Haiku eliminated** from execution routing — Ollama handles C7-C9; Haiku only escalates failed validations
 - **Per-agent model override** — sidebar dropdown to force any agent to use a specific model
+- **LM Studio** — the local model plans, codes (level 10 too) and repairs; Claude only reviews. See `docker-compose.lmstudio.yml`
 - **Grok (xAI) support** — set `XAI_API_KEY` to enable Grok as a model option
 
 ### Real-Time Monitoring
@@ -242,7 +243,7 @@ For contributors and developers who want to modify the code.
 ### Cost Controls
 - **Daily budget limits** with warnings at 80%
 - **Cost tracking** per task, agent, and model tier
-- **Tiered code reviews** (Haiku every 5th Ollama, Opus every 10th complex)
+- **Tiered code reviews** (Haiku every 5th Ollama, Opus every 10th complex; with LM Studio Haiku reviews every task)
 - **Training data export** for future model fine-tuning
 
 ### Parallel Execution
@@ -311,7 +312,7 @@ BUDGET_DAILY_LIMIT_CENTS=500    # $5.00 daily limit
 BUDGET_WARNING_THRESHOLD=0.8    # Warn at 80%
 
 # Review Schedule
-OLLAMA_REVIEW_INTERVAL=5        # Haiku review every 5th Ollama task
+OLLAMA_REVIEW_INTERVAL=         # Haiku review every Nth local task (empty: 1 with LM Studio, otherwise 5)
 OPUS_REVIEW_INTERVAL=10         # Opus review every 10th complex task
 ```
 
