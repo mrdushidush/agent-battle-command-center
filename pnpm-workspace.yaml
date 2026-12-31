@@ -3,12 +3,12 @@ packages:
 
 overrides:
   esbuild: '>=0.28.1'
-  minimatch: '>=10.2.6'
+  minimatch: '>=11.0.8'
   handlebars: '>=4.7.9'
   lodash: '^4.18.0'
   path-to-regexp: '^0.1.13'
   undici: '^7.30.1'
-  brace-expansion: '^5.0.12'
+  brace-expansion: '^5.1.6'
   postcss: '^8.5.23'
   qs: '^6.16.1'
   shell-quote: '^1.9.0'
@@ -17,21 +17,24 @@ overrides:
   # for express 4 vs 2 for express 5; babel 7 vs 8). A bare caret would pin
   # any future consumer of the newer major down onto the old one, so each
   # override is scoped to the major that is actually in the tree today.
-  js-yaml@3: '^3.15.2'
+  js-yaml@3: '^3.15.3'
   body-parser@1: '^1.20.9'
   '@babel/core@7': '^7.29.6'
+  semver@6: '^6.3.2'
+  semver@7: '^7.8.6'
   # socket.io transitives. socket.io 4.8.4 is already the latest release, so
   # no direct-dependency bump reaches these - they can only be forced here.
   # GHSA-2m8v-j782-fhvr / GHSA-r635-g3xr-vw7x / GHSA-96hv-2xvq-fx4p
   # engine.io: GHSA-v775-f652-7rv6 (6.6.12), GHSA-c8pq-854x-25q2 (6.6.13)
-  # ws: GHSA-37g9-w4hg-h9qr (8.23.0)
+  # ws: GHSA-37g9-w4hg-h9qr (8.23.0), GHSA-rx28-c24h-x234 / GHSA-w7p6-25gg-jppr
+  # (8.23.2), GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525 (8.23.4)
   socket.io-parser: '^4.2.7'
   engine.io: '^6.6.13'
   # A caret again, no longer an exact pin. The exact pin (8.21.1) kept a
   # pnpm 11 24h minimumReleaseAge rejection out of the lockfile, but it also
   # held ws below every later fix. The lockfile is now resolved with a 24h
   # minimumReleaseAge, so it only holds releases pnpm 11 accepts.
-  ws: '^8.23.0'
+  ws: '^8.23.4'
   # Transitives with no reachable direct-dependency bump. Dependabot reported
   # each of these as security_update_not_possible: the only packages that pull
   # them in already sit at their latest release, so the floor can only be
