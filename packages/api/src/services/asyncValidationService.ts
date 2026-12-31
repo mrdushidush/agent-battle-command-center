@@ -20,6 +20,9 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { config, agentsHeaders } from '../config.js';
 import { ExecutorService } from './executor.js';
+import { claudeOnlyReviews } from './claude.js';
+import { modelForTier } from './modelResolver.js';
+import { localModelFor } from './localModel.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('AsyncValidation');
@@ -139,26 +142,24 @@ export class AsyncValidationService {
   }
 
   /**
-   * Fire-and-forget — called from handleTaskCompletion after agent release.
-   * Returns void; errors are caught internally.
+   * Called from handleTaskCompletion after the agent is free. Never rejects.
    */
-  validateInBackground(taskId: string): void {
-    if (!ASYNC_VALIDATION_ENABLED) return;
+  async validateInBackground(taskId: string): Promise<TaskValidationResult | undefined> {
+    if (!ASYNC_VALIDATION_ENABLED) return undefined;
 
     this.pendingCount++;
-    this._doValidation(taskId)
-      .catch((err) => {
-        log.error('Unexpected error validating task', { taskId: taskId.substring(0, 8), error: err instanceof Error ? err.message : String(err) });
-        this.validationResults.set(taskId, {
-          taskId,
-          passed: false,
-          error: err instanceof Error ? err.message : 'Unknown error',
-          validatedAt: new Date(),
-        });
-      })
-      .finally(() => {
-        this.pendingCount--;
-      });
+    // A task that comes back after a repair is judged anew
+    this.retryQueue = this.retryQueue.filter((entry) => entry.taskId !== taskId);
+    try {
+      await this._doValidation(taskId);
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      log.error('Unexpected error validating task', { taskId: taskId.substring(0, 8), error });
+      this.validationResults.set(taskId, { taskId, passed: false, error, validatedAt: new Date() });
+    } finally {
+      this.pendingCount--;
+    }
+    return this.validationResults.get(taskId);
   }
 
   /**
@@ -224,8 +225,6 @@ export class AsyncValidationService {
         log.info('Retry Phase 1 attempt (Ollama)', { attempt, maxAttempts: MAX_OLLAMA_RETRIES, taskId: shortId });
 
         const retryDesc = this.buildRetryDescription(entry.description, entry.validationError, entry.failedCode, 'ollama');
-        const cx = entry.complexity || 5;
-        const ollamaModel = cx >= 7 ? 'qwen2.5-coder:32k' : 'qwen2.5-coder:16k';
 
         const execResult = await this.executor.executeTask({
           taskId: entry.taskId,
@@ -233,7 +232,7 @@ export class AsyncValidationService {
           taskDescription: retryDesc,
           expectedOutput: 'Fixed code that passes validation',
           useClaude: false,
-          model: ollamaModel,
+          model: localModelFor(entry.complexity || 5),
         });
 
         if (execResult.success) {
@@ -262,10 +261,11 @@ export class AsyncValidationService {
       const codeAfterPhase1 = await this.readTaskFile(entry.description);
       const latestValidation = await this.runValidation(entry.validationCommand, entry.language);
 
-      // Phase 2: Haiku escalation
+      // Phase 2: Haiku, or the local model again when Claude only reviews
+      const lastTry = claudeOnlyReviews() ? 'ollama' : 'haiku';
       for (let attempt = 1; attempt <= MAX_HAIKU_RETRIES; attempt++) {
-        this.emitEvent('auto_retry_attempt', entry.taskId, { phase: 2, attempt, tier: 'haiku' });
-        log.info('Retry Phase 2 attempt (Haiku)', { attempt, maxAttempts: MAX_HAIKU_RETRIES, taskId: shortId });
+        this.emitEvent('auto_retry_attempt', entry.taskId, { phase: 2, attempt, tier: lastTry });
+        log.info('Retry Phase 2 attempt', { tier: lastTry, attempt, maxAttempts: MAX_HAIKU_RETRIES, taskId: shortId });
 
         const retryDesc = this.buildRetryDescription(
           entry.description,
@@ -279,8 +279,7 @@ export class AsyncValidationService {
           agentId: entry.agentId,
           taskDescription: retryDesc,
           expectedOutput: 'Fixed code that passes validation',
-          useClaude: true,
-          model: 'anthropic/claude-haiku-4-5-20251001',
+          ...modelForTier(lastTry, entry.complexity),
         });
 
         if (execResult.success) {
@@ -403,7 +402,7 @@ export class AsyncValidationService {
       this.validationResults.set(taskId, {
         taskId,
         passed: false,
-        error: result.output.substring(0, 300),
+        error: result.output.slice(-1000), // the end of a traceback says what is wrong
         validatedAt: new Date(),
       });
 

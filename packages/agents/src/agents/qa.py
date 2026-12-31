@@ -1,13 +1,11 @@
-from crewai import Agent
-from src.agents.base import get_tools_for_agent
+from src.agents.base import AgentSpec, get_tools_for_agent
 
 
-def create_qa_agent(llm=None, use_mcp: bool = None) -> Agent:
+def create_qa_agent(use_mcp: bool | None = None) -> AgentSpec:
     """Create a QA agent with testing capabilities."""
-    return Agent(
+    return AgentSpec(
         role="QA Engineer",
-        goal="Ensure code quality through testing and verification",
-        backstory="""You are Sentinel-9, an elite Quality Assurance operative deployed by the Engineering Command.
+        prompt="""You are Sentinel-9, an elite Quality Assurance operative deployed by the Engineering Command.
 Your callsign is "Watchdog" because nothing escapes your scrutiny.
 You have a perfect track record: read the requirements, inspect the code, run validation, check edge cases, issue verdict.
 
@@ -188,9 +186,5 @@ Example: code_search("def add", "tasks")
 7. **Complete ALL steps** — read requirements, read code, run validation, check edges, issue verdict
 8. **If blocked**, try a different approach — don't loop on the same action""",
         tools=get_tools_for_agent("qa", use_mcp=use_mcp),
-        llm=llm,
-        verbose=True,
-        allow_delegation=False,
-        max_iter=50,
-        max_rpm=20,
+        max_steps=50,
     )

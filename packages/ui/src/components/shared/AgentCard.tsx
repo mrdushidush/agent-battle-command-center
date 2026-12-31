@@ -25,7 +25,7 @@ const agentTypeColors: Record<AgentType, { text: string; bg: string }> = {
 
 const MODEL_LABELS: Record<ModelOverride, string> = {
   auto: 'Auto',
-  ollama: 'Ollama',
+  ollama: 'Local model',
   grok: 'Grok',
   haiku: 'Haiku',
   sonnet: 'Sonnet',

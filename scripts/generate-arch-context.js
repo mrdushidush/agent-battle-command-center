@@ -38,7 +38,7 @@ const CODING_STANDARDS = {
   },
   python: {
     style: 'Type hints required for function parameters',
-    tools: 'Use @tool decorator from crewai_tools',
+    tools: 'Use @tool decorator from langchain_core.tools',
     returns: 'Return JSON strings from tools',
     async: 'Use asyncio for async operations',
     logging: 'Use logging module, not print',

@@ -4,6 +4,44 @@ All notable changes to Agent Battle Command Center.
 
 ---
 
+## [War room, LM Studio, LangGraph] - 2026-12-31
+
+### Added
+
+- **War room**: a hologram mountain where tasks are fortresses and agents are tank squads that fire the code they write, and a 2D map of the same mountain. `/?demo` replays the 5 February 2026 benchmark run without a server.
+- **LM Studio** as the local model server: `docker-compose.lmstudio.yml`, `LMSTUDIO_URL`, `LMSTUDIO_MODEL`, `LMSTUDIO_REASONING_EFFORT`.
+- pytest in the agents image. The agents were told to use it, but it was never installed.
+- **Claude only reviews** when LM Studio is on. The local model plans missions, rates tasks, writes the code (level 10 too) and repairs it. Haiku 5.5 reads every finished task, Sonnet 5.6 the finished mission. A task that fails its review or its own check goes back to the local model once, with the findings; after a second failed review a person has to look.
+
+### Changed
+
+- **LangGraph replaces CrewAI** (and litellm) in the agents service. Tool calls are the model server's own instead of text that is parsed. The image shrinks from 2.6 GB to 1.7 GB.
+- Claude models are Haiku 5.5, Sonnet 5.6 and Opus 5.6, named in one place (`services/claude.ts`). Sonnet 4 and 4.5 are retired, so missions and level 10 tasks no longer worked.
+- Prices in the cost table, the budget and the token log are those of the new models. Reviews count towards the daily budget and the cost summary.
+- `anthropic` (Python) 0.125 → 2.25, now with an upper bound.
+- `shell_run` refuses shell operators only outside quotes, so `python -c "import x; print(x)"` works, and accepts `python3`.
+
+### Fixed
+
+- Token counts and the model name of execution logs were never stored, so all costs showed as $0.00.
+- The chat works with LM Studio.
+- The review read the first version an agent wrote and missed every later correction. It reads the files as they are now, and runs after the task's own check instead of beside it.
+- The review of a mission saw one file per subtask, also in its first version.
+- A task that failed its review waited in the queue without the findings, and nothing started it again.
+- `OLLAMA_REVIEW_INTERVAL`, `OPUS_REVIEW_INTERVAL` and `REVIEW_QUALITY_THRESHOLD` never reached the Docker container.
+- The agents service did not answer while a mission was planned or reviewed.
+- The UI never showed a warning from the server: it looked for the text in the wrong place.
+- A tool call was also logged to every earlier task since the service started.
+- Running the same check again after fixing a file counted as a loop.
+- Stopping a task only changed its status: the model worked on, and its late answer could put the task back in the queue or mark it completed. Now the model stops before its next step and late answers are ignored. The same for tasks that time out.
+- The agents service did not answer `/health` while a task ran.
+- The planner and reviewer (`orchestrator.py`) crashed with the current `anthropic` library, which no longer takes `temperature`, and could not read answers that begin with a thinking block.
+- A finished fortress in the war room jumped to another level, because the server replaces a task's rating when it ends.
+- Test files in `tests/` could not import from `tasks/`.
+- Programs started by an agent could read the service's API keys from the environment.
+
+---
+
 ## [zod 4 + Dependabot alert sweep] - 2026-12-10
 
 ### Security

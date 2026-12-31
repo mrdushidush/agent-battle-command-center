@@ -22,6 +22,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 import type { Task, Agent, AgentType } from '../types/index.js';
 import { ResourcePoolService } from './resourcePool.js';
 import { TaskAssigner } from './taskAssigner.js';
+import { ExecutorService } from './executor.js';
 import { mcpBridge } from './mcpBridge.js';
 import { createLogger } from '../logger.js';
 
@@ -252,6 +253,9 @@ async forceRecoverAll(): Promise<RecoveryResult[]> {
     const errorMessage = `Task timed out after ${timeoutMinutes} minutes (stuck in in_progress state)`;
 
     log.warn('Recovering task', { taskId: task.id, title: task.title, stuckDurationSec: Math.round(stuckDurationMs / 1000) });
+
+    // Stop the model too, or it holds up the next task. Not awaited: it never throws.
+    void new ExecutorService().abortExecution(task.id);
 
     // 1. Release file locks
     await this.taskAssigner.releaseFileLocks(task.id);

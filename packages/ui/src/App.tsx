@@ -7,6 +7,7 @@ import { useUIStore } from './store/uiState';
 import { audioManager } from './audio/audioManager';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { ShortcutsHelp } from './components/shared/ShortcutsHelp';
+import { isDemo } from './components/warroom/demo/isDemo';
 
 function App() {
   const { connect, disconnect, isConnected } = useSocket();
@@ -23,6 +24,18 @@ function App() {
   });
 
   useEffect(() => {
+    if (isDemo()) {
+      let stop = () => {};
+      let gone = false;
+      void import('./components/warroom/demo/demo').then(({ startDemo }) => {
+        if (!gone) stop = startDemo();
+      });
+      return () => {
+        gone = true;
+        stop();
+      };
+    }
+
     connect();
     fetchAgents();
     fetchTasks();
@@ -41,7 +54,7 @@ function App() {
   return (
     <div className="h-screen w-screen overflow-hidden">
       <CommandCenter />
-      {!isConnected && (
+      {!isConnected && !isDemo() && (
         <div className="fixed bottom-4 right-4 bg-hud-amber/20 border border-hud-amber/50 text-hud-amber px-4 py-2 rounded-lg text-sm">
           Connecting to server...
         </div>

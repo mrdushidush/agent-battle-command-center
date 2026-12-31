@@ -7,6 +7,8 @@
 
 import type { Server as SocketIOServer } from 'socket.io';
 import { prisma } from '../db/client.js';
+import { getModelRate } from './costCalculator.js';
+import { findReviewCalls } from './reviewCosts.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('Budget');
@@ -39,14 +41,6 @@ interface CostEvent {
   timestampMs: number;
   costCents: number;
 }
-
-// Cost rates in cents per 1M tokens (Feb 2026 Anthropic pricing)
-// Note: Using current model versions (Haiku 4.5, Sonnet 4, Opus 4.5)
-const COST_RATES = {
-  haiku: { input: 100, output: 500 },     // $1/$5 per 1M (Haiku 4.5)
-  sonnet: { input: 300, output: 1500 },   // $3/$15 per 1M (Sonnet 4/4.5)
-  opus: { input: 500, output: 2500 },     // $5/$25 per 1M (Opus 4.5 - cheaper than 4!)
-};
 
 class BudgetService {
   private static instance: BudgetService;
@@ -92,26 +86,6 @@ class BudgetService {
 
   private async loadFromDatabase(): Promise<void> {
     try {
-      // Calculate all-time spent from execution logs
-      const result = await prisma.executionLog.aggregate({
-        _sum: {
-          inputTokens: true,
-          outputTokens: true,
-        },
-        where: {
-          modelUsed: {
-            not: null,
-          },
-        },
-      });
-
-      // Also get code review costs
-      const reviewCosts = await prisma.codeReview.aggregate({
-        _sum: {
-          totalCost: true,
-        },
-      });
-
       // Calculate costs from tokens (approximate - actual calculation happens per-log)
       const logs = await prisma.executionLog.findMany({
         select: {
@@ -132,7 +106,8 @@ class BudgetService {
       let todayCents = 0;
       let todayTasks = 0;
 
-      for (const log of logs) {
+      const reviews = (await findReviewCalls(prisma)).map(({ at, ...call }) => ({ ...call, timestamp: at }));
+      for (const log of [...logs, ...reviews]) {
         const costCents = this.calculateCostCents(
           log.inputTokens || 0,
           log.outputTokens || 0,
@@ -146,10 +121,6 @@ class BudgetService {
           todayTasks++;
         }
       }
-
-      // Add code review costs
-      const reviewCostCents = Math.round((Number(reviewCosts._sum.totalCost) || 0) * 100);
-      totalCents += reviewCostCents;
 
       this.allTimeSpentCents = totalCents;
 
@@ -168,25 +139,13 @@ class BudgetService {
   }
 
   private calculateCostCents(inputTokens: number, outputTokens: number, model: string): number {
-    const modelLower = model.toLowerCase();
+    // Grok is counted as free here, as before
+    if (!model.toLowerCase().includes('claude')) return 0;
 
-    let rates = { input: 0, output: 0 };
-
-    if (modelLower.includes('opus')) {
-      rates = COST_RATES.opus;
-    } else if (modelLower.includes('sonnet')) {
-      rates = COST_RATES.sonnet;
-    } else if (modelLower.includes('haiku')) {
-      rates = COST_RATES.haiku;
-    } else {
-      // Ollama (local or remote) or unknown - free
-      return 0;
-    }
-
-    const inputCost = (inputTokens / 1_000_000) * rates.input;
-    const outputCost = (outputTokens / 1_000_000) * rates.output;
-
-    return Math.round((inputCost + outputCost) * 100) / 100; // Round to cents
+    const rate = getModelRate(model); // dollars per million tokens
+    const cents = ((inputTokens * rate.input + outputTokens * rate.output) / 1_000_000) * 100;
+    // One Haiku review costs about a tenth of a cent, so keep the small digits
+    return Math.round(cents * 10_000) / 10_000;
   }
 
   /**

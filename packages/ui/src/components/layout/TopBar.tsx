@@ -243,7 +243,7 @@ export function TopBar() {
             aria-expanded={voicePackOpen}
             aria-haspopup="listbox"
           >
-            <span className="text-xs hidden lg:inline">{getAvailableVoicePacks().find(p => p.id === audioSettings.selectedPack)?.name || 'Voice'}</span>
+            <span className="text-xs whitespace-nowrap hidden lg:inline">{getAvailableVoicePacks().find(p => p.id === audioSettings.selectedPack)?.name || 'Voice'}</span>
             <ChevronDown className={`w-4 h-4 transition-transform ${voicePackOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
 
@@ -289,7 +289,7 @@ export function TopBar() {
           <span className="sr-only">{audioSettings.muted ? 'Unmute' : 'Mute'} audio</span>
         </button>
 
-        {/* View Mode Switcher: Cards / Isometric / 3D */}
+        {/* View Mode Switcher: Cards / Isometric / War room */}
         <div className="flex items-center bg-command-bg rounded border border-command-border" role="radiogroup" aria-label="View mode">
           <button
             className={`px-2 py-1.5 text-xs font-mono flex items-center gap-1 rounded-l transition-colors ${
@@ -322,10 +322,10 @@ export function TopBar() {
             onClick={() => { if (!battlefieldEnabled) toggleBattlefield(); setBattlefieldViewMode('3d'); }}
             role="radio"
             aria-checked={battlefieldEnabled && battlefieldViewMode === '3d'}
-            title="3D holographic battlefield"
+            title="War room: the hologram mountain"
           >
             <Box className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden lg:inline">3D</span>
+            <span className="hidden whitespace-nowrap lg:inline">War room</span>
           </button>
         </div>
 
@@ -392,10 +392,10 @@ export function TopBar() {
           <Settings className={`w-5 h-5 ${settingsModalOpen ? 'text-hud-green' : 'text-gray-400'}`} aria-hidden="true" />
         </button>
 
-        Keyboard shortcuts
         <button
           onClick={() => window.dispatchEvent(new CustomEvent('show-shortcuts-help'))}
           className="p-2 hover:bg-command-accent rounded-sm transition-colors"
+          title="Keyboard shortcuts"
           aria-label="Keyboard shortcuts"
         >
           <HelpCircle className="w-5 h-5 text-gray-400" aria-hidden="true" />

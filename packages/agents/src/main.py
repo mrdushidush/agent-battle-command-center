@@ -1,58 +1,32 @@
-import uuid
-import time
-import sys
-import io
 import os
-from typing import Literal
+import threading
+import time
+import uuid
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from crewai import Crew, Task
-import litellm
 
-from src.config import settings
+from src.agents import create_coder_agent, create_cto_agent, create_qa_agent
+from src.agents.base import AgentSpec
 from src.auth import require_api_key
-
-# Configure litellm for rate limit handling with exponential backoff
-# These settings apply to all litellm calls made by CrewAI
-litellm.num_retries = int(os.environ.get("LITELLM_NUM_RETRIES", "5"))
-litellm.request_timeout = int(os.environ.get("LITELLM_REQUEST_TIMEOUT", "120"))
-
-# Set up custom retry policy for rate limits
-# litellm will wait: base_delay * (2 ** retry_attempt) seconds between retries
-os.environ.setdefault("LITELLM_RETRY_DELAY_INITIAL", "5")  # Start with 5 second wait
-os.environ.setdefault("LITELLM_RETRY_DELAY_MAX", "60")  # Max 60 seconds between retries
-
-# Enable verbose logging for rate limit debugging
-if os.environ.get("RATE_LIMIT_DEBUG", "false").lower() == "true":
-    litellm.set_verbose = True
-    print("[LiteLLM] Rate limit handling configured: num_retries=5, exponential backoff enabled")
-
-
-# Track rate limit events for logging
-_rate_limit_count = 0
-
-# Track ongoing executions for abort support
-execution_state: dict = {}
-
-
-def handle_litellm_failure(kwargs, completion_response, start_time, end_time):
-    """Callback for litellm failures - tracks rate limit events."""
-    global _rate_limit_count
-    if kwargs.get("exception"):
-        exception_str = str(kwargs["exception"]).lower()
-        if "rate_limit" in exception_str or "rate limit" in exception_str:
-            _rate_limit_count += 1
-            print(f"⚠️  [RateLimiter] Rate limit hit (count: {_rate_limit_count}). LiteLLM will retry with backoff.")
-
-
-# Register the failure callback
-litellm.failure_callback = [handle_litellm_failure]
-from src.agents import create_coder_agent, create_qa_agent, create_cto_agent
-from src.models import get_claude_llm, get_ollama_llm, check_ollama_available
 from src.chat import ChatRequest, ChatResponse, chat_stream, chat_sync
-from src.schemas.output import AgentOutput, parse_agent_output
-from src.monitoring import ActionHistory, ExecutionLogger, create_tool_wrapper, TokenTracker, rate_limiter
+from src.config import settings
+from src.models import check_local_available, check_ollama_available, get_model, local_model_name
+from src.monitoring import ActionHistory, ExecutionLogger, rate_limiter
+from src.orchestrator import clarify_intent, decompose_prompt, review_results
+from src.runner import Aborted, ToolStep, run_agent
+from src.schemas.output import parse_agent_output
+from src.tools.shell import program_env
+
+# The Node API, inside the Docker network
+API_URL = "http://api:3001"
+
+# The loop detection and the tools' context are shared by the whole process, so
+# tasks run one after the other. /health and /execute/abort answer meanwhile.
+_one_task_at_a_time = threading.Lock()
+_active: set[str] = set()  # tasks that run or wait for their turn
+_aborted: set[str] = set()
 
 
 app = FastAPI(
@@ -66,10 +40,6 @@ app = FastAPI(
 # this service directly.
 app.middleware("http")(require_api_key)
 
-
-
-
-from src.orchestrator import decompose_prompt, review_results, clarify_intent
 
 
 # ── Orchestration request/response models ────────────────────────────────────
@@ -136,61 +106,14 @@ class RunValidationResponse(BaseModel):
     exit_code: int
 
 
-def get_llm(use_claude: bool, model: str | None, allow_fallback: bool):
-    """Get the appropriate LLM based on configuration.
+def get_agent(agent_type: str, use_mcp: bool = True) -> AgentSpec:
+    """Get the agent for a type or an agent id (coder, qa, cto).
 
-    For Claude: returns model string for litellm (crewai 0.86.0+)
-    For xAI/Grok: returns model string with openai/ prefix + api_base for litellm
-    For Ollama: returns model string with ollama/ prefix for litellm
-
-    Note: CrewAI 0.86.0+ uses litellm internally, so we return model strings
-    with provider prefixes rather than LangChain objects.
+    use_mcp: whether to enable MCP tools (only Claude can handle the extra context)
     """
-    # Check if model explicitly requests xAI/Grok
-    if model and model.startswith("grok"):
-        if settings.XAI_API_KEY:
-            # litellm uses openai/ prefix with custom api_base for xAI
-            os.environ["XAI_API_KEY"] = settings.XAI_API_KEY
-            model_name = f"xai/{model}"
-            print(f"🔮 Using xAI/Grok: {model_name} via {settings.XAI_BASE_URL}")
-            return model_name
-        else:
-            raise ValueError("XAI_API_KEY not set. Cannot use Grok models.")
-
-    if use_claude and settings.ANTHROPIC_API_KEY:
-        # Return model string for litellm (crewai 0.86.0+)
-        model_name = model or settings.DEFAULT_MODEL
-        # Ensure anthropic/ prefix for litellm
-        if not model_name.startswith("anthropic/"):
-            model_name = f"anthropic/{model_name}"
-        return model_name
-    elif check_ollama_available():
-        # Return model string for litellm with ollama/ prefix
-        # OLLAMA_API_BASE env var tells litellm where to connect
-        ollama_model = model or settings.OLLAMA_MODEL
-        if not ollama_model.startswith("ollama/"):
-            ollama_model = f"ollama/{ollama_model}"
-        return ollama_model
-    else:
-        raise ValueError("No LLM available. Set ANTHROPIC_API_KEY or ensure Ollama is running.")
-
-
-def get_agent(agent_type: str, llm, use_mcp: bool = True):
-    """Get the appropriate agent based on type.
-
-    Args:
-        agent_type: Type of agent (coder, qa, cto)
-        llm: LLM instance or model string
-        use_mcp: Whether to enable MCP tools (disable for Ollama, enable for Claude)
-    """
-    if agent_type.startswith("coder"):
-        return create_coder_agent(llm, use_mcp=use_mcp)
-    elif agent_type.startswith("qa"):
-        return create_qa_agent(llm, use_mcp=use_mcp)
-    elif agent_type.startswith("cto"):
-        return create_cto_agent(llm, use_mcp=use_mcp)
-    else:
-        raise ValueError(f"Unknown agent type: {agent_type}")
+    create = {"coder": create_coder_agent, "qa": create_qa_agent, "cto": create_cto_agent}
+    kind = next((k for k in create if k in agent_type.lower()), "coder")
+    return create[kind](use_mcp=use_mcp)
 
 
 def get_model_tier(model: str) -> str:
@@ -206,8 +129,8 @@ def get_model_tier(model: str) -> str:
         return "opus"
     if "grok" in model_lower or "xai" in model_lower:
         return "grok"
-    if "ollama" in model_lower:
-        return "ollama"  # Not rate limited
+    if "ollama" in model_lower or model_lower.startswith("lm_studio/"):
+        return "ollama"  # The free local tier, not rate limited
     return "sonnet"  # Default to sonnet tier
 
 
@@ -215,9 +138,9 @@ def get_model_tier(model: str) -> str:
 COST_RATES = {
     "ollama": {"input": 0, "output": 0},
     "grok": {"input": 5, "output": 15},  # xAI grok-code-fast-1 pricing (estimated)
-    "haiku": {"input": 1, "output": 5},
-    "sonnet": {"input": 3, "output": 15},
-    "opus": {"input": 5, "output": 25},
+    "haiku": {"input": 0.10, "output": 0.50},  # Haiku 5.5
+    "sonnet": {"input": 2, "output": 10},  # Sonnet 5.6
+    "opus": {"input": 4, "output": 20},  # Opus 5.6
 }
 
 
@@ -230,280 +153,99 @@ def calculate_api_credits(model_tier: str, input_tokens: int, output_tokens: int
 
 
 @app.post("/execute", response_model=ExecuteResponse)
-async def execute_task(request: ExecuteRequest) -> ExecuteResponse:
+def execute_task(request: ExecuteRequest) -> ExecuteResponse:
     """Execute a task with the specified agent."""
+    # A plain function: FastAPI runs it in a thread, so the service stays reachable
+    _active.add(request.task_id)
+    try:
+        with _one_task_at_a_time:
+            return _execute(request)
+    finally:
+        _active.discard(request.task_id)
+        _aborted.discard(request.task_id)
+
+
+def _execute(request: ExecuteRequest) -> ExecuteResponse:
     execution_id = str(uuid.uuid4())
     start_time = time.time()
 
+    def elapsed_ms() -> int:
+        return int((time.time() - start_time) * 1000)
+
     try:
-        # Reset action history for new task execution
         ActionHistory.reset()
 
-        # Get LLM
-        print("\n🔍 DEBUG: Request parameters:")
-        print(f"   use_claude: {request.use_claude}")
-        print(f"   model: {request.model}")
-        print(f"   allow_fallback: {request.allow_fallback}")
-        print(f"   ANTHROPIC_API_KEY set: {bool(settings.ANTHROPIC_API_KEY)}")
-
-        llm = get_llm(request.use_claude, request.model, request.allow_fallback)
-        print(f"\n{'='*60}")
-        print(f"🚀 Starting task execution: {execution_id}")
-        print(f"   LLM: {llm.__class__.__name__}")
-        print(f"{'='*60}\n")
-
-        # Create execution logger
-        # Node API is on port 3001, not the agents service port (8000)
-        api_url = "http://api:3001"
-
-        # Extract model name from LLM instance
-        model_name = None
-        if hasattr(llm, 'model'):
-            model_name = llm.model
-        elif hasattr(llm, 'model_name'):
-            model_name = llm.model_name
-        elif 'ollama' in llm.__class__.__name__.lower():
-            model_name = 'ollama'
-
-        execution_logger = ExecutionLogger(
-            task_id=request.task_id,
-            agent_id=request.agent_id,
-            api_url=api_url,
-            model_name=model_name,
-        )
-        print(f"📊 Execution logger initialized (API: {api_url}, Model: {model_name})")
-
-        # Determine agent type from agent_id
-        if "coder" in request.agent_id.lower():
-            agent_type = "coder"
-        elif "qa" in request.agent_id.lower():
-            agent_type = "qa"
-        elif "cto" in request.agent_id.lower():
-            agent_type = "cto"
-            # CTO always uses Claude (override if needed)
-            if not request.use_claude or not settings.ANTHROPIC_API_KEY:
-                print("⚠️  CTO agent requires Claude - forcing use_claude=True")
-                llm = get_claude_llm(request.model)
+        remote_url = (request.env or {}).get("OLLAMA_API_BASE")
+        if settings.LMSTUDIO_URL:
+            # Claude only reviews, unless someone picked it for this agent
+            use_claude = "claude" in (request.model or "")
         else:
-            agent_type = "coder"  # Default fallback
+            use_claude = request.use_claude or "cto" in request.agent_id.lower()  # the CTO needs Claude
+        model_name, llm = get_model(use_claude, request.model, remote_url)
+        tier = get_model_tier(model_name)
+        agent = get_agent(request.agent_id, use_mcp=use_claude and settings.USE_MCP)
+        print(f"🚀 {request.agent_id} starts task {request.task_id} with {model_name} ({execution_id})")
 
-        # Enable MCP only for Claude (Ollama can't handle extra context)
-        use_mcp_for_agent = request.use_claude and settings.USE_MCP
-        print(f"🔧 MCP enabled: {use_mcp_for_agent} (use_claude={request.use_claude}, USE_MCP={settings.USE_MCP})")
+        # The MCP and CTO tools read these
+        os.environ["CURRENT_AGENT_ID"] = request.agent_id
+        os.environ["CURRENT_TASK_ID"] = request.task_id
 
-        # Set context environment variables for MCP tools to read
-        os.environ['CURRENT_AGENT_ID'] = request.agent_id
-        os.environ['CURRENT_TASK_ID'] = request.task_id
-        print(f"📋 Set MCP context: agent={request.agent_id}, task={request.task_id}")
+        logger = ExecutionLogger(request.task_id, request.agent_id, API_URL, model_name)
 
-        # Set custom environment variables if provided (e.g., OLLAMA_API_BASE for remote Ollama)
-        # Save originals so we can restore after execution to prevent leakage
-        saved_env: dict[str, str | None] = {}
-        is_remote_execution = False
-        if request.env:
-            for key, value in request.env.items():
-                saved_env[key] = os.environ.get(key)
-                os.environ[key] = str(value)
-            print(f"🔧 Custom env vars: {', '.join(f'{k}={v}' for k, v in request.env.items())}")
-            if 'OLLAMA_API_BASE' in request.env:
-                is_remote_execution = True
-                print(f"🌐 Remote Ollama execution: {request.env['OLLAMA_API_BASE']}")
+        def log(step: ToolStep) -> None:
+            logger.log_step(
+                action=step.action,
+                action_input=step.input,
+                observation=step.result[:4000],
+                thought=step.thought,
+                duration_ms=step.duration_ms,
+                is_loop="Loop detected" in step.result,
+                error_trace=step.error,
+                input_tokens=step.input_tokens,
+                output_tokens=step.output_tokens,
+            )
+            if tier != "ollama" and step.output_tokens:
+                rate_limiter.record_usage(tier, step.input_tokens or 0, step.output_tokens)
 
-        agent = get_agent(agent_type, llm, use_mcp=use_mcp_for_agent)
+        def wait_for_rate_limit(characters: int) -> None:
+            if tier != "ollama":  # the local tier has no limit
+                rate_limiter.wait_for_capacity(tier, characters // 4)
 
-        # Wrap agent tools with logging
-        agent.tools = [create_tool_wrapper(tool, execution_logger) for tool in agent.tools]
-
-        print(f"🤖 Agent: {agent.role}")
-        print(f"🔧 Tools available: {[tool.name for tool in agent.tools]}")
-        print(f"   Max iterations: {agent.max_iter}")
-
-        # Create task
-        description = request.task_description or "Complete the assigned task."
-        expected_output = request.expected_output or "Task completed successfully with all requirements met."
-
-        print("\n📝 Task Description:")
-        print(f"   {description[:200]}{'...' if len(description) > 200 else ''}")
-        print("\n💡 Expected Output:")
-        print(f"   {expected_output[:200]}{'...' if len(expected_output) > 200 else ''}\n")
-
-        crew_task = Task(
-            description=description,
-            expected_output=expected_output,
-            agent=agent,
-            # Note: output_pydantic doesn't work well with Ollama models
-            # Instead, we rely on agent backstory instructions to output JSON
+        run = run_agent(
+            agent, llm,
+            request.task_description or "Complete the assigned task.",
+            request.expected_output or "Task completed successfully with all requirements met.",
+            on_step=log,
+            before_call=wait_for_rate_limit,
+            is_aborted=lambda: request.task_id in _aborted,
         )
+        logger.flush_buffer()
 
-        # Create token tracker for LLM calls (with model tier for rate limiting)
-        llm_model_tier = get_model_tier(str(llm) if llm else "")
-        token_tracker = TokenTracker(model_tier=llm_model_tier)
-
-        # Create and run crew with memory reset and token tracking
-        crew = Crew(
-            agents=[agent],
-            tasks=[crew_task],
-            verbose=True,  # Shows all agent reasoning and tool calls
-            memory=False,  # Disable memory to prevent context carryover
+        output = parse_agent_output(raw_output=run.text, task_id=request.task_id, api_url=API_URL)
+        print(
+            f"🏁 {output.status} in {elapsed_ms() / 1000:.1f} s: {output.summary} "
+            f"({run.model_calls} model calls, {run.input_tokens} tokens in, {run.output_tokens} out)"
         )
-
-        print(f"{'='*60}")
-        print("🎬 Starting crew execution...")
-        print(f"{'='*60}\n")
-
-        # Rate limiting for Anthropic models
-        model_tier = get_model_tier(str(llm) if llm else "")
-        if model_tier != "ollama":
-            # Estimate tokens from task description (~4 chars per token)
-            estimated_tokens = len(description) // 4
-            wait_time = rate_limiter.wait_for_capacity(model_tier, estimated_tokens)
-            if wait_time > 0:
-                print(f"⏱️  Rate limited: waited {wait_time:.1f}s before execution")
-
-        # Capture full execution log (all tool calls and observations)
-        captured_output = io.StringIO()
-        original_stdout = sys.stdout
-
-        try:
-            # Redirect stdout to capture verbose CrewAI logs
-            sys.stdout = captured_output
-
-            # Execute with timeout to prevent infinite loops
-            # Pass token tracker as callback to LLM
-            if hasattr(llm, 'callbacks'):
-                if llm.callbacks is None:
-                    llm.callbacks = []
-                llm.callbacks.append(token_tracker)
-
-            result = crew.kickoff()
-
-        finally:
-            # Restore stdout
-            sys.stdout = original_stdout
-
-        # Get the full execution log
-        full_execution_log = captured_output.getvalue()
-
-        print(f"\n{'='*60}")
-        print("✅ Crew execution completed")
-        print(f"{'='*60}\n")
-
-        # Parse verbose output and capture any steps we might have missed
-        # (e.g., if tool wrappers failed or thoughts without actions)
-        execution_logger.parse_and_log_output(full_execution_log)
-
-        # Log total token usage from LLM calls
-        total_input, total_output = token_tracker.get_total_tokens()
-        if total_input > 0 or total_output > 0:
-            print(f"📊 Total tokens - Input: {total_input}, Output: {total_output}")
-
-            # Create a summary log entry for LLM token usage
-            execution_logger.log_step(
-                action="llm_token_summary",
-                action_input={"llm_calls": token_tracker.call_count},
-                observation=f"Total LLM tokens tracked across {token_tracker.call_count} calls",
-                input_tokens=total_input,
-                output_tokens=total_output,
-            )
-
-        # Flush any buffered logs
-        execution_logger.flush_buffer()
-        print(f"📊 Logged {execution_logger.step_counter} execution steps")
-
-        elapsed_ms = int((time.time() - start_time) * 1000)
-
-        # Extract text output from CrewAI result
-        output_text = str(result)
-        if hasattr(result, 'raw'):
-            output_text = str(result.raw)
-        elif hasattr(result, 'output'):
-            output_text = str(result.output)
-
-        # Parse structured output from execution logs (fetched from API) or fallback to parsing raw output
-        try:
-            structured_output = parse_agent_output(
-                raw_output=full_execution_log,
-                task_id=request.task_id,
-                api_url="http://api:3001"
-            )
-            print("\n📊 Structured Output (parsed from execution logs):")
-        except Exception as e:
-            print(f"⚠️  Could not parse structured output: {e}")
-            print(f"   Raw output: {output_text[:500]}")
-            # Create minimal structured output - mark as UNCERTAIN, not automatic failure
-            # The iteration limit alone doesn't mean failure if work was accomplished
-            structured_output = AgentOutput(
-                status="UNCERTAIN",
-                confidence=0.5,
-                summary=output_text[:200] + "..." if len(output_text) > 200 else output_text,
-                success=True,  # Assume success unless proven otherwise
-                details=full_execution_log[:2000] + "..." if len(full_execution_log) > 2000 else full_execution_log,
-                failure_reason=None,
-                requires_human_review=True,
-                suggestions=["Could not parse structured output - manual review recommended"]
-            )
-
-        # Display structured output
-        print(f"   Status: {structured_output.status}")
-        print(f"   Confidence: {structured_output.confidence}")
-        print(f"   Summary: {structured_output.summary}")
-        print(f"   Files Created: {structured_output.files_created}")
-        print(f"   Files Modified: {structured_output.files_modified}")
-        print(f"   Commands: {structured_output.commands_executed}")
-        print(f"   Test Results: {structured_output.test_results or 'N/A'}")
-        print(f"   Success: {structured_output.success}")
-
-        # Use structured output as the main output
-        final_output = structured_output.model_dump_json(indent=2)
-
-        total_input, total_output = token_tracker.get_total_tokens()
-
-        # Prefix model name for remote execution tracking
-        logged_model_tier = llm_model_tier
-        if is_remote_execution and logged_model_tier == "ollama":
-            logged_model_tier = "remote_ollama"
-
-        api_credits = calculate_api_credits(logged_model_tier, total_input, total_output)
-
-        # Restore original env vars before returning
-        for key, original_value in saved_env.items():
-            if original_value is not None:
-                os.environ[key] = original_value
-            elif key in os.environ:
-                del os.environ[key]
-
         return ExecuteResponse(
-            success=structured_output.success,
+            success=output.success,
             execution_id=execution_id,
-            output=final_output,
+            output=output.model_dump_json(indent=2),
             metrics={
-                "time_spent_ms": elapsed_ms,
-                "api_credits_used": api_credits,
+                "time_spent_ms": elapsed_ms(),
+                "api_credits_used": calculate_api_credits(tier, run.input_tokens, run.output_tokens),
                 "iterations": 1,
-                "input_tokens": total_input,
-                "output_tokens": total_output,
+                "input_tokens": run.input_tokens,
+                "output_tokens": run.output_tokens,
             },
         )
 
     except Exception as e:
-        # Restore original env vars on error
-        if 'saved_env' in locals():
-            for key, original_value in saved_env.items():
-                if original_value is not None:
-                    os.environ[key] = original_value
-                elif key in os.environ:
-                    del os.environ[key]
-
-        elapsed_ms = int((time.time() - start_time) * 1000)
+        print(f"❌ {'Stopped' if isinstance(e, Aborted) else 'Failed'} after {elapsed_ms() / 1000:.1f} s: {e}")
         return ExecuteResponse(
             success=False,
             execution_id=execution_id,
             error=str(e),
-            metrics={
-                "time_spent_ms": elapsed_ms,
-                "api_credits_used": 0,
-                "iterations": 0,
-            },
+            metrics={"time_spent_ms": elapsed_ms(), "api_credits_used": 0, "iterations": 0},
         )
 
 
@@ -559,6 +301,7 @@ async def run_validation(request: RunValidationRequest):
             text=True,
             timeout=request.timeout,
             cwd=settings.WORKSPACE_PATH,
+            env=program_env(),
         )
 
         output = result.stdout
@@ -588,14 +331,12 @@ async def run_validation(request: RunValidationRequest):
 
 @app.post("/execute/abort")
 async def abort_execution(request: AbortRequest):
-    """Abort an ongoing execution."""
-    task_id = request.task_id
-
-    if task_id in execution_state:
-        execution_state[task_id]["status"] = "aborted"
-        del execution_state[task_id]
-
-    return {"aborted": True, "task_id": task_id}
+    """Stop a task before its next model or tool call. A task that is not here is left alone,
+    so that a later retry of it can run."""
+    active = request.task_id in _active
+    if active:
+        _aborted.add(request.task_id)
+    return {"aborted": active, "task_id": request.task_id}
 
 
 @app.post("/chat")
@@ -621,9 +362,10 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# Plain functions: a model call takes a while, and the service must stay reachable
 @app.post("/orchestrate/decompose")
-async def orchestrate_decompose(request: DecomposeRequest):
-    """Decompose a user prompt into atomic subtasks using Sonnet."""
+def orchestrate_decompose(request: DecomposeRequest):
+    """Decompose a user prompt into atomic subtasks."""
     try:
         subtasks = decompose_prompt(request.prompt, request.language, request.context)
         return {"success": True, "subtasks": subtasks}
@@ -632,7 +374,7 @@ async def orchestrate_decompose(request: DecomposeRequest):
 
 
 @app.post("/orchestrate/review")
-async def orchestrate_review(request: ReviewRequest):
+def orchestrate_review(request: ReviewRequest):
     """Review completed subtask results against original prompt."""
     try:
         result = review_results(request.prompt, request.subtasks)
@@ -642,7 +384,7 @@ async def orchestrate_review(request: ReviewRequest):
 
 
 @app.post("/orchestrate/clarify")
-async def orchestrate_clarify(request: ClarifyRequest):
+def orchestrate_clarify(request: ClarifyRequest):
     """Generate clarifying questions for a user request."""
     try:
         result = clarify_intent(request.prompt)
@@ -652,28 +394,15 @@ async def orchestrate_clarify(request: ClarifyRequest):
 
 
 @app.get("/health")
-async def health():
+def health():
     """Health check endpoint."""
-    ollama_available = check_ollama_available()
-    claude_available = bool(settings.ANTHROPIC_API_KEY)
-    grok_available = bool(settings.XAI_API_KEY)
-
-    # Check remote Ollama availability
-    remote_ollama_available = False
-    if settings.REMOTE_OLLAMA_URL:
-        try:
-            import httpx
-            resp = httpx.get(f"{settings.REMOTE_OLLAMA_URL}/api/tags", timeout=5)
-            remote_ollama_available = resp.status_code == 200
-        except Exception:
-            remote_ollama_available = False
-
     return {
         "status": "ok",
-        "ollama": ollama_available,
-        "claude": claude_available,
-        "grok": grok_available,
-        "remote_ollama": remote_ollama_available,
+        "ollama": check_local_available(),  # the local tier, whichever server is behind it
+        "local_model": local_model_name(),
+        "claude": bool(settings.ANTHROPIC_API_KEY),
+        "grok": bool(settings.XAI_API_KEY),
+        "remote_ollama": bool(settings.REMOTE_OLLAMA_URL) and check_ollama_available(settings.REMOTE_OLLAMA_URL),
     }
 
 

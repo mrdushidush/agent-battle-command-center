@@ -7,8 +7,11 @@
  * by the task executor.
  */
 
+import { CLAUDE_MODELS } from './claude.js';
+import type { ModelTier } from './taskRouter.js';
 import type { ModelOverride } from '@abcc/shared';
-import type { ResourceType } from './resourcePool.js';
+import { localModelFor } from './localModel.js';
+import { getRemoteModelForComplexity, type ResourceType } from './resourcePool.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('ModelResolver');
@@ -28,6 +31,27 @@ export function isGrokEnabled(): boolean {
 }
 
 /**
+ * What to run for the tier that the router picked
+ */
+export function modelForTier(
+  tier: ModelTier,
+  complexity: number | undefined
+): { useClaude: boolean; model: string; env?: Record<string, string> } {
+  switch (tier) {
+    case 'ollama':
+      return { useClaude: false, model: localModelFor(complexity || 0) };
+    case 'remote_ollama':
+      return {
+        useClaude: false,
+        model: getRemoteModelForComplexity(complexity || 7),
+        env: { OLLAMA_API_BASE: process.env.REMOTE_OLLAMA_URL || '' },
+      };
+    default:
+      return { useClaude: true, model: `anthropic/${CLAUDE_MODELS[tier]}` };
+  }
+}
+
+/**
  * Resolve a model override into concrete execution parameters.
  * Returns null for 'auto' (caller should use default routing).
  */
@@ -40,18 +64,12 @@ export function resolveModelOverride(
   }
 
   switch (preferredModel) {
-    case 'ollama': {
-      // Dynamic context routing by complexity (16K default, 32K for C7+)
-      // 8K context deprecated - insufficient for complex multi-component projects
-      const model = complexity >= 7
-        ? 'qwen2.5-coder:32k'
-        : 'qwen2.5-coder:16k';
+    case 'ollama':
       return {
         useClaude: false,
-        model,
+        model: localModelFor(complexity),
         resourceType: 'ollama',
       };
-    }
 
     case 'grok':
       return {
@@ -63,21 +81,21 @@ export function resolveModelOverride(
     case 'haiku':
       return {
         useClaude: true,
-        model: 'anthropic/claude-haiku-4-5-20251001',
+        model: `anthropic/${CLAUDE_MODELS.haiku}`,
         resourceType: 'claude',
       };
 
     case 'sonnet':
       return {
         useClaude: true,
-        model: 'anthropic/claude-sonnet-4-20250514',
+        model: `anthropic/${CLAUDE_MODELS.sonnet}`,
         resourceType: 'claude',
       };
 
     case 'opus':
       return {
         useClaude: true,
-        model: 'anthropic/claude-opus-4-5-20251101',
+        model: `anthropic/${CLAUDE_MODELS.opus}`,
         resourceType: 'claude',
       };
 

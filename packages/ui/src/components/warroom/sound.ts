@@ -1,0 +1,106 @@
+import type { BattleEvent } from './battle';
+
+/**
+ * Shots, hits, a fortress that falls, an attack that fails. Everything is made
+ * from tones and noise, there are no sound files. The radio voices are the
+ * app's own and come from the audio manager.
+ */
+export class WarSound {
+  private context: AudioContext | null = null;
+  private out: GainNode | null = null;
+  private noise: AudioBuffer | null = null;
+  private volume = 0;
+  private last = { fire: 0, hit: 0 };
+
+  /** 0 is silent */
+  set(volume: number) {
+    this.volume = volume;
+    if (this.out && this.context) this.out.gain.setTargetAtTime(volume * 0.6, this.context.currentTime, 0.1);
+  }
+
+  /** A browser only lets a page make sound after the first click or key */
+  private wake(): AudioContext | null {
+    if (!this.volume || typeof AudioContext === 'undefined') return null;
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return null;
+    if (!this.context) {
+      const a = (this.context = new AudioContext());
+      this.out = a.createGain();
+      this.out.gain.value = this.volume * 0.6;
+      this.out.connect(a.destination);
+      this.noise = a.createBuffer(1, a.sampleRate * 2, a.sampleRate);
+      const samples = this.noise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    }
+    if (this.context.state === 'suspended') void this.context.resume();
+    return this.context;
+  }
+
+  /** near: the camera is on it. Fights elsewhere on the mountain are quieter. */
+  play(kind: BattleEvent['kind'], near: boolean) {
+    const a = this.wake();
+    if (!a) return;
+    const k = near ? 1 : 0.35;
+    const between = (x: number, y: number) => x + Math.random() * (y - x);
+    if (kind === 'fire') {
+      if (a.currentTime - this.last.fire < 0.055) return;
+      this.last.fire = a.currentTime;
+      this.tone(between(760, 980), between(200, 260), 0.075, 0.02 * k, 'square', 0, 2600);
+      this.puff(0.05, 0.03 * k, 3200);
+    } else if (kind === 'hit') {
+      if (a.currentTime - this.last.hit < 0.085) return;
+      this.last.hit = a.currentTime;
+      this.tone(between(110, 150), 48, 0.13, 0.055 * k, 'triangle', 0, 900);
+      this.puff(0.12, 0.04 * k, between(700, 1300));
+    } else if (kind === 'taken') {
+      this.tone(150, 42, 0.5, 0.2 * k, 'sine', 0, 700);
+      this.puff(0.35, 0.07 * k, 500);
+      [0, 4, 7, 12].forEach((n, i) => this.tone(330 * 2 ** (n / 12), 330 * 2 ** (n / 12), 0.55, 0.045 * k, 'triangle', 0.06 + i * 0.07));
+    } else {
+      for (let i = 0; i < 3; i++) this.tone(392, 294, 0.34, 0.055 * k, 'sawtooth', i * 0.42, 1300);
+      this.tone(90, 40, 1.1, 0.16 * k, 'sine');
+    }
+  }
+
+  private tone(from: number, to: number, length: number, loud: number, type: OscillatorType, at = 0, cut = 5000) {
+    const a = this.context!;
+    const t = a.currentTime + at + 0.005;
+    const source = a.createOscillator();
+    const filter = a.createBiquadFilter();
+    const gain = a.createGain();
+    source.type = type;
+    source.frequency.setValueAtTime(from, t);
+    source.frequency.exponentialRampToValueAtTime(to, t + length);
+    filter.type = 'lowpass';
+    filter.frequency.value = cut;
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(loud, t + Math.min(0.006, length * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0003, t + length);
+    source.connect(filter).connect(gain).connect(this.out!);
+    source.start(t);
+    source.stop(t + length + 0.05);
+  }
+
+  private puff(length: number, loud: number, pitch: number) {
+    const a = this.context!;
+    const t = a.currentTime + 0.005;
+    const source = a.createBufferSource();
+    const filter = a.createBiquadFilter();
+    const gain = a.createGain();
+    source.buffer = this.noise;
+    filter.type = 'bandpass';
+    filter.Q.value = 0.8;
+    filter.frequency.setValueAtTime(pitch, t);
+    filter.frequency.exponentialRampToValueAtTime(pitch * 0.4, t + length);
+    gain.gain.setValueAtTime(loud, t);
+    gain.gain.exponentialRampToValueAtTime(0.0003, t + length);
+    source.connect(filter).connect(gain).connect(this.out!);
+    source.start(t, Math.random());
+    source.stop(t + length + 0.05);
+  }
+
+  close() {
+    void this.context?.close();
+    this.context = null;
+    this.out = null;
+  }
+}

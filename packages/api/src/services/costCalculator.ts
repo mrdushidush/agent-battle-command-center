@@ -11,6 +11,9 @@ const log = createLogger('CostCalculator');
  *
  * | Model              | Input   | Output  |
  * |--------------------|---------|---------|
+ * | Opus 5.6           | $4      | $20     |
+ * | Sonnet 5.6         | $2      | $10     |
+ * | Haiku 5.5          | $0.10   | $0.50   |
  * | Opus 4.5           | $5      | $25     |
  * | Opus 4/4.1         | $15     | $75     |
  * | Sonnet 4/4.5       | $3      | $15     |
@@ -34,7 +37,12 @@ const COST_RATES: Record<string, { input: number; output: number }> = {
   'claude-3-5-haiku-20241022': { input: 0.80, output: 4 },
   'claude-haiku-3-5': { input: 0.80, output: 4 },
 
-  // Claude Haiku 4.5 - Current default
+  // Claude 5.x - the models in use, see claude.ts (Haiku: prompts up to 100K tokens)
+  'claude-haiku-5-5': { input: 0.10, output: 0.50 },
+  'claude-sonnet-5-6': { input: 2, output: 10 },
+  'claude-opus-5-6': { input: 4, output: 20 },
+
+  // Claude Haiku 4.5
   'claude-haiku-4-5': { input: 1, output: 5 },
   'claude-haiku-4-5-20251001': { input: 1, output: 5 },
 
@@ -44,7 +52,7 @@ const COST_RATES: Record<string, { input: number; output: number }> = {
   'claude-3-5-sonnet-20240620': { input: 3, output: 15 },
   'claude-3-7-sonnet': { input: 3, output: 15 },
 
-  // Claude Sonnet 4/4.5 - Current default
+  // Claude Sonnet 4/4.5 (retired)
   'claude-sonnet-4': { input: 3, output: 15 },
   'claude-sonnet-4-5': { input: 3, output: 15 },
   'claude-sonnet-4-20250514': { input: 3, output: 15 },
@@ -56,7 +64,7 @@ const COST_RATES: Record<string, { input: number; output: number }> = {
   'claude-opus-4': { input: 15, output: 75 },
   'claude-opus-4-1': { input: 15, output: 75 },
 
-  // Claude Opus 4.5 - Current default (cheaper than Opus 4!)
+  // Claude Opus 4.5 (cheaper than Opus 4!)
   'claude-opus-4-5': { input: 5, output: 25 },
   'claude-opus-4-5-20251101': { input: 5, output: 25 },
 
@@ -86,11 +94,16 @@ export function getModelRate(modelName: string | null): { input: number; output:
   if (normalizedModel.startsWith('remote_ollama') || normalizedModel.startsWith('remote_')) {
     return COST_RATES['remote_ollama'];
   }
-  if (normalizedModel.includes('ollama')) {
+  if (normalizedModel.includes('ollama') || normalizedModel.startsWith('lm_studio/')) {
     return COST_RATES['ollama'];
   }
   if (normalizedModel.includes('grok')) {
     return COST_RATES['grok-code-fast-1']; // Default Grok pricing
+  }
+  // The API can add a server in front of the name (anthropic/claude-haiku-5-5)
+  const name = normalizedModel.slice(normalizedModel.lastIndexOf('/') + 1);
+  if (name in COST_RATES) {
+    return COST_RATES[name];
   }
   // Haiku versions
   if (normalizedModel.includes('haiku-4-5') || normalizedModel.includes('haiku-4.5')) {
@@ -119,10 +132,13 @@ export function getModelRate(modelName: string | null): { input: number; output:
   return { input: 0, output: 0 };
 }
 
+/** What a price needs: a step of an agent, or a review */
+type ModelCall = Pick<ExecutionLog, 'inputTokens' | 'outputTokens' | 'modelUsed'>;
+
 /**
  * Calculate cost for a single execution log entry
  */
-export function calculateLogCost(log: ExecutionLog): number {
+export function calculateLogCost(log: ModelCall): number {
   const inputTokens = log.inputTokens ?? 0;
   const outputTokens = log.outputTokens ?? 0;
   const model = log.modelUsed;
@@ -143,7 +159,7 @@ export function calculateLogCost(log: ExecutionLog): number {
 /**
  * Calculate total cost from multiple execution logs
  */
-export function calculateTotalCost(logs: ExecutionLog[]): number {
+export function calculateTotalCost(logs: ModelCall[]): number {
   return logs.reduce((total, log) => total + calculateLogCost(log), 0);
 }
 
@@ -195,7 +211,7 @@ export function getModelTier(modelName: string | null): ModelTier {
 /**
  * Aggregate costs from execution logs with detailed breakdown
  */
-export function aggregateCosts(logs: ExecutionLog[]): CostSummary {
+export function aggregateCosts(logs: ModelCall[]): CostSummary {
   const byModel: Record<string, {
     inputTokens: number;
     outputTokens: number;

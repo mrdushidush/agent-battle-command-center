@@ -1,7 +1,7 @@
 import os
 import re
 from pathlib import Path
-from crewai.tools import BaseTool
+from langchain_core.tools import BaseTool
 from src.config import settings
 from src.monitoring import ActionHistory, ActionLoopDetected
 

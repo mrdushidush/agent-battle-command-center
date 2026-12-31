@@ -172,6 +172,8 @@ def _parse_from_execution_logs(logs: List[dict], raw_output: str) -> AgentOutput
     # Process each logged action
     for log in logs:
         action = log.get('action', 'unknown')
+        if action == 'final_answer':
+            continue
         action_input = log.get('actionInput', {})
         observation = log.get('observation', '')
         is_loop = log.get('isLoop', False)
@@ -345,7 +347,7 @@ def parse_agent_output(raw_output: str, task_id: Optional[str] = None, api_url: 
     Falls back to parsing raw output if logs unavailable.
 
     Args:
-        raw_output: Raw CrewAI output text
+        raw_output: The final answer of the agent
         task_id: Optional task ID to fetch execution logs
         api_url: API base URL for fetching logs
     """

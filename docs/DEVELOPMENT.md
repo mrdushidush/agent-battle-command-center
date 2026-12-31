@@ -181,7 +181,7 @@ packages/
 ```bash
 curl -X PATCH http://localhost:3001/api/agents/qa-01 \
   -H "Content-Type: application/json" \
-  -d '{"config": {"alwaysUseClaude": true, "preferredModel": "claude-haiku-4-20250514"}}'
+  -d '{"config": {"preferredModel": "haiku"}}'
 ```
 
 ---

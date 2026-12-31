@@ -1,4 +1,7 @@
-from crewai import Agent
+from dataclasses import dataclass
+
+from langchain_core.tools import BaseTool
+
 from src.config import settings
 from src.tools import (
     file_read,
@@ -32,26 +35,14 @@ if settings.USE_MCP:
     )
 
 
-def create_base_agent(
-    role: str,
-    goal: str,
-    backstory: str,
-    tools: list | None = None,
-    llm=None,
-    verbose: bool = True,
-) -> Agent:
-    """Create a base agent with common configuration."""
-    return Agent(
-        role=role,
-        goal=goal,
-        backstory=backstory,
-        tools=tools or [],
-        llm=llm,
-        verbose=verbose,
-        allow_delegation=False,  # Backend handles delegation
-        max_iter=25,
-        max_rpm=10,
-    )
+@dataclass(frozen=True)
+class AgentSpec:
+    """What makes an agent: its briefing, its tools and how long it may go on."""
+
+    role: str
+    prompt: str
+    tools: list[BaseTool]
+    max_steps: int = 25
 
 
 # Default tool sets for different agent types (HTTP mode)

@@ -9,6 +9,7 @@
 
 import type { Server as SocketIOServer } from 'socket.io';
 import { createLogger } from '../logger.js';
+import { isLmStudioEnabled } from './localModel.js';
 
 const log = createLogger('OllamaOptimizer');
 
@@ -78,10 +79,11 @@ export class OllamaOptimizer {
 
   /**
    * Check if a task should use LOCAL Ollama based on complexity and agent type.
-   * Remote Ollama tasks (128GB server, 70B models) don't need rest delays.
+   * Remote Ollama tasks (128GB server, 70B models) don't need rest delays, and
+   * neither does LM Studio: the rests cured a fault of qwen2.5-coder on Ollama.
    */
   isOllamaTask(complexity: number, agentTypeName: string, modelTier?: string): boolean {
-    if (modelTier === 'remote_ollama') return false; // Remote doesn't need rest
+    if (modelTier === 'remote_ollama' || isLmStudioEnabled()) return false;
     return complexity < OLLAMA_COMPLEXITY_THRESHOLD && agentTypeName === 'coder';
   }
 

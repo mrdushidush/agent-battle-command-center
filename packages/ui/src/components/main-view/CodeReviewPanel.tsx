@@ -25,7 +25,7 @@ interface CodeReview {
   fixedByModel: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
-  totalCost: number | null;
+  totalCost: string | null; // a database decimal
   createdAt: string;
   updatedAt: string;
 }
@@ -171,7 +171,7 @@ export function CodeReviewPanel({ taskId }: CodeReviewPanelProps) {
       {review.totalCost && (
         <div className="flex justify-between text-sm">
           <span className="text-command-text-secondary">Review Cost:</span>
-          <span className="text-command-accent font-mono">${review.totalCost.toFixed(6)}</span>
+          <span className="text-command-accent font-mono">${Number(review.totalCost).toFixed(6)}</span>
         </div>
       )}
     </div>

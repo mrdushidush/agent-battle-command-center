@@ -53,7 +53,7 @@ async function main() {
       name: 'Coder-01',
       status: 'idle',
       config: {
-        preferredModel: 'ollama/qwen2.5-coder:7b',
+        preferredModel: 'auto',
         maxContextTokens: 4000,
       },
       stats: {
@@ -78,7 +78,7 @@ async function main() {
       name: 'QA-Alpha',
       status: 'idle',
       config: {
-        preferredModel: 'claude-haiku-4-5-20251001',
+        preferredModel: 'auto',
         alwaysUseClaude: true,
         maxContextTokens: 8000,
       },
@@ -101,7 +101,7 @@ async function main() {
       name: 'CTO-Sentinel',
       status: 'idle',
       config: {
-        preferredModel: 'claude-opus-4-5-20251101',
+        preferredModel: 'auto',
         alwaysUseClaude: true,
         maxContextTokens: 16000,
       },

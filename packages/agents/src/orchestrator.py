@@ -1,25 +1,23 @@
 """
-CTO Orchestrator — Stateless decompose + review using Anthropic SDK directly.
+CTO Orchestrator: plan a mission, ask questions about it, review the result.
 
-Two functions:
-  - decompose_prompt(prompt, language, context) → list of subtask dicts
-  - review_results(prompt, subtask_results) → review dict
-
-Uses anthropic.Anthropic (sync) — no CrewAI, no litellm.
-Called exactly twice per mission: once to decompose, once to review.
+With LM Studio the local model plans and asks, and Claude only reviews.
+Without it, Claude does all three. Each is one stateless call.
 """
 
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Literal
 
 import anthropic
+from pydantic import BaseModel
 
-# Model for orchestration (Sonnet is cost-effective at ~$0.04/mission)
-ORCHESTRATOR_MODEL = os.getenv(
-    "ORCHESTRATOR_MODEL", "claude-sonnet-4-20250514"
-)
+from src.config import settings
+from src.models import get_model
+from src.runner import raw_text
+
+ORCHESTRATOR_MODEL = os.getenv("ORCHESTRATOR_MODEL", "claude-sonnet-5-6")
 
 _client: anthropic.Anthropic | None = None
 
@@ -27,11 +25,28 @@ _client: anthropic.Anthropic | None = None
 def _get_client() -> anthropic.Anthropic:
     global _client
     if _client is None:
-        api_key = os.getenv("ANTHROPIC_API_KEY")
-        if not api_key:
-            raise ValueError("ANTHROPIC_API_KEY not set — CTO orchestration requires Claude")
-        _client = anthropic.Anthropic(api_key=api_key)
+        if not settings.ANTHROPIC_API_KEY:
+            raise ValueError("Not reviewed: ANTHROPIC_API_KEY is not set")
+        _client = anthropic.Anthropic(
+            api_key=settings.ANTHROPIC_API_KEY,
+            timeout=settings.ANTHROPIC_REVIEW_TIMEOUT,
+            max_retries=settings.ANTHROPIC_MAX_RETRIES,
+        )
     return _client
+
+
+def _ask(system: str, user: str) -> str:
+    """The planner's answer, without a Markdown fence around it."""
+    if settings.LMSTUDIO_URL:
+        _, llm = get_model(use_claude=False)
+    elif settings.ANTHROPIC_API_KEY:
+        _, llm = get_model(use_claude=True, model=ORCHESTRATOR_MODEL)
+    else:
+        raise ValueError("No planner: set LMSTUDIO_URL or ANTHROPIC_API_KEY")
+    raw = raw_text(llm.invoke([("system", system), ("user", user)])).strip()
+    if raw.startswith("```"):
+        raw = "\n".join(line for line in raw.split("\n") if not line.strip().startswith("```")).strip()
+    return raw
 
 
 # ── Decompose ────────────────────────────────────────────────────────────────
@@ -49,6 +64,7 @@ Rules:
   BAD:   tasks/static/css/style.css, tasks/templates/index.html, tasks/src/utils.ts
   The coder agent cannot create nested directories. All files must be tasks/filename.ext.
 - For multi-file projects, use descriptive flat names: tasks/landing_header.html, tasks/landing_styles.css
+- Examples in a description must follow from the rules in it: work each one out before you write it. One wrong example keeps the coder busy for minutes. If you are not sure, leave it out.
 
 ## VALIDATION COMMAND RULES (CRITICAL — mismatches cause stuck tasks!)
 
@@ -174,32 +190,15 @@ def decompose_prompt(
     language: str = "python",
     context: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Call Sonnet to decompose a user prompt into subtasks."""
-    client = _get_client()
-
+    """Split a user prompt into subtasks."""
     user_content = f"Language: {language}\n\nUser request:\n{prompt}"
     if context:
         user_content += f"\n\nAdditional context:\n{context}"
 
-    response = client.messages.create(
-        model=ORCHESTRATOR_MODEL,
-        max_tokens=4096,
-        system=DECOMPOSE_SYSTEM,
-        messages=[{"role": "user", "content": user_content}],
-        temperature=0,
-    )
-
-    raw = response.content[0].text.strip()
-
-    # Strip markdown fences if present
-    if raw.startswith("```"):
-        lines = raw.split("\n")
-        # Remove first and last fence lines
-        lines = [line for line in lines if not line.strip().startswith("```")]
-        raw = "\n".join(lines).strip()
+    raw = _ask(DECOMPOSE_SYSTEM, user_content)
 
     # If response contains conversational text before JSON, extract the JSON array.
-    # Sonnet sometimes prepends questions/commentary before the actual JSON output.
+    # The model sometimes prepends questions/commentary before the actual JSON output.
     if not raw.startswith("["):
         match = re.search(r'\[', raw)
         if match:
@@ -288,82 +287,69 @@ def decompose_prompt(
 # ── Review ───────────────────────────────────────────────────────────────────
 
 REVIEW_SYSTEM = """\
-You are a CTO reviewing completed coding subtasks against the original user request.
+You review the finished work of a mission. Another model split the user's request into subtasks and wrote the code.
 
-For each subtask you receive:
-- title, file_name, status (passed/failed), code (if available), error (if failed)
+Check that the files together do what the user asked, that they fit each other (names, imports, links, data formats), and look for bugs, wrong results and security problems. Do not report style, or features that the user did not ask for. Report only what you can show with an input or a line of the code. An empty list of findings is a good answer for correct work.
 
-Rate overall quality 0-10. Identify any issues.
-
-Return ONLY valid JSON (no markdown fences):
-{
-  "approved": true/false,
-  "score": 8.5,
-  "summary": "Brief overall assessment",
-  "findings": [
-    {
-      "severity": "critical|high|medium|low",
-      "file": "tasks/example.py",
-      "issue": "Description of the issue",
-      "suggestion": "How to fix it"
-    }
-  ]
-}
-
-Approve (true) if score >= 7 and no critical findings.
+Severity: critical = it does not run, gives wrong results for normal input, or a requested part is missing. high = wrong for an input the request clearly includes. medium and low = worth knowing.
+Score: 9-10 correct and complete, 7-8 correct with small weaknesses, 4-6 partly wrong, 0-3 does not work.
 """
 
+APPROVAL_SCORE = 7
 
-def review_results(
-    prompt: str,
-    subtask_results: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Call Sonnet to review all completed subtask results."""
-    client = _get_client()
 
-    # Format subtask results for review
-    results_text = ""
-    for i, st in enumerate(subtask_results, 1):
-        results_text += f"\n--- Subtask {i}: {st.get('title', 'Unknown')} ---\n"
-        results_text += f"File: {st.get('file_name', 'unknown')}\n"
-        results_text += f"Status: {'PASS' if st.get('validation_passed') else 'FAIL'}\n"
-        if st.get("code"):
-            results_text += f"Code:\n```\n{st['code']}\n```\n"
-        if st.get("error"):
-            results_text += f"Error: {st['error']}\n"
+class Finding(BaseModel):
+    severity: Literal["critical", "high", "medium", "low"]
+    file: str
+    issue: str
+    suggestion: str
 
-    user_content = (
-        f"Original user request:\n{prompt}\n\n"
-        f"Subtask results:\n{results_text}"
-    )
 
-    response = client.messages.create(
+class MissionReview(BaseModel):
+    score: float
+    summary: str
+    findings: list[Finding]
+
+
+def review_results(prompt: str, subtask_results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Claude reads the whole result of a mission. Approval is decided here, not by the model."""
+    parts = [f"<request>\n{prompt}\n</request>"]
+    for st in subtask_results:
+        status = "passed" if st.get("validation_passed") else f"FAILED: {st.get('error') or 'no message'}"
+        # The API sends each file in its own <file> block, as it is now
+        parts.append(
+            f"<subtask>\nTitle: {st.get('title', 'Unknown')}\nFile: {st.get('file_name', 'unknown')}\n"
+            f"Its own check: {status}\n{st.get('code') or '(no code found)'}\n</subtask>"
+        )
+
+    response = _get_client().beta.messages.parse(
         model=ORCHESTRATOR_MODEL,
-        max_tokens=2048,
+        max_tokens=16000,  # the thinking counts too
         system=REVIEW_SYSTEM,
-        messages=[{"role": "user", "content": user_content}],
-        temperature=0,
+        messages=[{"role": "user", "content": "\n\n".join(parts)}],
+        output_config={"effort": "medium"},
+        output_format=MissionReview,
+        # A refusal by a safety filter goes to another Claude model by itself
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
     )
+    review = response.parsed_output
+    if response.stop_reason != "end_turn" or review is None:
+        raise ValueError(f"Not reviewed: {ORCHESTRATOR_MODEL} gave no usable answer ({response.stop_reason})")
 
-    raw = response.content[0].text.strip()
-
-    # Strip markdown fences if present
-    if raw.startswith("```"):
-        lines = raw.split("\n")
-        lines = [line for line in lines if not line.strip().startswith("```")]
-        raw = "\n".join(lines).strip()
-
-    review = json.loads(raw)
-    if not isinstance(review, dict):
-        raise ValueError(f"Expected JSON object, got {type(review).__name__}")
-
-    # Ensure required fields
-    review.setdefault("approved", False)
-    review.setdefault("score", 0)
-    review.setdefault("summary", "")
-    review.setdefault("findings", [])
-
-    return review
+    score = min(10.0, max(0.0, review.score))
+    checks_passed = all(st.get("validation_passed") for st in subtask_results)
+    return {
+        "approved": score >= APPROVAL_SCORE and checks_passed and not any(f.severity == "critical" for f in review.findings),
+        "score": score,
+        "summary": review.summary,
+        "findings": [f.model_dump() for f in review.findings],
+        "usage": {
+            "model": response.model,
+            "input_tokens": response.usage.input_tokens,
+            "output_tokens": response.usage.output_tokens,
+        },
+    }
 
 
 # ── Clarify ───────────────────────────────────────────────────────────────────
@@ -395,30 +381,9 @@ If the request is clear and complete, return empty questions list: {"questions":
 
 
 def clarify_intent(prompt: str) -> dict[str, Any]:
-    """Call Sonnet to generate clarifying questions for a user request."""
-    client = _get_client()
-
-    response = client.messages.create(
-        model=ORCHESTRATOR_MODEL,
-        max_tokens=512,
-        system=CLARIFY_SYSTEM,
-        messages=[{"role": "user", "content": f"User request:\n{prompt}"}],
-        temperature=0,
-    )
-
-    raw = response.content[0].text.strip()
-
-    # Strip markdown fences if present
-    if raw.startswith("```"):
-        lines = raw.split("\n")
-        lines = [line for line in lines if not line.strip().startswith("```")]
-        raw = "\n".join(lines).strip()
-
-    result = json.loads(raw)
+    """Questions to the user that would make the request clearer."""
+    result = json.loads(_ask(CLARIFY_SYSTEM, f"User request:\n{prompt}"))
     if not isinstance(result, dict):
         raise ValueError(f"Expected JSON object, got {type(result).__name__}")
-
-    # Ensure questions field exists
     result.setdefault("questions", [])
-
     return result

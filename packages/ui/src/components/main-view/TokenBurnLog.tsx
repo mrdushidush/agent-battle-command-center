@@ -14,27 +14,15 @@ interface TokenEntry {
 }
 
 // Model tier pricing (per 1M tokens)
-const MODEL_PRICING: Record<string, { input: number; output: number; tier: string }> = {
-  'qwen2.5-coder:7b': { input: 0, output: 0, tier: 'ollama' },
-  'ollama/qwen2.5-coder:7b': { input: 0, output: 0, tier: 'ollama' },
-  'claude-haiku-4-5-20251001': { input: 1, output: 5, tier: 'haiku' },
-  'anthropic/claude-haiku-4-5-20251001': { input: 1, output: 5, tier: 'haiku' },
-  'claude-sonnet-4-20250514': { input: 3, output: 15, tier: 'sonnet' },
-  'anthropic/claude-sonnet-4-20250514': { input: 3, output: 15, tier: 'sonnet' },
-  'claude-opus-4-5-20251101': { input: 5, output: 25, tier: 'opus' },
-  'anthropic/claude-opus-4-5-20251101': { input: 5, output: 25, tier: 'opus' },
+// Dollars per million tokens, by family; the prices of the models in use (services/claude.ts)
+const CLAUDE_PRICING: Record<string, { input: number; output: number }> = {
+  haiku: { input: 0.1, output: 0.5 },
+  sonnet: { input: 2, output: 10 },
+  opus: { input: 4, output: 20 },
 };
 
 function getModelTier(model: string): { tier: string; color: string } {
-  const pricing = MODEL_PRICING[model];
-  if (pricing) {
-    switch (pricing.tier) {
-      case 'ollama': return { tier: 'OLLAMA', color: 'text-gray-400' };
-      case 'haiku': return { tier: 'HAIKU', color: 'text-green-400' };
-      case 'sonnet': return { tier: 'SONNET', color: 'text-blue-400' };
-      case 'opus': return { tier: 'OPUS', color: 'text-purple-400' };
-    }
-  }
+  if (model?.startsWith('lm_studio/')) return { tier: 'LOCAL', color: 'text-gray-400' };
   if (model?.includes('ollama') || model?.includes('qwen')) return { tier: 'OLLAMA', color: 'text-gray-400' };
   if (model?.includes('haiku')) return { tier: 'HAIKU', color: 'text-green-400' };
   if (model?.includes('sonnet')) return { tier: 'SONNET', color: 'text-blue-400' };
@@ -43,8 +31,9 @@ function getModelTier(model: string): { tier: string; color: string } {
 }
 
 function calculateCost(model: string, inputTokens: number, outputTokens: number): number {
-  const pricing = MODEL_PRICING[model];
-  if (!pricing) return 0;
+  const family = Object.keys(CLAUDE_PRICING).find((name) => model?.includes(name));
+  if (!family) return 0;
+  const pricing = CLAUDE_PRICING[family];
   return (inputTokens * pricing.input + outputTokens * pricing.output) / 1_000_000;
 }
 
@@ -52,9 +41,9 @@ function calculateCost(model: string, inputTokens: number, outputTokens: number)
 function generateMockEntries(): TokenEntry[] {
   const models = [
     'ollama/qwen2.5-coder:7b',
-    'claude-haiku-4-5-20251001',
-    'claude-sonnet-4-20250514',
-    'claude-opus-4-5-20251101',
+    'claude-haiku-5-5',
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
   ];
   const actions = ['file_write', 'shell_run', 'file_read', 'code_search', 'file_edit'];
   const entries: TokenEntry[] = [];
@@ -124,7 +113,7 @@ export function TokenBurnLog() {
           id: `mock-live-${Date.now()}`,
           timestamp: new Date(),
           agentId: ['coder-01', 'qa-01', 'cto-01'][Math.floor(Math.random() * 3)],
-          modelUsed: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-20250514', 'ollama/qwen2.5-coder:7b'][Math.floor(Math.random() * 3)],
+          modelUsed: ['claude-haiku-5-5', 'claude-sonnet-5-6', 'ollama/qwen2.5-coder:7b'][Math.floor(Math.random() * 3)],
           inputTokens: Math.floor(Math.random() * 1500) + 300,
           outputTokens: Math.floor(Math.random() * 600) + 50,
           action: ['file_write', 'shell_run', 'file_read'][Math.floor(Math.random() * 3)],

@@ -17,7 +17,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { TrainingDataService } from './trainingDataService.js';
 import { calculateActualComplexity, categorizeError } from './complexityCalculator.js';
-import { ResourcePoolService, getRemoteModelForComplexity } from './resourcePool.js';
+import { ResourcePoolService } from './resourcePool.js';
 import type { CodeReviewService } from './codeReviewService.js';
 import { mcpBridge } from './mcpBridge.js';
 import { OllamaOptimizer, getOllamaOptimizer } from './ollamaOptimizer.js';
@@ -26,7 +26,9 @@ import { TaskRouter } from './taskRouter.js';
 import { ExecutorService } from './executor.js';
 import { AutoRetryService } from './autoRetryService.js';
 import type { AsyncValidationService } from './asyncValidationService.js';
-import { resolveModelOverride } from './modelResolver.js';
+import { claudeOnlyReviews } from './claude.js';
+import { modelForTier, resolveModelOverride } from './modelResolver.js';
+import { taskPrompt } from './taskPrompt.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('TaskExecutor');
@@ -95,6 +97,12 @@ export class TaskExecutor {
 
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
+    }
+
+    // The late answer of an execution that was stopped
+    if (task.status === 'aborted') {
+      log.info('Ignoring the result of a stopped task', { taskId });
+      return;
     }
 
     // === SAFETY NET: Validate test results from agent output ===
@@ -191,9 +199,6 @@ export class TaskExecutor {
       });
     }
 
-    // Trigger auto code review (async, non-blocking)
-    this.triggerCodeReview(taskId, task.complexity || 5);
-
     this.emitTaskUpdate(updatedTask as unknown as Task);
 
     // Publish to MCP Gateway (async, non-blocking)
@@ -201,11 +206,8 @@ export class TaskExecutor {
       log.error('Failed to publish task completion to MCP', { error: String(error) });
     });
 
-    // === ASYNC VALIDATION (fire-and-forget, non-blocking) ===
-    // Runs after agent is fully released; results collected via /api/validation endpoints
-    if (this.asyncValidationService) {
-      this.asyncValidationService.validateInBackground(taskId);
-    }
+    // Not awaited: the agent is free already. Results show in /api/validation and in the review.
+    void this.checkAndReview(taskId, task.assignedAgentId, task.complexity || 5);
   }
 
   /**
@@ -218,6 +220,12 @@ export class TaskExecutor {
 
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
+    }
+
+    // The late answer of an execution that was stopped
+    if (task.status === 'aborted') {
+      log.info('Ignoring the result of a stopped task', { taskId });
+      return;
     }
 
     // Update execution record
@@ -287,6 +295,14 @@ export class TaskExecutor {
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
     }
+
+    // The model works on until it is told to stop. Not awaited: it never throws.
+    void new ExecutorService().abortExecution(taskId);
+
+    await this.prisma.taskExecution.updateMany({
+      where: { taskId, status: 'started' },
+      data: { status: 'failed', error, completedAt: new Date() },
+    });
 
     // Release file locks
     await this.taskAssigner.releaseFileLocks(taskId);
@@ -486,23 +502,21 @@ export class TaskExecutor {
   }
 
   /**
-   * Trigger auto code review based on complexity
+   * Run the task's own check, then the review. When the review sends the task
+   * back, the agent takes it again if it has nothing else to do.
    */
-  private triggerCodeReview(taskId: string, complexity: number): void {
-    if (!this.codeReviewService) return;
+  private async checkAndReview(taskId: string, agentId: string | null, complexity: number): Promise<void> {
+    try {
+      const check = await this.asyncValidationService?.validateInBackground(taskId);
+      if (!this.codeReviewService) return;
 
-    let executedByModel: string;
-    if (complexity < 5) {
-      executedByModel = 'ollama';
-    } else if (complexity < 9) {
-      executedByModel = 'haiku';
-    } else {
-      executedByModel = 'sonnet';
+      const executedByModel = claudeOnlyReviews() || complexity < 5 ? 'ollama' : complexity < 9 ? 'haiku' : 'sonnet';
+      const failedCheck = check && !check.passed ? check.error || 'It failed without a message' : undefined;
+      const requeued = await this.codeReviewService.triggerReview(taskId, executedByModel, failedCheck);
+      if (requeued && agentId) await this.autoAssignNextTask(agentId);
+    } catch (error) {
+      log.error('Failed to check or review a task', { taskId, error: String(error) });
     }
-
-    this.codeReviewService.triggerReview(taskId, executedByModel).catch((error) => {
-      log.error('Failed to trigger code review', { error: String(error) });
-    });
   }
 
   /**
@@ -708,7 +722,9 @@ export class TaskExecutor {
           (decision.modelTier === 'ollama' && agent.agentType.name === 'coder') ||
           (decision.modelTier === 'remote_ollama' && agent.agentType.name === 'coder') ||
           (decision.modelTier === 'haiku' && agent.agentType.name === 'qa') ||
-          (decision.modelTier === 'sonnet' && agent.agentType.name === 'qa');
+          (decision.modelTier === 'sonnet' && agent.agentType.name === 'qa') ||
+          // A task made for this agent, on the local model
+          (decision.modelTier === 'ollama' && pendingTask.requiredAgent === agent.agentType.name);
 
         if (!agentMatchesDecision) {
           log.info('⏭️ Task requires different tier - skipping', { taskId: pendingTask.id.substring(0, 8), requiredTier: decision.modelTier, agent: agent.name, agentType: agent.agentType.name });
@@ -723,10 +739,11 @@ export class TaskExecutor {
 
       // Emit notification for UI
       this.io.emit('alert', {
-        type: 'info',
+        type: 'system',
+        severity: 'info',
         title: 'Task Auto-Assigned',
         message: `${agent.name} picked up: ${pendingTask.title}`,
-        timestamp: new Date(),
+        createdAt: new Date(),
       });
 
       // Mark task as in progress and trigger execution
@@ -736,38 +753,20 @@ export class TaskExecutor {
       const executor = new ExecutorService();
       const executeAsync = async () => {
         try {
-          let useClaude: boolean;
-          let execModel: string | undefined;
-          let execEnv: Record<string, string> | undefined;
-
+          // A model picked for this agent goes before the router's choice
+          const exec = modelOverride ?? modelForTier(decision.modelTier, decision.complexity);
           if (modelOverride) {
-            // Per-agent model override takes priority
-            useClaude = modelOverride.useClaude;
-            execModel = modelOverride.model;
-            execEnv = modelOverride.env;
             log.info('🎯 Using model override', { agent: agent.name, preferredModel, resolvedModel: modelOverride.model });
-          } else if (decision.modelTier === 'remote_ollama') {
-            // Remote Ollama: use model map (complexity-based) and URL override
-            useClaude = false;
-            execModel = getRemoteModelForComplexity(decision.complexity || 7);
-            execEnv = { OLLAMA_API_BASE: process.env.REMOTE_OLLAMA_URL || '' };
-          } else if (decision.modelTier === 'ollama') {
-            useClaude = false;
-            const cx = decision.complexity || 0;
-            execModel = cx >= 7 ? 'qwen2.5-coder:32k' : 'qwen2.5-coder:16k';
-          } else {
-            useClaude = true;
-            execModel = undefined;
           }
 
           const result = await executor.executeTask({
             taskId: pendingTask.id,
             agentId: agentId,
-            taskDescription: pendingTask.description || pendingTask.title,
+            taskDescription: taskPrompt(pendingTask),
             expectedOutput: `Successfully completed: ${pendingTask.title}`,
-            useClaude,
-            model: execModel,
-            env: execEnv,
+            useClaude: exec.useClaude,
+            model: exec.model,
+            env: exec.env,
           });
 
           if (result.success) {

@@ -306,3 +306,14 @@ class TestPathExtraction:
         ActionHistory.register_action("shell_run", {"command": "python test.py"})
         stats = ActionHistory.get_statistics()
         assert 'python test.py' in stats['tool_path_counts']['shell_run']
+
+
+def test_the_same_check_after_a_fix_is_not_a_loop():
+    """write, test, fix, test again: the second test must run."""
+    check = {"command": "python tests/test_a.py"}
+    ActionHistory.register_action("file_write", {"path": "tasks/a.py", "content": "x"})
+    ActionHistory.register_action("shell_run", check)
+    ActionHistory.register_action("file_edit", {"path": "tasks/a.py", "old_text": "x", "new_text": "y"})
+    ActionHistory.register_action("shell_run", check)
+    with pytest.raises(ActionLoopDetected):
+        ActionHistory.register_action("shell_run", check)

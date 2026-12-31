@@ -302,8 +302,8 @@ export function SettingsModal() {
               {/* Minimap Style */}
               <div>
                 <label className="text-sm font-medium text-gray-200 block mb-3">Minimap Style</label>
-                <div className="grid grid-cols-3 gap-3">
-                  {(['timeline', 'grid', 'flow'] as const).map((style) => (
+                <div className="grid grid-cols-2 gap-3">
+                  {(['map', 'timeline', 'grid', 'flow'] as const).map((style) => (
                     <button
                       key={style}
                       onClick={() => updateSettings({ minimapStyle: style })}
@@ -315,6 +315,7 @@ export function SettingsModal() {
                     >
                       <span className="block text-sm font-display capitalize">{style}</span>
                       <span className="block text-xs mt-1 opacity-70">
+                        {style === 'map' && 'The mountain from above'}
                         {style === 'timeline' && 'Status progression'}
                         {style === 'grid' && 'Classic grid view'}
                         {style === 'flow' && 'Agent flow'}

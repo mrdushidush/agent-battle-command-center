@@ -16,6 +16,9 @@ import path from 'path';
 import { config, agentsHeaders } from '../config.js';
 import { createLogger } from '../logger.js';
 import { ExecutorService } from './executor.js';
+import { claudeOnlyReviews } from './claude.js';
+import { modelForTier } from './modelResolver.js';
+import { localModelFor } from './localModel.js';
 import { isRemoteOllamaEnabled, getRemoteModelForComplexity } from './resourcePool.js';
 
 const log = createLogger('AutoRetry');
@@ -121,17 +124,13 @@ export class AutoRetryService {
         'ollama',
       );
 
-      // Determine Ollama model from complexity (16K default, 32K for C7+, 8K deprecated)
-      const cx = task.complexity || 5;
-      const ollamaModel = cx >= 7 ? 'qwen2.5-coder:32k' : 'qwen2.5-coder:16k';
-
       const execResult = await this.executor.executeTask({
         taskId,
         agentId: task.assignedAgentId || 'coder-01',
         taskDescription: retryDesc,
         expectedOutput: `Fixed code that passes validation`,
         useClaude: false,
-        model: ollamaModel,
+        model: localModelFor(task.complexity || 5),
       });
 
       if (execResult.success) {
@@ -221,6 +220,8 @@ export class AutoRetryService {
       };
     }
 
+    // The local model again when Claude only reviews
+    const lastTry = claudeOnlyReviews() ? 'ollama' : 'haiku';
     for (let attempt = 1; attempt <= MAX_HAIKU_RETRIES; attempt++) {
       // Hard limit: stop if we've exhausted max total retries
       if (totalRetries >= MAX_TOTAL_RETRIES) {
@@ -228,8 +229,8 @@ export class AutoRetryService {
         break;
       }
       totalRetries++;
-      this.emitEvent('auto_retry_attempt', taskId, { phase: 3, attempt, tier: 'haiku' });
-      log.info('Phase 3 attempt (Haiku)', { attempt, maxAttempts: MAX_HAIKU_RETRIES, taskId: taskId.substring(0, 8) });
+      this.emitEvent('auto_retry_attempt', taskId, { phase: 3, attempt, tier: lastTry });
+      log.info('Phase 3 attempt', { tier: lastTry, attempt, maxAttempts: MAX_HAIKU_RETRIES, taskId: taskId.substring(0, 8) });
 
       const retryDesc = this.buildRetryDescription(
         task.description || task.title,
@@ -243,8 +244,7 @@ export class AutoRetryService {
         agentId: task.assignedAgentId || 'coder-01',
         taskDescription: retryDesc,
         expectedOutput: `Fixed code that passes validation`,
-        useClaude: true,
-        model: 'anthropic/claude-haiku-4-5-20251001',
+        ...modelForTier(lastTry, task.complexity ?? undefined),
       });
 
       if (execResult.success) {
