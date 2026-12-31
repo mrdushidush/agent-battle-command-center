@@ -48,7 +48,7 @@ export function App() {
     <main className="relative h-full font-mono text-xs text-gray-300">
       <WarRoom volume={sound ? 0.5 : 0} onSelect={setSelected} />
       {/* the left column ends above the crew, which the war room draws itself */}
-      <div className="pointer-events-none absolute bottom-60 left-3 top-3 flex w-64 flex-col gap-2 *:pointer-events-auto">
+      <div className="pointer-events-none absolute bottom-56 left-3 top-3 flex w-88 flex-col gap-2 *:pointer-events-auto 2xl:w-96">
         <header className="flex gap-2">
           <h1 className="glass flex min-w-0 flex-1 items-baseline gap-3 px-3 py-1.5">
             <span className="font-display text-sm text-amber-200" title="Agent Battle Command Center">
@@ -93,11 +93,10 @@ export function App() {
           </div>
         )}
         {list && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
-      </div>
-      {/* down here, because the top right belongs to the wall screen */}
-      <div className="pointer-events-none absolute bottom-3 right-3 top-[38%] flex w-88 flex-col items-end justify-end gap-2 *:pointer-events-auto *:max-w-full">
         {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
         {feed && shown && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} />}
+      </div>
+      <div className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto">
         <nav className="flex gap-2" aria-label="View">
           <Switch on={feed} onClick={toggleFeed}>
             Feed

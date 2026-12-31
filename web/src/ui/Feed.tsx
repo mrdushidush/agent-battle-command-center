@@ -3,6 +3,7 @@ import { type TaskView, isOver, isRunning } from '../log/campaign';
 import type { Order, Piece } from '../log/events';
 import type { Line } from '../log/feed';
 import { send } from '../log/follow';
+import { nextToRead, readingTime, sentences } from '../log/sentences';
 import { feedOf, useCampaign, useVoice } from '../log/store';
 import { taskPhase } from '../war/board';
 import { clockText, phaseLook } from '../war/wallScreen';
@@ -176,7 +177,7 @@ const Row = memo(function Row({ line }: { line: Line }) {
       <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{line.text}</span>
     </>
   );
-  const look = `flex gap-1.5 ${COLOUR[line.kind]} ${line.kind === 'part' ? 'mt-3 first:mt-0' : ''}`;
+  const look = `flex gap-1.5 ${line.quiet ? 'text-gray-400' : COLOUR[line.kind]} ${line.kind === 'part' ? 'mt-4 text-sm' : line.kind === 'say' ? 'font-sans text-sm leading-snug' : ''}`;
   if (!line.more) return <li className={look} title={time(line.at)}>{text}</li>;
   return (
     <li title={time(line.at)}>
@@ -201,28 +202,55 @@ export function doingText(tool: string, args: string): string {
   } catch {
     /* cut off, or not there: the name is enough */
   }
-  if (given.command) return `$ ${given.command}`;
-  if (tool === 'git' && given.args) return `$ git ${given.args.join(' ')}`;
+  if (given.command) return `Running ${given.command}`;
+  if (tool === 'git' && given.args) return `Running git ${given.args.join(' ')}`;
   if (tool === 'run_tests') return 'Running the tests';
+  if (tool === 'read_file' && given.path) return `Reading ${given.path}`;
   if (given.pattern) return `Searching for ${given.pattern}`;
   return `${tool.replaceAll('_', ' ')}${given.path ? ` ${given.path}` : ''}`;
 }
 
-/** The end of a long text: what was thought last is what is thought now */
-const tail = (text: string, most: number) => (text.length > most ? `…${text.slice(-most)}` : text);
+/** How many sentences stay on the screen, the older ones paler */
+const KEPT = 5;
+
+/** The model's words as sentences, one after the other, at the speed of a reader */
+function useReading(pieces: readonly Piece[]): readonly string[] {
+  const [shown, setShown] = useState<readonly string[]>([]);
+  const words = useRef('');
+  words.current = pieces.map((p) => ('text' in p ? p.text : '\n')).join('\n');
+  useEffect(() => {
+    let last: string | undefined;
+    let timer = 0;
+    const next = () => {
+      const sentence = nextToRead(sentences(words.current), last);
+      if (sentence) {
+        last = sentence;
+        setShown((before) => [...before, sentence].slice(-KEPT));
+      }
+      timer = window.setTimeout(next, sentence ? readingTime(sentence) : 250);
+    };
+    next();
+    return () => clearTimeout(timer);
+  }, []);
+  return shown;
+}
+
+/** A sentence that comes up word by word, as if somebody said it */
+const Spoken = memo(function Spoken({ text }: { text: string }) {
+  return text.split(' ').map((word, i) => (
+    <span key={i} className="appear" style={{ animationDelay: `${i * 55}ms` }}>
+      {word}{' '}
+    </span>
+  ));
+});
 
 function Now({ task }: { task: TaskView }) {
   const { pieces, doing } = useVoice();
   const last: Piece | undefined = pieces.at(-1);
-  const words = pieces.filter((p) => 'text' in p).at(-1);
+  const shown = useReading(pieces);
   if (task.asks) return null;
   return (
-    <div className="mt-2 space-y-1.5 border-t border-white/10 pt-2" aria-live="off">
-      {words && (
-        <p className={`flex max-h-32 flex-col justify-end overflow-hidden whitespace-pre-wrap break-words ${words.kind === 'thinking' ? 'italic text-gray-400' : 'text-gray-100'}`}>
-          <span>{tail(words.text.trimStart(), 700)}</span>
-        </p>
-      )}
+    <div className="shrink-0 space-y-2 border-t border-white/10 p-3" aria-live="off">
       <p className="flex items-center gap-2 text-sky-200">
         <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-sky-300 motion-reduce:animate-none" />
         <span className="min-w-0 truncate">
@@ -231,7 +259,7 @@ function Now({ task }: { task: TaskView }) {
             : last?.kind === 'writing'
               ? `${WRITING[last.tool] ?? `Calling ${last.tool.replaceAll('_', ' ')}`}…`
               : last?.kind === 'thinking'
-                ? 'Thinking'
+                ? 'Thinking aloud'
                 : last?.kind === 'text'
                   ? 'Answering'
                   : taskPhase(task) === 'testing'
@@ -239,6 +267,15 @@ function Now({ task }: { task: TaskView }) {
                     : 'Reading what it has so far'}
         </span>
       </p>
+      {shown.length > 0 && (
+        <div className="flex h-[clamp(7rem,20vh,13rem)] flex-col justify-end gap-2 overflow-hidden font-sans text-sm leading-snug text-gray-100 mask-t-from-60%">
+          {shown.map((sentence, i) => (
+            <p key={sentence} className="transition-opacity duration-700" style={{ opacity: [1, 0.7, 0.5, 0.38, 0.3][shown.length - 1 - i] }}>
+              <Spoken text={sentence} />
+            </p>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -251,20 +288,21 @@ export function Feed({ task, other, onOther }: { task: TaskView; other: TaskView
   const lines = feedOf(task.id);
   const box = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
-  const voice = useVoice();
-  // Stay at the end, unless somebody scrolled up to read
+  const seen = useRef(0);
+  // Stay at the end, unless somebody scrolled up to read. A new line glides in; another task is there at once.
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stuck.current) el.scrollTop = el.scrollHeight;
-  }, [lines.length, voice, task]);
-  useEffect(() => {
-    stuck.current = true;
-  }, [task.id]);
+    if (!el) return;
+    const other = seen.current !== task.id;
+    if (other) stuck.current = true;
+    seen.current = task.id;
+    if (stuck.current) el.scrollTo({ top: el.scrollHeight, behavior: other || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  }, [lines.length, task]);
   const look = phaseLook[taskPhase(task)];
   const took = task.startedAt ? ((task.finishedAt ?? now) - task.startedAt) / 1000 : null;
 
   return (
-    <section aria-label="Live feed" className="glass flex min-h-0 flex-col">
+    <section aria-label="Live feed" className={`glass flex min-h-0 flex-col ${lines.length > 0 || running ? 'flex-1' : ''}`}>
       <header className="space-y-2 border-b border-white/10 p-3">
         <h2 className="line-clamp-2 text-sm text-gray-100" title={task.prompt}>
           {task.title}
@@ -283,20 +321,27 @@ export function Feed({ task, other, onOther }: { task: TaskView; other: TaskView
       </header>
       <div
         ref={box}
+        onWheel={(e) => {
+          const el = e.currentTarget;
+          stuck.current = e.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+        }}
+        onPointerDown={() => {
+          stuck.current = false;
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 4) stuck.current = true;
         }}
         className="min-h-0 flex-1 overflow-y-auto p-3"
       >
         {lines.length === 0 && !running && <p className="text-gray-400">Nothing has happened to this task yet.</p>}
-        <ol className="space-y-1">
+        <ol className="space-y-1.5">
           {lines.map((line) => (
             <Row key={line.seq} line={line} />
           ))}
         </ol>
-        {running && status.running && <Now task={task} />}
       </div>
+      {running && status.running && <Now key={task.id} task={task} />}
     </section>
   );
 }

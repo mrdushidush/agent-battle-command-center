@@ -3,6 +3,7 @@
  * as the campaign, so the lines are the same live and after a reload.
  */
 import type { AttemptPhase, Control, Logged } from './events';
+import { plainText, sentences } from './sentences';
 
 export interface Line {
   seq: number;
@@ -13,6 +14,8 @@ export interface Line {
   more: string;
   /** Null when there is nothing to pass or fail, or nobody could tell */
   ok: boolean | null;
+  /** Only looking: nothing to notice */
+  quiet?: boolean;
 }
 
 const PART: Record<AttemptPhase, string> = {
@@ -23,11 +26,12 @@ const PART: Record<AttemptPhase, string> = {
   judge: 'QA reads the change',
 };
 
-const CHECK: Record<string, string> = {
-  structural: 'The change is there and in one piece',
-  acceptance: 'Tests',
-  standard: "The project's own rules",
-  veto: 'No tricks found',
+/** What each check says when it passes, when it fails, and its name when it could not run */
+const CHECK: Record<string, [string, string, string]> = {
+  structural: ['The change is there and in one piece', 'There is no change that could be used', 'The look at the change'],
+  acceptance: ['The tests pass', 'The tests fail', 'The tests'],
+  standard: ["It follows the project's own rules", "It breaks the project's own rules", "The project's own rules"],
+  veto: ['No tricks found', 'Something in it looks like a trick', 'The look for tricks'],
 };
 
 const YOU: Record<Exclude<Control['control'], 'redirect'>, string> = {
@@ -42,18 +46,38 @@ const cut = (text: string) => {
   return end < 0 ? [text, ''] : [text.slice(0, end), text.slice(end + 1)];
 };
 
-/** What the tools answer, said shorter. The first line of an answer is its summary. */
-function step(tool: string, output: string): { text: string; more: string } {
+/** "6 of 6 passed", from what cargo, pytest and the others print; empty when it is not there */
+export function testCount(output: string): string {
+  const sum = (word: string) => [...output.matchAll(new RegExp(`(\\d+) ${word}`, 'g'))].reduce((all, m) => all + Number(m[1]), 0);
+  const [passed, failed] = [sum('passed'), sum('failed')];
+  return passed + failed === 0 ? '' : failed ? `${failed} of ${passed + failed} failed` : `${passed} of ${passed} passed`;
+}
+
+const TESTS = /\b(cargo (test|t)|pytest|unittest|go test|vitest|jest|(npm|pnpm|yarn)( run)? test)\b/;
+const BUILDS = /\b(cargo (check|build|clippy)|tsc|go (build|vet)|(npm|pnpm|yarn)( run)? build)\b/;
+
+type Said = Pick<Line, 'text' | 'more'> & { quiet?: boolean };
+
+/** What the tools answer, in words. The first line of an answer is its summary. */
+function step(tool: string, output: string, ok: boolean | null, ran: boolean): Said {
   const [first, more] = cut(output);
   const read = /^(.+) lines (\d+)-(\d+) of (\d+)$/.exec(first);
   if (read) {
     const all = read[2] === '1' && read[3] === read[4];
-    return { text: `Read ${read[1]}${all ? '' : `, lines ${read[2]} to ${read[3]}`}`, more };
+    return { text: `Read ${read[1]}${all ? '' : `, lines ${read[2]} to ${read[3]}`}`, more, quiet: true };
   }
   const list = /^(\d+) entr\w+ under (\S+)/.exec(first);
-  if (list) return { text: `Looked into ${list[2] === '.' ? 'the project' : list[2]}: ${list[1]} files and folders`, more };
+  if (list) return { text: `Looked into ${list[2] === '.' ? 'the project' : list[2]}`, more: more || first, quiet: true };
   const wrote = /^(edited|created|replaced) (.+?)(?:: | \(\d)/.exec(first);
   if (wrote) return { text: `${wrote[1] === 'created' ? 'Wrote' : 'Changed'} ${wrote[2]}`, more: more.replace(/^lines \d+-\d+ now read:\n/, '') };
+  const missed = /^(?:edit_file|write_file|apply_patch): (?:([^:\s]+): )?/.exec(first);
+  if (missed && !ran) return { text: `The change${missed[1] ? ` to ${missed[1]}` : ''} did not fit. It tries again.`, more: output };
+  const command = /^\$ (.+)$/.exec(first)?.[1];
+  if (command && ok !== null) {
+    if (TESTS.test(command)) return { text: `${ok ? 'The tests pass' : 'The tests fail'}${testCount(more) && `: ${testCount(more)}`}`, more: output };
+    if (BUILDS.test(command)) return { text: ok ? 'The code builds' : 'The code does not build yet', more: output };
+    return { text: `Ran ${command}${ok ? '' : ' (it failed)'}`, more: output };
+  }
   return { text: first || tool.replaceAll('_', ' '), more };
 }
 
@@ -71,10 +95,10 @@ function said(text: string): string {
 /** A report can be long. Its beginning is enough in the feed, the rest is behind a click. */
 const SHORT = 180;
 function report(text: string): { text: string; more: string } {
-  if (text.length <= SHORT && text.split('\n').length <= 3) return { text, more: '' };
+  if (text.length <= SHORT && text.split('\n').length <= 3) return { text: plainText(text), more: '' };
   // a heading, or a line that only announces a list, says less than what comes after it
-  const lines = text.split('\n').map((l) => l.replace(/^[#>\s]+|[*`]{1,3}/g, '').trim());
-  const first = lines.find((l, i) => l && !l.endsWith(':') && !/^#/.test(text.split('\n')[i]))?.replace(/^[-*] /, '') ?? lines[0];
+  const lines = text.split('\n').map(plainText);
+  const first = sentences(text).find((s) => s.length > 40) ?? lines.find((l, i) => l && !l.endsWith(':') && !/^\s*#/.test(text.split('\n')[i])) ?? lines[0];
   return { text: first.length > SHORT ? `${first.slice(0, SHORT).trimEnd()}…` : first, more: text };
 }
 
@@ -102,8 +126,9 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       add('part', PART[event.phase]);
       break;
     case 'tool_call_ended': {
-      const { text, more } = step(event.tool, event.output ?? '');
-      add('step', text, more.trimEnd(), event.unmeasured ? false : event.exit === null ? null : event.exit === 0);
+      const ok = event.unmeasured ? false : event.exit === null ? null : event.exit === 0;
+      const { text, more, quiet } = step(event.tool, event.output ?? '', ok, !event.unmeasured);
+      feed.push({ seq, at: at_ms, kind: 'step', text, more: more.trimEnd(), ok, ...(quiet && { quiet }) });
       break;
     }
     case 'model_call_ended':
@@ -119,9 +144,12 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       break;
     case 'rung_recorded': {
       const { outcome } = event;
-      const name = CHECK[outcome.rung] ?? outcome.rung;
-      if (outcome.outcome === 'measured') add('check', name, outcome.detail, outcome.exit === 0);
-      else add('check', `${name}: could not be checked (${outcome.why.why.replaceAll('_', ' ')})`);
+      const [good, bad, name] = CHECK[outcome.rung] ?? [outcome.rung, outcome.rung, outcome.rung];
+      if (outcome.outcome === 'measured') {
+        const { run = 0, failed = 0 } = outcome.counts ?? {};
+        const count = !run ? '' : failed ? `: ${failed} of ${run} failed` : `: ${run} of ${run} passed`;
+        add('check', (outcome.exit === 0 ? good : bad) + count, outcome.detail, outcome.exit === 0);
+      } else add('check', `${name} could not run (${outcome.why.why.replaceAll('_', ' ')})`);
       break;
     }
     case 'permission_asked':

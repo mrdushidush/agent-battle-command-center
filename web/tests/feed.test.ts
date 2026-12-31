@@ -4,6 +4,7 @@ import type { Event, Logged } from '../src/log/events';
 import { currentVoice, hear, join, takeAll } from '../src/log/store';
 import { doingText } from '../src/ui/Feed';
 import { taskPhase } from '../src/war/board';
+import { nextToRead, readingTime, sentences } from '../src/log/sentences';
 import realRun from './real-run.json';
 
 const log = (...events: Event[]) => events.map((event, i): Logged => ({ seq: i + 1, at_ms: 1000 * (i + 1), event }));
@@ -36,16 +37,24 @@ describe('the feed', () => {
         ran('edit_file', 'edited src/lib.rs: replaced 1 occurrence at line 6; the file now has 29 lines\nlines 5-22 now read:\nfn a() {}'),
         ran('write_file', 'created src/b.rs (773 bytes, 44 lines)'),
         ran('bash', '$ cargo test\nexit 101 in 900 ms\n--- stdout ---\nno', 101),
-        ran('edit_file', 'edit_file: old_text appears 5 times', null, { why: 'failed_before_running' }),
+        ran('run_tests', '$ cargo test\nexit 0 in 9 ms\ntest result: ok. 4 passed; 0 failed;\ntest result: ok. 2 passed; 0 failed;', 0),
+        ran('bash', '$ python -m pytest -q\nexit 1 in 9 ms\n1 failed, 5 passed in 0.1s', 1),
+        ran('bash', '$ cargo check\nexit 0 in 9 ms', 0),
+        ran('bash', '$ date\nexit 1 in 9 ms', 1),
+        ran('edit_file', 'edit_file: src/lib.rs: old_text appears 5 times', null, { why: 'failed_before_running' }),
       ),
     ).toEqual([
       { text: 'Read src/lib.rs', more: '/// a', ok: null },
       { text: 'Read src/lib.rs, lines 5 to 9', more: 'x', ok: null },
-      { text: 'Looked into the project: 5 files and folders', more: 'src/', ok: null },
+      { text: 'Looked into the project', more: 'src/', ok: null },
       { text: 'Changed src/lib.rs', more: 'fn a() {}', ok: null },
       { text: 'Wrote src/b.rs', more: '', ok: null },
-      { text: '$ cargo test', more: 'exit 101 in 900 ms\n--- stdout ---\nno', ok: false },
-      { text: 'edit_file: old_text appears 5 times', more: '', ok: false },
+      { text: 'The tests fail', more: '$ cargo test\nexit 101 in 900 ms\n--- stdout ---\nno', ok: false },
+      { text: 'The tests pass: 6 of 6 passed', more: '$ cargo test\nexit 0 in 9 ms\ntest result: ok. 4 passed; 0 failed;\ntest result: ok. 2 passed; 0 failed;', ok: true },
+      { text: 'The tests fail: 1 of 6 failed', more: '$ python -m pytest -q\nexit 1 in 9 ms\n1 failed, 5 passed in 0.1s', ok: false },
+      { text: 'The code builds', more: '$ cargo check\nexit 0 in 9 ms', ok: true },
+      { text: 'Ran date (it failed)', more: '$ date\nexit 1 in 9 ms', ok: false },
+      { text: 'The change to src/lib.rs did not fit. It tries again.', more: 'edit_file: src/lib.rs: old_text appears 5 times', ok: false },
     ]);
   });
 
@@ -93,9 +102,9 @@ it('puts the pieces of one thought together', () => {
 });
 
 it('says what runs right now, also when the call was cut off', () => {
-  expect(doingText('bash', '{"command":"cargo test"}')).toBe('$ cargo test');
-  expect(doingText('git', '{"args":["status"]}')).toBe('$ git status');
-  expect(doingText('read_file', '{"path":"src/lib.rs"}')).toBe('read file src/lib.rs');
+  expect(doingText('bash', '{"command":"cargo test"}')).toBe('Running cargo test');
+  expect(doingText('git', '{"args":["status"]}')).toBe('Running git status');
+  expect(doingText('read_file', '{"path":"src/lib.rs"}')).toBe('Reading src/lib.rs');
   expect(doingText('write_file', '{"path":"src/li')).toBe('write file');
 });
 
@@ -147,4 +156,40 @@ it('asks in plain words, with the whole question behind a click', () => {
     ['It stopped and needs your answer. The check said: the attempt changed no file', question],
     ['Which file?', ''],
   ]);
+});
+
+it('says what a check found, not only its name', () => {
+  const check = (rung: string, exit: number, counts: { run: number; passed: number; failed: number } | null = null): Event => ({ kind: 'rung_recorded', attempt: 2, outcome: { outcome: 'measured', rung, exit, detail: '', counts } });
+  expect(lines(check('acceptance', 0, { run: 6, passed: 6, failed: 0 }), check('acceptance', 1, { run: 6, passed: 4, failed: 2 }), check('veto', 1), check('new_one', 0)).map((l) => l.text)).toEqual([
+    'The tests pass: 6 of 6 passed',
+    'The tests fail: 2 of 6 failed',
+    'Something in it looks like a trick',
+    'new_one',
+  ]);
+});
+
+describe('the words of the model', () => {
+  it('become whole sentences, without code', () => {
+    const text = '## Plan\n\nThe file has **one** function. I need to add `initials` after it.\n\n```rust\nfn a() { b(); }\n```\n- First I write the function and its tests.\nlet x = a && b;\nThen I run';
+    expect(sentences(text)).toEqual(['The file has one function.', 'I need to add initials after it.', 'First I write the function and its tests.']);
+    expect(sentences(`${text} all the tests.`).at(-1)).toBe('Then I run all the tests.');
+    expect(sentences('Now I read the state of src/lib.rs and')).toEqual([]);
+    expect(sentences('')).toEqual([]);
+  });
+
+  it('are left out when the model is far ahead', () => {
+    const all = ['a', 'b', 'c', 'd', 'e', 'f'];
+    expect(nextToRead(all.slice(0, 3), undefined)).toBe('a');
+    expect(nextToRead(all.slice(0, 3), 'a')).toBe('b');
+    expect(nextToRead(all, 'a')).toBe('f');
+    expect(nextToRead(all, 'f')).toBeUndefined();
+    // a new thought began, and the last one is not in it any more
+    expect(nextToRead(['x'], 'f')).toBe('x');
+  });
+
+  it('stay long enough to read them', () => {
+    expect(readingTime('Short one.')).toBeGreaterThanOrEqual(1800);
+    expect(readingTime('a'.repeat(100))).toBeGreaterThan(4000);
+    expect(readingTime('a'.repeat(900))).toBe(7000);
+  });
 });

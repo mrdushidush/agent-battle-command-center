@@ -26,7 +26,7 @@ function word(t: TaskView) {
 export function TaskList({ tasks, selected, onSelect }: { tasks: readonly TaskView[]; selected: number | null; onSelect: (id: number) => void }) {
   const now = useNow(tasks.some(isRunning));
   return (
-    <aside aria-label="Tasks" className="glass min-h-0 overflow-y-auto p-2">
+    <aside aria-label="Tasks" className="glass max-h-[38%] shrink-0 overflow-y-auto p-2">
       {tasks.length === 0 && (
         <p className="p-1">
           No tasks yet. Put one on the board in a terminal:

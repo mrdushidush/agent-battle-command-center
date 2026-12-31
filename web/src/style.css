@@ -36,6 +36,27 @@ body,
   outline-offset: 2px;
 }
 
+/* Thin bars: the panels are small */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 180 84 / 0.35) transparent;
+}
+
+/* Words that come up one after the other */
+.appear {
+  animation: appear 0.45s ease-out backwards;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .appear {
+    animation: none;
+  }
+}
+
 /* The panels on top of the room: dark glass, so the battle stays visible */
 @utility glass {
   border: 1px solid rgb(255 180 84 / 0.18);

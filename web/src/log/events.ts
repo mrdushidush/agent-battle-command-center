@@ -11,7 +11,7 @@ export type TaskState =
 export type AttemptPhase = 'localize' | 'change' | 'measure' | 'judge' | 'veto';
 
 export type Rung =
-  | { outcome: 'measured'; rung: string; exit: number; detail: string }
+  | { outcome: 'measured'; rung: string; exit: number; detail: string; counts?: { run: number; passed: number; failed: number } | null }
   | { outcome: 'unmeasured'; rung: string; why: { why: string } };
 
 export type AttemptOutcome = { outcome: string; rung?: string; detail?: string; why?: { why: string; detail?: string } };
