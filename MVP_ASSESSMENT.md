@@ -32,6 +32,12 @@ Since the initial assessment earlier today, **significant improvements** have be
 
 ---
 
+## Update 2026-12-31: the way to v1.0 (branch `v1-rust`)
+
+- **Decision:** ABCC becomes one program without Docker. The backend is the Rust core of ABCC 2.0 (event log in SQLite, one git worktree per attempt, tests decide). The web screen is the 3D war room, full screen.
+- **Step 1:** the core moved in from the `abcc` repository with its full history: `Cargo.toml`, `crates/`, `docs/core/`, and its own CI file `rust-core.yml`. Nothing of the old code was removed yet; its last state is the tag `legacy-final`.
+- **Goes away before v1.0:** the TypeScript API, the Python agents, Postgres, Redis, the 2D map, cards, isometric view, three.js, the CTO chat, and the old benchmark scripts.
+
 ## Update 2026-12-31: war room, LM Studio, LangGraph
 
 - **War room and tactical map** replace the 3D and minimap defaults (`packages/ui/src/components/warroom/`).

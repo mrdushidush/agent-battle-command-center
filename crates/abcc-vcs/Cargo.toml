@@ -1,0 +1,19 @@
+[package]
+name = "abcc-vcs"
+description = "Isolation and checkpoints: a git worktree at a temp-index snapshot sha."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

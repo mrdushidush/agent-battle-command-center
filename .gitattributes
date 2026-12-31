@@ -1,3 +1,15 @@
+# One line-ending rule for the whole tree: a job's checkpoint is only exact if git
+# never rewrites line endings behind its back.
+* text=auto eol=lf
+*.png binary
+*.gif binary
+*.jpg binary
+*.wav binary
+*.mp3 binary
+*.webp binary
+*.woff2 binary
+*.gguf binary
+
 # Force LF line endings for shell scripts (critical for Docker)
 *.sh text eol=lf
 *.py text eol=lf

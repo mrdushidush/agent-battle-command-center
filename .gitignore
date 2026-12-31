@@ -95,3 +95,12 @@ nul
 tasks_temp.json
 BingSiteAuth.xml
 google*.html
+
+# Rust core
+target/
+
+# The event log and anything else a run produces
+/var/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

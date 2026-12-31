@@ -4,6 +4,15 @@
 
 **IMPORTANT:** All major changes to this project must be documented in `MVP_ASSESSMENT.md`.
 
+## Branch `v1-rust`: ABCC v1.0 in the making
+
+On this branch the project is being rebuilt as one Rust program with the war room as its web screen. Two generations of code sit side by side until v1.0:
+
+- **New:** `Cargo.toml` and `crates/` (the core that came from the `abcc` repository, with its history). How to work in it: `crates/CLAUDE.md`. Its user documents are in `docs/core/`.
+- **Old:** everything under `packages/`, the compose files and `scripts/`. It gets no new features and leaves before v1.0. The last state is under the tag `legacy-final`.
+
+The rest of this file describes the old generation.
+
 ## Project Overview
 
 A command center for orchestrating AI coding agents with cost-optimized 3-tier routing:
