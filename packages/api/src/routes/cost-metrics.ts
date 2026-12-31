@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../db/client.js';
 import { asyncHandler } from '../types/index.js';
 import { aggregateCosts, calculateTotalCost, formatCost } from '../services/costCalculator.js';
+import { findReviewCalls } from '../services/reviewCosts.js';
 
 export const costMetricsRouter: RouterType = Router();
 
@@ -16,7 +17,7 @@ costMetricsRouter.get('/summary', asyncHandler(async (req, res) => {
     orderBy: { timestamp: 'desc' },
   });
 
-  const summary = aggregateCosts(logs);
+  const summary = aggregateCosts([...logs, ...(await findReviewCalls(prisma))]);
 
   res.json({
     totalCost: summary.totalCost,
