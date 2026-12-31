@@ -17,6 +17,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { TaskRouter, type ModelTier } from './taskRouter.js';
 import { ExecutorService } from './executor.js';
 import { AutoRetryService } from './autoRetryService.js';
+import { localModelFor } from './localModel.js';
 import { CodeReviewService } from './codeReviewService.js';
 import { calculateTotalCost } from './costCalculator.js';
 import { calculateSavings } from './costSavingsCalculator.js';
@@ -439,6 +440,8 @@ export class OrchestratorService {
         execEnv = { OLLAMA_API_BASE: process.env.REMOTE_OLLAMA_URL || '' };
       } else if (routing.modelTier === 'sonnet') {
         execModel = 'anthropic/claude-sonnet-4-20250514';
+      } else if (routing.modelTier === 'ollama') {
+        execModel = localModelFor(routing.complexity);
       }
 
       // Execute

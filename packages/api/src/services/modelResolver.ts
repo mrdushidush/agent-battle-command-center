@@ -8,6 +8,7 @@
  */
 
 import type { ModelOverride } from '@abcc/shared';
+import { localModelFor } from './localModel.js';
 import type { ResourceType } from './resourcePool.js';
 import { createLogger } from '../logger.js';
 
@@ -40,18 +41,12 @@ export function resolveModelOverride(
   }
 
   switch (preferredModel) {
-    case 'ollama': {
-      // Dynamic context routing by complexity (16K default, 32K for C7+)
-      // 8K context deprecated - insufficient for complex multi-component projects
-      const model = complexity >= 7
-        ? 'qwen2.5-coder:32k'
-        : 'qwen2.5-coder:16k';
+    case 'ollama':
       return {
         useClaude: false,
-        model,
+        model: localModelFor(complexity),
         resourceType: 'ollama',
       };
-    }
 
     case 'grok':
       return {

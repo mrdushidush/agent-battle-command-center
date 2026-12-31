@@ -53,7 +53,7 @@ async function main() {
       name: 'Coder-01',
       status: 'idle',
       config: {
-        preferredModel: 'ollama/qwen2.5-coder:7b',
+        preferredModel: 'auto',
         maxContextTokens: 4000,
       },
       stats: {

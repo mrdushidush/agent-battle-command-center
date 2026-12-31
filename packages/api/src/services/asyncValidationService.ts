@@ -20,6 +20,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { config, agentsHeaders } from '../config.js';
 import { ExecutorService } from './executor.js';
+import { localModelFor } from './localModel.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('AsyncValidation');
@@ -224,8 +225,6 @@ export class AsyncValidationService {
         log.info('Retry Phase 1 attempt (Ollama)', { attempt, maxAttempts: MAX_OLLAMA_RETRIES, taskId: shortId });
 
         const retryDesc = this.buildRetryDescription(entry.description, entry.validationError, entry.failedCode, 'ollama');
-        const cx = entry.complexity || 5;
-        const ollamaModel = cx >= 7 ? 'qwen2.5-coder:32k' : 'qwen2.5-coder:16k';
 
         const execResult = await this.executor.executeTask({
           taskId: entry.taskId,
@@ -233,7 +232,7 @@ export class AsyncValidationService {
           taskDescription: retryDesc,
           expectedOutput: 'Fixed code that passes validation',
           useClaude: false,
-          model: ollamaModel,
+          model: localModelFor(entry.complexity || 5),
         });
 
         if (execResult.success) {

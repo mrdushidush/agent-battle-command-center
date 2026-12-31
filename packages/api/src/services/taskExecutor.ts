@@ -25,6 +25,7 @@ import { TaskAssigner } from './taskAssigner.js';
 import { TaskRouter } from './taskRouter.js';
 import { ExecutorService } from './executor.js';
 import { AutoRetryService } from './autoRetryService.js';
+import { localModelFor } from './localModel.js';
 import type { AsyncValidationService } from './asyncValidationService.js';
 import { resolveModelOverride } from './modelResolver.js';
 import { createLogger } from '../logger.js';
@@ -753,8 +754,7 @@ export class TaskExecutor {
             execEnv = { OLLAMA_API_BASE: process.env.REMOTE_OLLAMA_URL || '' };
           } else if (decision.modelTier === 'ollama') {
             useClaude = false;
-            const cx = decision.complexity || 0;
-            execModel = cx >= 7 ? 'qwen2.5-coder:32k' : 'qwen2.5-coder:16k';
+            execModel = localModelFor(decision.complexity || 0);
           } else {
             useClaude = true;
             execModel = undefined;

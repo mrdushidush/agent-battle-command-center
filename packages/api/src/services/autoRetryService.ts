@@ -16,6 +16,7 @@ import path from 'path';
 import { config, agentsHeaders } from '../config.js';
 import { createLogger } from '../logger.js';
 import { ExecutorService } from './executor.js';
+import { localModelFor } from './localModel.js';
 import { isRemoteOllamaEnabled, getRemoteModelForComplexity } from './resourcePool.js';
 
 const log = createLogger('AutoRetry');
@@ -121,17 +122,13 @@ export class AutoRetryService {
         'ollama',
       );
 
-      // Determine Ollama model from complexity (16K default, 32K for C7+, 8K deprecated)
-      const cx = task.complexity || 5;
-      const ollamaModel = cx >= 7 ? 'qwen2.5-coder:32k' : 'qwen2.5-coder:16k';
-
       const execResult = await this.executor.executeTask({
         taskId,
         agentId: task.assignedAgentId || 'coder-01',
         taskDescription: retryDesc,
         expectedOutput: `Fixed code that passes validation`,
         useClaude: false,
-        model: ollamaModel,
+        model: localModelFor(task.complexity || 5),
       });
 
       if (execResult.success) {

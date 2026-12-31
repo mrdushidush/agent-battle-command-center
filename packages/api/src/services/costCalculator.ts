@@ -86,7 +86,7 @@ export function getModelRate(modelName: string | null): { input: number; output:
   if (normalizedModel.startsWith('remote_ollama') || normalizedModel.startsWith('remote_')) {
     return COST_RATES['remote_ollama'];
   }
-  if (normalizedModel.includes('ollama')) {
+  if (normalizedModel.includes('ollama') || normalizedModel.startsWith('lm_studio/')) {
     return COST_RATES['ollama'];
   }
   if (normalizedModel.includes('grok')) {

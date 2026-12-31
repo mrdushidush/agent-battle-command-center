@@ -41,6 +41,7 @@
 import type { PrismaClient, Task, Agent } from '@prisma/client';
 import { getDualComplexityAssessment } from './complexityAssessor.js';
 import { budgetService } from './budgetService.js';
+import { localModelLabel } from './localModel.js';
 import { isRemoteOllamaEnabled } from './resourcePool.js';
 import { createLogger } from '../logger.js';
 
@@ -379,9 +380,8 @@ export class TaskRouter {
           reason = `⚠️ Budget exceeded - routing ${complexity.toFixed(1)}/10 task to Ollama (free)`;
           confidence = 0.7; // Lower confidence for forced routing
         } else {
-          const ctxSize = complexity >= 7 ? '32K' : '16K';
           const level = complexity < 3 ? 'Trivial' : complexity < 5 ? 'Low' : complexity < 7 ? 'Moderate' : complexity < 9 ? 'Complex' : 'Extreme';
-          reason = `${level} complexity (${complexity.toFixed(1)}/10) → Ollama (free, ${ctxSize} context)`;
+          reason = `${level} complexity (${complexity.toFixed(1)}/10) → ${localModelLabel(complexity)}`;
           confidence = complexity < 7 ? 0.93 : complexity < 9 ? 0.88 : 0.85;
         }
         modelTier = 'ollama';

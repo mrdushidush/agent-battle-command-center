@@ -35,6 +35,7 @@ function getModelTier(model: string): { tier: string; color: string } {
       case 'opus': return { tier: 'OPUS', color: 'text-purple-400' };
     }
   }
+  if (model?.startsWith('lm_studio/')) return { tier: 'LOCAL', color: 'text-gray-400' };
   if (model?.includes('ollama') || model?.includes('qwen')) return { tier: 'OLLAMA', color: 'text-gray-400' };
   if (model?.includes('haiku')) return { tier: 'HAIKU', color: 'text-green-400' };
   if (model?.includes('sonnet')) return { tier: 'SONNET', color: 'text-blue-400' };
