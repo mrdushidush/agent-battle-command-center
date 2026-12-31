@@ -235,8 +235,9 @@ export function useSocket() {
     });
 
     // Alert events
-    socket.on('alert', (event: { payload: Alert }) => {
-      useUIStore.getState().addAlert(event.payload);
+    // The server sends the alert itself, without an id
+    socket.on('alert', (alert: Omit<Alert, 'id' | 'acknowledged'>) => {
+      useUIStore.getState().addAlert({ ...alert, id: `${Date.now()}-${Math.random()}`, acknowledged: false });
     });
 
     // Cost metrics events

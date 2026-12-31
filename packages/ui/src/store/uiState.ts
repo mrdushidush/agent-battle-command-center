@@ -260,7 +260,8 @@ export const useUIStore = create<UIState>((set) => ({
   addAlert: (alert) =>
     set((state) => ({
       alerts: [{ ...alert, acknowledged: alert.acknowledged ?? false }, ...state.alerts].slice(0, 50), // Keep last 50
-      alertsPanelOpen: true,
+      // A note (a task was picked up) does not open the panel
+      alertsPanelOpen: state.alertsPanelOpen || alert.severity !== 'info',
     })),
   acknowledgeAlert: (id) =>
     set((state) => ({
