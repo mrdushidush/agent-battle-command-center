@@ -152,7 +152,7 @@ export class CodeReviewService {
    * Determine if and how a task should be reviewed based on tiered schedule
    */
   getReviewDecision(task: Task, executedByModel: string | null): ReviewDecision {
-    if (!this.enabled) {
+    if (!this.isEnabled()) {
       return { shouldReview: false, reviewer: null, reason: 'Review service disabled' };
     }
 
@@ -227,7 +227,7 @@ export class CodeReviewService {
       }
 
       const decision = this.getReviewDecision(task, executedByModel || null);
-      if (!decision.shouldReview && earlier > 0 && this.enabled && task.status === 'completed') {
+      if (!decision.shouldReview && earlier > 0 && this.isEnabled() && task.status === 'completed') {
         // A repaired task is always looked at again
         Object.assign(decision, { shouldReview: true, reviewer: 'haiku', reason: 'Second review, after a repair' });
       }

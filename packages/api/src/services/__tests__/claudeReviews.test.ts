@@ -177,6 +177,16 @@ describe('the review of a finished task', () => {
     expect(budgetService.getStatus().dailySpentCents).toBeGreaterThan(0); // paid for anyway
   });
 
+  it('stays quiet without a key, also after it was switched on', async () => {
+    const { service, events } = setUp();
+    delete process.env.ANTHROPIC_API_KEY;
+    service.setEnabled(true); // the app does this at startup
+    expect(await service.triggerReview('t1', 'ollama')).toBe(false);
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    expect(requests).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
   it('asks nothing when the budget is used up', async () => {
     const { service, reviews } = setUp();
     jest.spyOn(budgetService, 'isClaudeBlocked').mockReturnValue(true);
