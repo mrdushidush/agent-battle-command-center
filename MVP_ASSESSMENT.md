@@ -41,7 +41,8 @@ Since the initial assessment earlier today, **significant improvements** have be
 - **Claude only reviews** when LM Studio is on. The local model plans missions, rates tasks, writes the code (level 10 too) and repairs it. Haiku 5.5 reads every finished task, Sonnet 5.6 the finished mission. A failed review sends the task back once, with the findings. Checked live with Qwen 3.6 and a stand-in for Claude: a planted bug was found, repaired in 7 s and accepted on the second review.
 - **The review reads the current files.** Before, it read the first version an agent wrote.
 - **Claude models are current** (Haiku 5.5, Sonnet 5.6, Opus 5.6). Missions and level 10 tasks asked for retired ones.
-- **Not tested since the change:** Ollama, remote Ollama, xAI, and Claude with a real key.
+- **Checked with the real Claude API**, one run each: a planted bug got 1/10, was repaired by Qwen 3.6 and got 10/10 ($0.0007 for both reviews). A mission of two files took 84 s and $0.0105 for three reviews, final score 8/10.
+- **Not tested since the change:** Ollama, remote Ollama, xAI.
 
 ---
 
