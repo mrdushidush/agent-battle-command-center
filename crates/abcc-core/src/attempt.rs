@@ -43,6 +43,18 @@ impl Cause {
         }
     }
 
+    /// The attempt whose tree this one goes on with, if it goes on with one.
+    ///
+    /// Not every parent: a replay opens where its parent *started*, so none of
+    /// the parent's work is under it.
+    #[must_use]
+    pub fn goes_on_from(&self) -> Option<AttemptId> {
+        match self {
+            Cause::Retry { of } | Cause::Rescope { of } | Cause::Edit { of } => Some(*of),
+            Cause::Fresh | Cause::Replay { .. } => None,
+        }
+    }
+
     /// Whether this attempt counts against the retry budget. A rescope or an edit
     /// is the operator changing the question, so it does not — v1 folded all four
     /// into one counter and then could not explain the number.
@@ -97,7 +109,29 @@ pub enum AttemptOutcome {
     Refused { rung: String, detail: String },
 }
 
+/// What the log says about an attempt that was running when the program ended.
+pub const ORPHANED: &str = "orphaned by restart";
+
 impl AttemptOutcome {
+    /// Whether this attempt was cut short rather than finished: the operator
+    /// stopped it, or the program ended under it.
+    ///
+    /// Such an attempt was never measured and says nothing about the work. The
+    /// attempt that goes on from it is the other half of the same try: it costs
+    /// no retry, and it is measured from where the first half began.
+    #[must_use]
+    pub fn was_cut_short(&self) -> bool {
+        match self {
+            AttemptOutcome::Uncertain {
+                why: Why::Cancelled { .. },
+            } => true,
+            AttemptOutcome::HardFailure {
+                why: Why::EngineError { detail },
+            } => detail == ORPHANED,
+            _ => false,
+        }
+    }
+
     /// Whether the fleet may spend another attempt on this. Note that `Uncertain`
     /// is retryable and `HardFailure` is not, which is the distinction v1's single
     /// boolean could not carry.

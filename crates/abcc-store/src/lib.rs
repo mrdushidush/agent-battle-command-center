@@ -512,7 +512,7 @@ impl Store {
                             attempt: a,
                             outcome: AttemptOutcome::HardFailure {
                                 why: abcc_core::outcome::Why::EngineError {
-                                    detail: "orphaned by restart".to_owned(),
+                                    detail: abcc_core::attempt::ORPHANED.to_owned(),
                                 },
                             },
                         })?;

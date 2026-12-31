@@ -139,7 +139,7 @@ pub(crate) fn landing(
     for attempt in trace.attempts.iter().rev() {
         match green(attempt) {
             Ok((to, rungs)) => {
-                let from = opening(attempt, checkpoints).ok_or_else(|| {
+                let from = began(trace, attempt, checkpoints).ok_or_else(|| {
                     format!(
                         "{}'s gate was green at {to} but the log does not say which checkpoint it \
                          opened on, so there is no pair to take a diff between",
@@ -193,9 +193,27 @@ fn measured_at(rungs: &[Outcome]) -> Option<String> {
     })
 }
 
-/// The sha of the checkpoint an attempt opened on.
-fn opening(attempt: &AttemptTrace, checkpoints: &HashMap<Seq, String>) -> Option<String> {
-    let id = attempt.checkpoint_from?;
+/// The sha the work began at: the checkpoint this attempt opened on, or the one
+/// the first of the attempts it goes on from opened on.
+///
+/// A retry opens on the tree the attempt before it left behind, so the pair of
+/// its own checkpoints holds only its own part. Landing that pair would leave
+/// everything written before it out of the commit.
+fn began(
+    trace: &TaskTrace,
+    attempt: &AttemptTrace,
+    checkpoints: &HashMap<Seq, String>,
+) -> Option<String> {
+    let mut first = attempt;
+    while let Some(before) = first.cause.goes_on_from().and_then(|id| {
+        trace
+            .attempts
+            .iter()
+            .find(|a| a.id == id && a.id < first.id)
+    }) {
+        first = before;
+    }
+    let id = first.checkpoint_from?;
     checkpoints.get(&id.born()).cloned()
 }
 
@@ -373,7 +391,7 @@ pub fn diff(
                 .attempts
                 .last()
                 .ok_or_else(|| AppError::Refused(why.clone()))?;
-            let from = opening(attempt, &checkpoints).ok_or_else(|| {
+            let from = began(trace, attempt, &checkpoints).ok_or_else(|| {
                 AppError::Refused(format!(
                     "{} does not say which checkpoint it opened on, so there is no pair to take a \
                      diff between",

@@ -332,6 +332,7 @@ impl<'a> Driver<'a> {
         control: &mut ControlPoint,
     ) -> Result<Landed> {
         let row = self.row(task)?;
+        self.rescue(&row)?;
         // 🚨 **F646: the way onto a slot depends on where the task was.**
         // `Deploy` is `Queued -> Deployed` and `Resume` is `Holding -> Deployed`;
         // they land on the same state, and this chooses which to *ask* rather
@@ -395,6 +396,87 @@ impl<'a> Driver<'a> {
     }
 
     // -- the pieces --------------------------------------------------------
+
+    /// Keep what an attempt left on the disk when the program ended under it.
+    ///
+    /// Every way out of an attempt closes its worktree, so one that is still
+    /// open here belongs to an attempt that had no way out. What was written in
+    /// it becomes a checkpoint, which the next attempt goes on from, and the
+    /// folder goes: it has the name the next attempt's would get.
+    fn rescue(&mut self, row: &TaskRow) -> Result<()> {
+        let mut open: Vec<(String, String)> = Vec::new();
+        for logged in self.store.task_history(row.id)? {
+            match logged.event {
+                Event::WorktreeOpened { path, sha, .. } => open.push((path, sha)),
+                Event::WorktreeClosed { path, .. } => open.retain(|(have, _)| *have != path),
+                _ => {}
+            }
+        }
+        for (path, sha) in open {
+            let folder = PathBuf::from(&path);
+            let Ok(sha) = Sha::parse(&sha) else { continue };
+            if !folder.join(".git").exists() {
+                continue;
+            }
+            let worktree = self.repo.adopt_worktree(&folder, &sha);
+            let kept = self.checkpoint_worktree(row, &worktree)?;
+            self.store.append(Event::Note {
+                text: format!(
+                    "the program ended while {} was being worked on; what was written is kept at {}",
+                    row.id,
+                    kept.sha.short()
+                ),
+            })?;
+            self.close_worktree(row.id, worktree)?;
+        }
+        Ok(())
+    }
+
+    /// Where the work under this attempt began: the tree the operator's checkout
+    /// was at, before the first of the attempts this one goes on from.
+    ///
+    /// With `cut_short_only` it walks back through attempts that were cut short
+    /// and stops at one that ended by itself. That is the range the structural
+    /// rung measures: a retry of a *finished* attempt still has to change
+    /// something, while an attempt that was stopped was never measured, so what
+    /// it wrote is still owed a measurement.
+    fn began(
+        &self,
+        task: TaskId,
+        cause: &Cause,
+        opening: &Kept,
+        cut_short_only: bool,
+    ) -> Result<Sha> {
+        let history = self.store.task_history(task)?;
+        let mut at = opening.sha.clone();
+        let mut cause = cause.clone();
+        while let Some(parent) = cause.goes_on_from() {
+            let cut_short = history.iter().any(|logged| {
+                matches!(&logged.event, Event::AttemptEnded { attempt, outcome, .. }
+                    if *attempt == parent && outcome.was_cut_short())
+            });
+            if cut_short_only && !cut_short {
+                break;
+            }
+            let started = history.iter().find_map(|logged| match &logged.event {
+                Event::AttemptStarted {
+                    cause,
+                    checkpoint_from: Some(from),
+                    ..
+                } if logged.seq == parent.born() => Some((cause.clone(), *from)),
+                _ => None,
+            });
+            let Some((earlier, from)) = started else {
+                break;
+            };
+            let Some(kept) = resolve(&history, from) else {
+                break;
+            };
+            at = kept.sha;
+            cause = earlier;
+        }
+        Ok(at)
+    }
 
     /// How many attempts this task has had, counted from the log.
     ///
@@ -622,9 +704,17 @@ impl<'a> Driver<'a> {
     fn open_workspace(&mut self, row: &TaskRow, cause: &Cause, watch: Watch) -> Result<Opened> {
         let forked = self.fork_point(row.id, cause)?;
         let continues = forked.as_ref().and_then(|f| f.continues);
-        let taken = match forked {
-            Some(forked) => forked.at,
-            None => self.checkpoint(row, "before")?,
+        let (taken, measured_from, began) = match forked {
+            Some(forked) => {
+                let measured_from = self.began(row.id, cause, &forked.at, true)?;
+                let began = self.began(row.id, cause, &forked.at, false)?;
+                (forked.at, measured_from, began)
+            }
+            None => {
+                let taken = self.checkpoint(row, "before")?;
+                let sha = taken.sha.clone();
+                (taken, sha.clone(), sha)
+            }
         };
 
         fs::create_dir_all(&self.worktrees).map_err(|source| DriveError::Io {
@@ -656,6 +746,8 @@ impl<'a> Driver<'a> {
 
         Ok(Opened {
             opening: taken,
+            measured_from,
+            began,
             continues,
             worktree,
             workspace,
@@ -993,7 +1085,7 @@ impl<'a> Driver<'a> {
         if let Some(toolchain) = self.toolchain {
             gate = gate.with_toolchain(toolchain);
         }
-        let measured = gate.measure(&opened.opening.sha, &closing.sha);
+        let measured = gate.measure(&opened.measured_from, &closing.sha);
 
         for outcome in measured.report.outcomes() {
             self.store.append(Event::RungRecorded {
@@ -1038,8 +1130,17 @@ impl<'a> Driver<'a> {
     ) -> Result<Option<PhaseEnded>> {
         // 🚨 `Repo::open` on the worktree, for `Driver::gate`'s reason: it shares
         // the git directory, so both snapshot shas resolve there.
-        let patch = Repo::open(opened.worktree.path())
-            .and_then(|repo| repo.patch_between(&opened.opening.sha, &closing.sha));
+        let patch = Repo::open(opened.worktree.path()).and_then(|repo| {
+            let nothing_new = repo
+                .changed_between(&opened.measured_from, &closing.sha)?
+                .is_empty();
+            // The whole of the work, because that is what would land.
+            Ok(if nothing_new {
+                String::new()
+            } else {
+                repo.patch_between(&opened.began, &closing.sha)?
+            })
+        });
         let patch = match patch {
             Ok(patch) => patch,
             // ⚠ Not an error and not an attempt-level `Why`. Nothing about the
@@ -1197,6 +1298,12 @@ struct Opened {
     /// free rung is the diff between this sha and the closing one — and a
     /// `CheckpointId` is a position in the log, which git cannot diff.
     opening: Kept,
+    /// Where the gate measures from: the opening snapshot, or an earlier one if
+    /// this attempt goes on from one that was cut short. See [`Driver::began`].
+    measured_from: Sha,
+    /// Where the whole piece of work began. What lands is everything since then,
+    /// so that is what the Judge reads.
+    began: Sha,
     /// 🚨 **The attempt whose finished work is underneath this one**, when
     /// there is one. `None` when this attempt opened on the operator's checkout,
     /// and `None` for a [`Cause::Replay`] — a replay opens where the attempt it

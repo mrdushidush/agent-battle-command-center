@@ -386,10 +386,9 @@ impl<'a> Fleet<'a> {
             }
             let cause = match self.held(row.id, row.since)? {
                 Held::Stays => continue,
-                // The same question, from the checkpoint — so it spends a retry,
-                // which is exactly what the budget is for. ⚠ That makes `pause`
-                // cost something, and it should: the fleet is being asked for a
-                // second run at one question.
+                // The same question, from the checkpoint. It costs no retry: the
+                // attempt that was paused never answered, and [`Fleet::asked`]
+                // leaves it out.
                 // 🚨 **`from the checkpoint` was aspirational until F701.**
                 // `Driver::open_workspace` never read the cause, so this arm
                 // dispatched a `Retry` that opened on the operator's checkout
@@ -434,8 +433,8 @@ impl<'a> Fleet<'a> {
         admit: impl FnOnce(TaskId, Cause) -> Admission,
         cause: Cause,
     ) -> Result<Admission> {
-        let causes = self.causes(task)?;
-        if !budget::admits(&causes, &cause) {
+        let (causes, next) = self.asked(task, &cause)?;
+        if !budget::admits(&causes, &next) {
             return Ok(Admission::HeldBack {
                 task,
                 spent: budget::spent(&causes),
@@ -507,12 +506,12 @@ impl<'a> Fleet<'a> {
             // A redirect is an instruction to the task, so it outlives the one
             // attempt the fold that found it admitted.
             let redirect = self.redirect_in_force(task)?;
-            let causes = self.causes(task)?;
+            let (causes, asks) = self.asked(task, &cause)?;
             // 🚨 F646: asked **beside the cause**. A redirect's `Cause::Edit`
             // resets the line of enquiry, so a cause-blind answer — which
             // assumes the dispatch extends it — would tell the driver no retry
             // was left on the very attempt the operator had just bought.
-            let retry_available = budget::in_hand_beside(&causes, &cause);
+            let retry_available = budget::in_hand_beside(&causes, &asks);
 
             let mut driver = Driver::new(
                 self.store,
@@ -555,17 +554,40 @@ impl<'a> Fleet<'a> {
 
     // -- the projection ----------------------------------------------------
 
-    /// This task's attempt causes, in the order the log wrote them.
-    fn causes(&self, task: TaskId) -> Result<Vec<Cause>> {
-        Ok(self
-            .store
-            .task_history(task)?
-            .into_iter()
-            .filter_map(|logged| match logged.event {
-                Event::AttemptStarted { cause, .. } => Some(cause),
-                _ => None,
-            })
-            .collect())
+    /// The attempts that count against the budget, and what `next` would add.
+    ///
+    /// The budget is for *one question asked repeatedly*. An attempt that was cut
+    /// short, by the operator or because the program ended, never got to answer,
+    /// so it is left out, and the attempt that goes on from it stands in its
+    /// place: with its cause, because going on with a new question is still that
+    /// new question. Before this, a task that was paused twice could not go on.
+    fn asked(&self, task: TaskId, next: &Cause) -> Result<(Vec<Cause>, Cause)> {
+        let mut asked: Vec<(AttemptId, Cause)> = Vec::new();
+        let mut cut: Vec<(AttemptId, Cause)> = Vec::new();
+        let stands_for = |cause: &Cause, cut: &[(AttemptId, Cause)]| match cause {
+            Cause::Retry { of } => cut
+                .iter()
+                .find(|(id, _)| id == of)
+                .map_or_else(|| cause.clone(), |(_, first)| first.clone()),
+            _ => cause.clone(),
+        };
+        for logged in self.store.task_history(task)? {
+            match logged.event {
+                Event::AttemptStarted { cause, .. } => {
+                    asked.push((AttemptId::at(logged.seq), stands_for(&cause, &cut)));
+                }
+                Event::AttemptEnded {
+                    attempt, outcome, ..
+                } if outcome.was_cut_short() => {
+                    if let Some(at) = asked.iter().position(|(id, _)| *id == attempt) {
+                        cut.push(asked.remove(at));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let next = stands_for(next, &cut);
+        Ok((asked.into_iter().map(|(_, cause)| cause).collect(), next))
     }
 
     /// 🚨 **F646: whether a held task has been asked for, and what with.**

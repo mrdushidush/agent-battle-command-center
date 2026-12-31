@@ -19,11 +19,13 @@ use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Control, Event, Finish};
 use abcc_core::outcome::{Headline, Outcome, Reading, Why};
 use abcc_core::redact::{MARKER, Secrets};
-use abcc_core::seq::{MissionId, Seq, TaskId, UnitId};
-use abcc_core::task::{AbortReason, TaskState};
+use abcc_core::seq::{AttemptId, MissionId, Seq, TaskId, UnitId};
+use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_drive::{Driver, Landed};
 use abcc_engine::control::{ControlHandle, ControlPoint};
-use abcc_engine::provider::{Delta, Role};
+use abcc_engine::provider::{
+    ApiRequest, Delta, Provider, ProviderClass, ProviderError, ProviderId, Role, TurnStream,
+};
 use abcc_engine::scripted::{Script, Scripted, Seen};
 use abcc_engine::turn::PhaseEnded;
 use abcc_engine::workspace::Toolchain;
@@ -2652,4 +2654,159 @@ fn a_runaway_reasoning_trace_is_uncertain_and_buys_another_attempt() {
     // The tree is still kept: a failed attempt whose work nobody can look at is
     // a failure report with the evidence deleted.
     assert!(landed.kept.is_some());
+}
+
+// ---------------------------------------------------------------------------
+// Work that was cut short: by the operator, or because the program ended
+// ---------------------------------------------------------------------------
+
+/// The operator's verb arrives while the model asks for its first change, so a
+/// `Pause` is honoured right after that change is made.
+struct Interrupted {
+    inner: Scripted,
+    handle: ControlHandle,
+    verb: Control,
+}
+
+impl Provider for Interrupted {
+    fn id(&self) -> ProviderId {
+        self.inner.id()
+    }
+    fn class(&self) -> ProviderClass {
+        self.inner.class()
+    }
+    fn start(&self, req: &ApiRequest<'_>) -> Result<Box<dyn TurnStream>, ProviderError> {
+        if self.inner.seen().len() == 1 {
+            self.handle.request(self.verb.clone()).expect("request");
+        }
+        self.inner.start(req)
+    }
+}
+
+/// Write `src/new.rs`, and have the operator's `verb` arrive right after it.
+fn cut_short_after_writing(
+    subject: &Subject,
+    store: &mut Store,
+    task: TaskId,
+    verb: Control,
+) -> Landed {
+    let (mut control, handle) = ControlPoint::new();
+    let mut scripts = changing();
+    scripts.push(Script::says("never reached"));
+    let provider = Interrupted {
+        inner: Scripted::new(scripts),
+        handle,
+        verb,
+    };
+    let repo = Repo::open(&subject.root).expect("open");
+    Driver::new(store, &repo, &provider, MODEL, &subject.worktrees)
+        .toolchain(PASSING)
+        .run(task, UnitId(0), Cause::Fresh, &mut control)
+        .expect("run")
+}
+
+/// Go on with `cause`, read a little, write nothing, and say it is done.
+fn goes_on_and_adds_nothing(
+    subject: &Subject,
+    store: &mut Store,
+    task: TaskId,
+    cause: Cause,
+) -> (Landed, Vec<Seen>) {
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(vec![
+        Script::says("src/new.rs is the place"),
+        Script::says("it is already done"),
+        Script::says(REVIEWED),
+    ]);
+    let repo = Repo::open(&subject.root).expect("open");
+    let landed = Driver::new(store, &repo, &provider, MODEL, &subject.worktrees)
+        .toolchain(PASSING)
+        .run(task, UnitId(0), cause, &mut control)
+        .expect("run");
+    (landed, provider.seen())
+}
+
+/// An attempt that was stopped was never measured, so what it wrote is still
+/// owed a measurement. The attempt that goes on is measured from where the
+/// stopped one began, or finished work would be refused as "changed nothing".
+#[test]
+fn work_that_was_finished_when_it_was_paused_passes_when_it_goes_on() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let first = cut_short_after_writing(&subject, &mut store, task, Control::Pause);
+    assert!(matches!(first.state, TaskState::Holding { .. }));
+    assert!(first.gate.is_none(), "a stopped attempt is not judged");
+
+    let (second, seen) = goes_on_and_adds_nothing(
+        &subject,
+        &mut store,
+        task,
+        Cause::Retry { of: first.attempt },
+    );
+
+    assert!(
+        matches!(second.state, TaskState::Accomplished { .. }),
+        "finished work was refused after a pause: {:?}",
+        second.gate.map(|g| g.headline)
+    );
+    // And the reviewer reads the whole change, not the empty rest of it.
+    let review = briefs_the_provider_got(&seen).pop().expect("a review");
+    assert!(review.contains("src/new.rs"), "{review}");
+}
+
+/// The program ended in the middle of an attempt. Its worktree is still on the
+/// disk with work in it: the work is kept, and the folder is not in the way.
+#[test]
+fn work_that_was_on_the_disk_when_the_program_ended_is_kept() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+
+    // What the driver does up to the moment the process is gone.
+    let repo = Repo::open(&subject.root).expect("open");
+    let row = store.task(task).expect("read").expect("row");
+    let before = abcc_drive::snapshot(&mut store, &repo, &row, "before").expect("snapshot");
+    let unit = UnitId(0);
+    store.apply(task, Command::Deploy { unit }).expect("deploy");
+    let path = subject
+        .worktrees
+        .join(format!("{task}-{}", before.id.born()));
+    fs::create_dir_all(&subject.worktrees).expect("mkdir");
+    let worktree = repo.open_worktree(&path, &before.sha).expect("worktree");
+    store
+        .append(Event::WorktreeOpened {
+            task,
+            path: path.display().to_string(),
+            sha: before.sha.to_string(),
+        })
+        .expect("opened");
+    let started = store
+        .append(Event::AttemptStarted {
+            task,
+            unit,
+            cause: Cause::Fresh,
+            checkpoint_from: Some(before.id),
+        })
+        .expect("started");
+    let attempt = AttemptId::at(started.seq);
+    store
+        .apply(task, Command::Engage { attempt })
+        .expect("engage");
+    fs::write(
+        worktree.path().join("src/new.rs"),
+        "pub fn two() -> u32 { 2 }\n",
+    )
+    .expect("write");
+
+    store.boot().expect("boot");
+    let (second, _) =
+        goes_on_and_adds_nothing(&subject, &mut store, task, Cause::Retry { of: attempt });
+
+    assert!(
+        matches!(second.state, TaskState::Accomplished { .. }),
+        "the work of the interrupted attempt was lost: {:?}",
+        second.gate.map(|g| g.headline)
+    );
+    assert!(!path.exists(), "the old worktree was left behind");
 }

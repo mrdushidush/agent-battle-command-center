@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Control, Event};
+use abcc_core::outcome::Why;
 use abcc_core::seq::{AttemptId, CheckpointId, MissionId, Seq, TaskId, UnitId};
 use abcc_core::task::{Command, RequeueReason, TaskState};
 use abcc_engine::control::{Delivery, InFlight};
@@ -284,6 +285,71 @@ fn a_resume_typed_after_the_hold_puts_the_task_back_in_the_pool() {
             cause: Cause::Retry { of: attempt }
         }
     );
+}
+
+/// Pausing is not a failed try. A task may be paused and resumed as often as the
+/// operator likes, and it still has the retry it came with.
+#[test]
+fn being_paused_or_interrupted_costs_no_attempt() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store, "one returns two");
+    // The budget is spent, and then a redirect asks something new.
+    let ran = |store: &mut Store, cause| {
+        let event = Event::AttemptStarted {
+            task,
+            unit: UnitId(1),
+            cause,
+            checkpoint_from: None,
+        };
+        AttemptId::at(store.append(event).expect("ran").seq)
+    };
+    let first = ran(&mut store, Cause::Fresh);
+    let second = ran(&mut store, Cause::Retry { of: first });
+    let mut cause = Cause::Edit { of: second };
+    for _ in 0..4 {
+        let attempt = held_at(&mut store, task, cause.clone(), Some(Control::Pause));
+        store
+            .append(Event::AttemptEnded {
+                task,
+                attempt,
+                outcome: AttemptOutcome::Uncertain {
+                    why: Why::Cancelled {
+                        by: "operator".to_owned(),
+                    },
+                },
+            })
+            .expect("ended");
+        resume_typed(&mut store, task);
+        cause = Cause::Retry { of: attempt };
+        let repo = Repo::open(&subject.root).expect("open");
+        let provider = Scripted::new(vec![]);
+        let fleet = Fleet::new(
+            &mut store,
+            &repo,
+            &provider,
+            MODEL,
+            subject.worktrees.clone(),
+        );
+        assert_eq!(
+            fleet.admit().expect("admit"),
+            Admission::Resume {
+                task,
+                cause: cause.clone()
+            }
+        );
+        store
+            .apply(task, Command::Resume { unit: UnitId(1) })
+            .expect("resume");
+        store
+            .apply(
+                task,
+                Command::Requeue {
+                    why: RequeueReason::OrphanedByRestart,
+                },
+            )
+            .expect("back on the board");
+    }
 }
 
 /// 🚨🚨 **The loop guard, and it is the one with teeth.**

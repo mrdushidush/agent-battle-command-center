@@ -579,3 +579,87 @@ fn a_diff_writes_no_row_and_moves_no_state() {
         "diff moved HEAD"
     );
 }
+
+/// A task that was stopped halfway and went on is one piece of work in two
+/// attempts. Only the second one is green, and landing just its own part would
+/// leave the first half out of the commit.
+#[test]
+fn work_done_in_two_attempts_lands_whole() {
+    let subject = subject();
+    let (task, half) = a_green_task(&subject, TWO, &[]);
+    let repo = subject.repo();
+    let mut store = subject.store();
+    let trace = store.task_history(task).expect("history");
+    let first = trace
+        .iter()
+        .find(|l| matches!(l.event, Event::AttemptStarted { .. }))
+        .map(|l| AttemptId::at(l.seq))
+        .expect("first attempt");
+    let stopped_at = trace
+        .iter()
+        .rfind(|l| matches!(l.event, Event::CheckpointTaken { .. }))
+        .map(|l| CheckpointId::at(l.seq))
+        .expect("checkpoint");
+    store
+        .apply(
+            task,
+            Lifecycle::Hold {
+                checkpoint: stopped_at,
+            },
+        )
+        .expect("hold");
+
+    // The second attempt opens on that checkpoint and writes the other file.
+    store
+        .apply(task, Lifecycle::Resume { unit: UnitId(0) })
+        .expect("resume");
+    let started = store
+        .append(Event::AttemptStarted {
+            task,
+            unit: UnitId(0),
+            cause: abcc_core::attempt::Cause::Retry { of: first },
+            checkpoint_from: Some(stopped_at),
+        })
+        .expect("attempt");
+    let head = repo
+        .checkpoint(&checkpoint_ref("m1", 3), "checkout")
+        .expect("checkout");
+    repo.restore(&half).expect("open on the first half");
+    fs::write(subject.root.join("other.rs"), "pub fn two() -> u32 { 3 }\n").expect("write");
+    let whole = repo
+        .checkpoint(&checkpoint_ref("m1", 4), "after")
+        .expect("after");
+    store
+        .append(Event::CheckpointTaken {
+            task,
+            sha: whole.as_str().to_owned(),
+            git_ref: checkpoint_ref("m1", 4),
+        })
+        .expect("checkpoint event");
+    for rung in ["structural", "acceptance"] {
+        store
+            .append(Event::RungRecorded {
+                attempt: AttemptId::at(started.seq),
+                outcome: Outcome::Measured(Measurement {
+                    rung: rung.to_owned(),
+                    sha: whole.as_str().to_owned(),
+                    exit: 0,
+                    counts: None,
+                    detail: String::new(),
+                }),
+            })
+            .expect("rung");
+    }
+    repo.restore(&head).expect("restore");
+
+    let id = TaskRef(task.born().get());
+    let shown = subject.run(Command::Diff { task: id }).expect("diff");
+    assert!(
+        shown.contains("src.rs") && shown.contains("other.rs"),
+        "{shown}"
+    );
+    subject.run(Command::Land { task: id }).expect("land");
+    let read = |name: &str| fs::read_to_string(subject.root.join(name)).expect("read");
+    assert_eq!(read("src.rs"), TWO, "the first half was left out");
+    assert_eq!(read("other.rs"), "pub fn two() -> u32 { 3 }\n");
+}
