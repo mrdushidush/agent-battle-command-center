@@ -11,7 +11,7 @@ import os
 from typing import Optional
 
 import httpx
-from crewai.tools import tool
+from langchain_core.tools import tool
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def get_context() -> tuple[str, str]:
     return agent_id, task_id
 
 
-@tool("mcp_file_read")
+@tool
 def mcp_file_read(path: str) -> str:
     """Read file via MCP Gateway.
 
@@ -83,7 +83,7 @@ def mcp_file_read(path: str) -> str:
         return f"ERROR: {error_msg}"
 
 
-@tool("mcp_file_write")
+@tool
 def mcp_file_write(path: str, content: str) -> str:
     """Write file via MCP Gateway.
 
@@ -129,7 +129,7 @@ def mcp_file_write(path: str, content: str) -> str:
         return f"ERROR: {error_msg}"
 
 
-@tool("mcp_file_edit")
+@tool
 def mcp_file_edit(path: str, old_content: str, new_content: str) -> str:
     """Edit file by replacing content via MCP Gateway.
 

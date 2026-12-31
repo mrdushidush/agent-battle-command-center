@@ -13,7 +13,7 @@ import logging
 import os
 from typing import Optional
 
-from crewai.tools import tool
+from langchain_core.tools import tool
 import httpx
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ def get_client() -> httpx.Client:
     return _client
 
 
-@tool("recall_similar_solutions")
+@tool
 def recall_similar_solutions(task_type: str, keywords: str) -> str:
     """Recall solutions from similar past tasks.
 
@@ -95,7 +95,7 @@ def recall_similar_solutions(task_type: str, keywords: str) -> str:
         return json.dumps({"error": error_msg})
 
 
-@tool("learn_from_success")
+@tool
 def learn_from_success(
     task_type: str,
     pattern: str,
@@ -158,7 +158,7 @@ def learn_from_success(
         return json.dumps({"error": error_msg})
 
 
-@tool("record_memory_feedback")
+@tool
 def record_memory_feedback(memory_id: str, was_helpful: bool) -> str:
     """Record whether a recalled memory was helpful.
 
@@ -199,7 +199,7 @@ def record_memory_feedback(memory_id: str, was_helpful: bool) -> str:
         return json.dumps({"error": error_msg})
 
 
-@tool("get_previous_attempt")
+@tool
 def get_previous_attempt(task_id: str) -> str:
     """Get context from a previous failed attempt on this task.
 
@@ -262,7 +262,7 @@ def get_previous_attempt(task_id: str) -> str:
         return json.dumps({"error": error_msg})
 
 
-@tool("get_project_context")
+@tool
 def get_project_context(section: str = "all") -> str:
     """Get architectural context for the project.
 

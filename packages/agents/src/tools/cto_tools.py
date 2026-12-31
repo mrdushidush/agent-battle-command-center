@@ -12,7 +12,7 @@ These tools are exclusive to the CTO agent for:
 import json
 import requests
 from typing import Dict, Any, List
-from crewai.tools import tool
+from langchain_core.tools import tool
 
 from src.config import settings
 
@@ -27,7 +27,7 @@ def _api_headers():
     return h
 
 
-@tool("Review Code Quality")
+@tool
 def review_code(file_path: str) -> str:
     """Review code quality. Args: file_path (str) relative to workspace."""
     try:
@@ -101,7 +101,7 @@ def review_code(file_path: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@tool("Query Execution Logs")
+@tool
 def query_logs(task_id: str) -> str:
     """Get execution logs for a task. Args: task_id (str)."""
     try:
@@ -146,7 +146,7 @@ def query_logs(task_id: str) -> str:
         return json.dumps({"error": str(e), "task_id": task_id})
 
 
-@tool("Assign Task to Agent")
+@tool
 def assign_task(task_id: str, agent_id: str, reason: str = "") -> str:
     """Assign task to agent. Args: task_id (str), agent_id (str), reason (str, optional)."""
     try:
@@ -176,7 +176,7 @@ def assign_task(task_id: str, agent_id: str, reason: str = "") -> str:
         return json.dumps({"success": False, "error": str(e)})
 
 
-@tool("Escalate Task for Human Review")
+@tool
 def escalate_task(task_id: str, reason: str, urgency: str = "normal") -> str:
     """Escalate task for human review. Args: task_id (str), reason (str), urgency (str)."""
     try:
@@ -206,7 +206,7 @@ def escalate_task(task_id: str, reason: str, urgency: str = "normal") -> str:
         return json.dumps({"success": False, "error": str(e)})
 
 
-@tool("Get Task Details")
+@tool
 def get_task_info(task_id: str) -> str:
     """Get task details. Args: task_id (str)."""
     try:
@@ -240,7 +240,7 @@ def get_task_info(task_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
-@tool("List Available Agents")
+@tool
 def list_agents() -> str:
     """List all agents and their status."""
     try:
@@ -272,7 +272,7 @@ def list_agents() -> str:
         return json.dumps({"error": str(e)})
 
 
-@tool("Create Subtask")
+@tool
 def create_subtask(
     parent_task_id: str,
     title: str,
@@ -370,7 +370,7 @@ def create_subtask(
         return json.dumps({"success": False, "error": str(e)})
 
 
-@tool("Mark Task Decomposition Complete")
+@tool
 def complete_decomposition(parent_task_id: str, summary: str, subtask_count: int) -> str:
     """Mark decomposition done. Args: parent_task_id, summary, subtask_count."""
     try:

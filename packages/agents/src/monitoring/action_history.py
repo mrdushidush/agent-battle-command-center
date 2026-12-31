@@ -18,6 +18,9 @@ TOOL_SPECIFIC_LIMITS = {
     'shell_run': 10,   # Max 10 shell commands (same command)
 }
 
+# After one of these, a repeated command can give a new result
+FILE_CHANGES = {'file_write', 'file_edit'}
+
 # Hard limit on total tool calls per task
 MAX_TOTAL_TOOL_CALLS = 50
 
@@ -95,7 +98,13 @@ class ActionHistory:
 
         # Get recent actions
         recent_actions = cls._history[-5:]  # Last 5 actions
-        current_action = (tool_name, params)
+
+        # Running the same check again after changing a file is not a loop
+        if tool_name not in FILE_CHANGES:
+            for i in range(len(recent_actions) - 2, -1, -1):
+                if recent_actions[i][0] in FILE_CHANGES:
+                    recent_actions = recent_actions[i + 1:]
+                    break
 
         # Check for EXACT duplicate in last 3 actions
         for i in range(max(0, len(recent_actions) - 3), len(recent_actions) - 1):

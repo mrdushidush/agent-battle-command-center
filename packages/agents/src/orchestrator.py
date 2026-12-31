@@ -5,7 +5,7 @@ Two functions:
   - decompose_prompt(prompt, language, context) → list of subtask dicts
   - review_results(prompt, subtask_results) → review dict
 
-Uses anthropic.Anthropic (sync) — no CrewAI, no litellm.
+Uses anthropic.Anthropic (sync), not the agent loop.
 Called exactly twice per mission: once to decompose, once to review.
 """
 
@@ -169,6 +169,11 @@ JSON schema per subtask:
 """
 
 
+def _text(response: anthropic.types.Message) -> str:
+    """The answer without the thinking blocks, which come first on newer models."""
+    return "".join(block.text for block in response.content if block.type == "text").strip()
+
+
 def decompose_prompt(
     prompt: str,
     language: str = "python",
@@ -186,10 +191,9 @@ def decompose_prompt(
         max_tokens=4096,
         system=DECOMPOSE_SYSTEM,
         messages=[{"role": "user", "content": user_content}],
-        temperature=0,
     )
 
-    raw = response.content[0].text.strip()
+    raw = _text(response)
 
     # Strip markdown fences if present
     if raw.startswith("```"):
@@ -342,10 +346,9 @@ def review_results(
         max_tokens=2048,
         system=REVIEW_SYSTEM,
         messages=[{"role": "user", "content": user_content}],
-        temperature=0,
     )
 
-    raw = response.content[0].text.strip()
+    raw = _text(response)
 
     # Strip markdown fences if present
     if raw.startswith("```"):
@@ -403,10 +406,9 @@ def clarify_intent(prompt: str) -> dict[str, Any]:
         max_tokens=512,
         system=CLARIFY_SYSTEM,
         messages=[{"role": "user", "content": f"User request:\n{prompt}"}],
-        temperature=0,
     )
 
-    raw = response.content[0].text.strip()
+    raw = _text(response)
 
     # Strip markdown fences if present
     if raw.startswith("```"):

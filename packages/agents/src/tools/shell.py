@@ -1,14 +1,15 @@
+import os
 import subprocess
 import shlex
 import re
-from crewai.tools import BaseTool
+from langchain_core.tools import BaseTool
 from src.config import settings
 from src.monitoring import ActionHistory, ActionLoopDetected
 
 
 ALLOWED_COMMANDS = [
     "ls", "cat", "head", "tail", "grep", "find", "wc",
-    "python", "pip", "npm", "node", "npx", "tsx", "pnpm", "php",
+    "python", "python3", "pip", "npm", "node", "npx", "tsx", "pnpm", "php",
     "git", "echo", "pwd", "mkdir", "touch",
     "pytest", "jest", "vitest", "cargo", "go",
 ]
@@ -20,16 +21,22 @@ BLOCKED_COMMANDS = [
     "kill", "pkill", "killall",
 ]
 
-# Patterns that indicate shell injection attempts
-DANGEROUS_PATTERNS = [
-    r';\s*\w',           # Command chaining with semicolon
-    r'\|\s*\w',          # Piping to another command
-    r'&&\s*\w',          # AND chaining
-    r'\|\|\s*\w',        # OR chaining
+# Shell operators. The command runs without a shell, so they would do nothing;
+# the error tells the agent. Quoted text is code for the program and may hold
+# them: python -c "from tasks.add import add; print(add(1, 2))"
+SHELL_OPERATORS = [
+    r';',                # Command chaining with semicolon
+    r'\|',               # Piping to another command, OR chaining
+    r'&',                # AND chaining, background
     r'\$\(',             # Command substitution $(...)
-    r'`[^`]+`',          # Backtick command substitution
-    r'>\s*/',            # Redirect to absolute path
-    r'>>\s*/',           # Append to absolute path
+    r'`',                # Backtick command substitution
+    r'[<>]',             # Redirects
+]
+
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
+
+# Dangerous anywhere in the command, quoted or not
+DANGEROUS_PATTERNS = [
     r'\beval\b',         # eval command
     r'\bexec\b',         # exec command
     r'\bsource\b',       # source command
@@ -46,9 +53,11 @@ DANGEROUS_PATTERNS = [
 
 def _check_dangerous_patterns(command: str) -> str | None:
     """Check for shell injection patterns. Returns error message if found, None if safe."""
-    for pattern in DANGEROUS_PATTERNS:
-        if re.search(pattern, command, re.IGNORECASE):
-            return "Error: Command contains potentially dangerous pattern. Shell operators and system calls are not allowed for security."
+    outside_quotes = QUOTED.sub("''", command)
+    if any(re.search(p, outside_quotes) for p in SHELL_OPERATORS):
+        return "Error: One program per call, without shell operators (; && | > cd). Commands already run in the workspace. Code belongs in quotes, as in python -c \"...\"."
+    if any(re.search(p, command, re.IGNORECASE) for p in DANGEROUS_PATTERNS):
+        return "Error: Command contains potentially dangerous pattern. System calls are not allowed for security."
     return None
 
 
@@ -130,7 +139,6 @@ def _validate_go_code(args: list[str]) -> str | None:
     filepath = args[2]
 
     # Read the Go source file and check for dangerous imports
-    import os
     full_path = os.path.join(settings.WORKSPACE_PATH, filepath) if not os.path.isabs(filepath) else filepath
     try:
         with open(full_path, 'r', encoding='utf-8') as f:
@@ -188,9 +196,19 @@ def _validate_php_code(args: list[str]) -> str | None:
     return None
 
 
+def program_env() -> dict[str, str]:
+    """What the agent's programs get to see: not the API keys of this service.
+    PYTHONPATH lets a file in tests/ import from tasks/."""
+    keep = ("PATH", "HOME", "LANG", "TMPDIR", "SYSTEMROOT")
+    return {k: os.environ[k] for k in keep if k in os.environ} | {
+        "PYTHONPATH": settings.WORKSPACE_PATH,
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
 class ShellRunTool(BaseTool):
     name: str = "shell_run"
-    description: str = "Run a shell command. Args: command (str). Allowed: python, node, go, php, pytest, ls, grep, find, mkdir."
+    description: str = "Run one program in the workspace, without a shell. Allowed: python, node, tsx, go, php, pytest, ls, grep, find, mkdir. Example: python -c \"from tasks.add import add; print(add(1, 2))\""
 
     def _run(self, command: str) -> str:
         try:
@@ -222,7 +240,7 @@ class ShellRunTool(BaseTool):
                 return f"Error: Command '{cmd_name}' is not in the allowed list. Allowed: {', '.join(ALLOWED_COMMANDS)}"
 
             # Additional validation for python -c
-            if cmd_name == "python":
+            if cmd_name in ("python", "python3"):
                 python_check = _validate_python_code(parts)
                 if python_check:
                     return python_check
@@ -254,6 +272,7 @@ class ShellRunTool(BaseTool):
                 text=True,
                 timeout=60,
                 cwd=settings.WORKSPACE_PATH,
+                env=program_env(),
             )
 
             output = ""
