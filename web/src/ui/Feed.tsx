@@ -214,8 +214,8 @@ export function doingText(tool: string, args: string): string {
 const KEPT = 5;
 
 /** The model's words as sentences, one after the other, at the speed of a reader */
-function useReading(pieces: readonly Piece[]): readonly string[] {
-  const [shown, setShown] = useState<readonly string[]>([]);
+function useReading(pieces: readonly Piece[]): readonly { at: number; text: string }[] {
+  const [shown, setShown] = useState<readonly { at: number; text: string }[]>([]);
   const words = useRef('');
   words.current = pieces.map((p) => ('text' in p ? p.text : '\n')).join('\n');
   useEffect(() => {
@@ -225,7 +225,8 @@ function useReading(pieces: readonly Piece[]): readonly string[] {
       const sentence = nextToRead(sentences(words.current), last);
       if (sentence) {
         last = sentence;
-        setShown((before) => [...before, sentence].slice(-KEPT));
+        // numbered, because a model does say the same thing twice
+        setShown((before) => [...before, { at: (before.at(-1)?.at ?? 0) + 1, text: sentence }].slice(-KEPT));
       }
       timer = window.setTimeout(next, sentence ? readingTime(sentence) : 250);
     };
@@ -269,9 +270,9 @@ function Now({ task }: { task: TaskView }) {
       </p>
       {shown.length > 0 && (
         <div className="flex h-[clamp(7rem,20vh,13rem)] flex-col justify-end gap-2 overflow-hidden font-sans text-sm leading-snug text-gray-100 mask-t-from-60%">
-          {shown.map((sentence, i) => (
-            <p key={sentence} className="transition-opacity duration-700" style={{ opacity: [1, 0.7, 0.5, 0.38, 0.3][shown.length - 1 - i] }}>
-              <Spoken text={sentence} />
+          {shown.map(({ at, text }, i) => (
+            <p key={at} className="transition-opacity duration-700" style={{ opacity: [1, 0.7, 0.5, 0.38, 0.3][shown.length - 1 - i] }}>
+              <Spoken text={text} />
             </p>
           ))}
         </div>

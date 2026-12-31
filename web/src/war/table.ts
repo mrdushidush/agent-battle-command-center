@@ -10,6 +10,8 @@ import { type Contours, buildContours } from './contours';
 import { type LandMesh, buildLand } from './mountain';
 
 export const battle = new Battle();
+// for the scripts that take pictures of the room while somebody works on it
+if (import.meta.env.DEV) Object.assign(globalThis, { battle });
 
 /** A local model and these pictures share one graphics card, and the model comes first */
 export const isModelBusy = (s: Snapshot) => s.tasks.some(isRunning);
