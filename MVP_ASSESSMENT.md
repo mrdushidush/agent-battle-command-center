@@ -32,6 +32,16 @@ Since the initial assessment earlier today, **significant improvements** have be
 
 ---
 
+## Update 2026-12-31: war room, LM Studio, LangGraph
+
+- **War room and tactical map** replace the 3D and minimap defaults (`packages/ui/src/components/warroom/`).
+- **LM Studio** can serve the local tier (`docker-compose.lmstudio.yml`), tested with Qwen 3.6 35B-A3B on an RTX 5060 Ti 16 GB.
+- **LangGraph** replaces CrewAI in the agents service. Same endpoints. On three tasks (levels 2, 6, 9) with Qwen 3.6: 9 s, 9 s, 24 s, all validated. With the model's thinking turned off (`LMSTUDIO_REASONING_EFFORT=none`): 4 s, 6 s, 7 s, also all validated. With CrewAI the first took 52 s and the second never finished. This is a smoke test, not a benchmark: the 40-task run has not been repeated.
+- **Token counts are stored now.** The API accepted them and dropped them, so cost, budget and burn rate always showed 0, also for Claude.
+- **Not tested since the change:** Ollama, remote Ollama, xAI, and Claude with a real key. Sonnet 4 and 4.5 are retired, so missions and level 10 tasks cannot work until the model names are changed.
+
+---
+
 ## 2. Architecture Review
 
 ### 2.1 System Design (9/10, was 8/10)

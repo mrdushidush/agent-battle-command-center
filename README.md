@@ -201,7 +201,7 @@ For contributors and developers who want to modify the code.
 └──────┬──────────────┬──────────────────────┬─────────────────────────┘
        │              │                      │
 ┌──────▼─────┐  ┌─────▼──────┐  ┌──────────▼────────────────────┐
-│ PostgreSQL │  │   Redis    │  │  Agents (FastAPI + CrewAI)    │
+│ PostgreSQL │  │   Redis    │  │  Agents (FastAPI + LangGraph) │
 │    :5432   │  │   :6379    │  │        localhost:8000         │
 │            │  │            │  │  • Coder (CodeX-7)            │
 │  • Tasks   │  │  • Cache   │  │  • QA (Haiku/Sonnet)          │
@@ -766,7 +766,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 - **Anthropic** - Claude API powering the intelligent agents
 - **Ollama** - Local LLM runtime enabling free execution
-- **CrewAI** - Agent orchestration framework
+- **LangGraph** - Agent loop
 - **[Bark TTS](https://github.com/suno-ai/bark)** - GPU-generated military radio voice lines
 - **Classic RTS games** - Inspiration for the UI/UX
 

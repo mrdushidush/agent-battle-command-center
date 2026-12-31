@@ -18,15 +18,30 @@ If `REMOTE_OLLAMA_URL` is unset, Local Ollama handles C1-C9 (2-tier fallback).
 ```
 UI (React:5173) → API (Express:3001) → Agents (FastAPI:8000) → Ollama/Claude
                          ↓                      ↓                    ↓
-                   PostgreSQL:5432         litellm (internal)    Remote Ollama (optional)
+                   PostgreSQL:5432         LM Studio / Remote Ollama (optional)
 ```
 
-### Agent Service (crewai 0.86.0+)
+### Agent Service (LangGraph)
 
-The agents service uses **crewai 0.86.0** which internally uses **litellm** for LLM connections:
-- Model strings use provider prefixes: `anthropic/claude-sonnet-4-20250514`, `ollama/qwen2.5-coder:7b`
-- `OLLAMA_API_BASE` environment variable required for litellm to connect to Ollama in Docker
-- Native litellm string format for both Ollama and Claude (much faster than wrapper classes)
+An agent is an `AgentSpec` (`agents/base.py`: briefing, tools, step limit) and one loop runs all of them (`runner.py`, a LangGraph graph: model → tools → model, until the model answers without a tool call).
+- Tool calls are the server's own (OpenAI / Anthropic protocol). Nothing is parsed out of the model's text. CrewAI did that, and cut thinking models off in the middle of a thought.
+- `models/__init__.py` `get_model()` is the only place that knows the servers: LM Studio, Ollama and xAI through one OpenAI-style client, Claude through its own.
+- Tasks run one at a time (loop detection is shared). `/health` and `/execute/abort` answer meanwhile; an abort stops the task before its next model or tool call.
+- Every step is logged with the real tokens of the model call that led to it; the last row is `final_answer`.
+- `shell_run` starts one program without a shell. Shell operators are refused outside quotes only. The programs do not see the service's API keys.
+
+### LM Studio (local model on this PC, instead of Ollama)
+
+```bash
+lms load "qwen3.6-35b-a3b-mtp@iq3_s" -c 32768 --parallel 1 --speculative-draft-mtp --speculative-draft-max-tokens 2 -y
+docker compose -f docker-compose.yml -f docker-compose.lmstudio.yml up --build
+```
+
+- `LMSTUDIO_URL` switches it on (API and agents). Then every task on the `ollama` tier (= the free local tier) runs on `LMSTUDIO_MODEL`, there are no rest delays, and the Ollama container stays off.
+- `packages/api/src/services/localModel.ts` picks the local model for routing, retries and missions. Do not write model names anywhere else.
+- Write the full `name@quant`: LM Studio loads a similar name without a warning.
+- On a 16 GB card, keep the model's `mmproj` (vision) file out of its folder, and check that nothing spills: about 15 tokens/s instead of 70 means part of the model is in normal RAM. Reload it with the card free.
+- `LMSTUDIO_REASONING_EFFORT` (none, low, medium, high) sets how much the model thinks; empty is its own default.
 
 ### Ollama Configuration (Critical)
 
@@ -43,14 +58,14 @@ The agents service uses **crewai 0.86.0** which internally uses **litellm** for 
 - See canonical headline metric below
 
 **Temperature:** Must be `0` for reliable tool calling
-- Set in `packages/agents/src/models/ollama.py` and in Modelfile
+- Set in `packages/agents/src/models/__init__.py` and in Modelfile
 - Higher temperatures cause inconsistent tool usage (model sometimes outputs code instead of calling tools)
 
 **CodeX-7 Backstory (IMPLEMENTED Feb 2026):**
 The coder agent uses an "elite autonomous coding unit" persona that dramatically improves task completion:
 - Identity: "CodeX-7" with callsign "Swift"
 - Motto: "One write, one verify, mission complete"
-- Includes 7 concrete mission examples (3 Python, 1 JS, 1 TS, 1 Go, 1 PHP) showing ideal 3-step execution
+- Short since Dec 2026: how to work, the workspace, how to check code in each language (the 7 mission examples were for the CrewAI text format)
 - Located in `packages/agents/src/agents/coder.py`
 
 This backstory helps the model stay focused and complete tasks efficiently rather than getting stuck in loops.
@@ -478,9 +493,9 @@ exampleRouter.get('/', asyncHandler(async (req, res) => {
 ### Adding Agent Tools
 ```python
 # packages/agents/src/tools/example.py
-from crewai.tools import tool
+from langchain_core.tools import tool
 
-@tool("Tool Name")
+@tool
 def my_tool(param: str) -> str:
     """Tool description for agent."""
     return json.dumps({"success": True})
@@ -531,7 +546,9 @@ pnpm run security:audit   # Fail on HIGH/CRITICAL
 |----------|----------|---------|-------------|
 | `ANTHROPIC_API_KEY` | Yes* | - | Claude API access |
 | `OLLAMA_URL` | No | http://ollama:11434 | Ollama API URL |
-| `OLLAMA_API_BASE` | Yes** | - | litellm requires this for Ollama in Docker |
+| `LMSTUDIO_URL` | No | (empty) | LM Studio server; when set, it replaces the local Ollama |
+| `LMSTUDIO_MODEL` | No | qwen3.6-35b-a3b-mtp@iq3_s | Full `name@quant` as in `lms ls` |
+| `LMSTUDIO_REASONING_EFFORT` | No | (empty) | none, low, medium, high; empty = the model's default |
 | `OLLAMA_MODEL` | No | qwen2.5-coder:7b | Default local model (best for code tasks) |
 | `DEFAULT_MODEL` | No | anthropic/claude-sonnet-4-20250514 | Default Claude model |
 | `REMOTE_OLLAMA_URL` | No | (empty) | Remote Ollama URL (e.g., http://mac-studio.local:11434) |
@@ -547,7 +564,6 @@ pnpm run security:audit   # Fail on HIGH/CRITICAL
 | `RATE_LIMIT_DEBUG` | No | false | Enable rate limiter debug logging |
 
 *Required if using Claude models
-**Required in Docker environment - set to same value as OLLAMA_URL
 
 ## Security Scanning
 

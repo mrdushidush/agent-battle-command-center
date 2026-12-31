@@ -4,6 +4,39 @@ All notable changes to Agent Battle Command Center.
 
 ---
 
+## [War room, LM Studio, LangGraph] - 2026-12-31
+
+### Added
+
+- **War room**: a hologram mountain where tasks are fortresses and agents are tank squads that fire the code they write, and a 2D map of the same mountain. `/?demo` replays the 5 February 2026 benchmark run without a server.
+- **LM Studio** as the local model server: `docker-compose.lmstudio.yml`, `LMSTUDIO_URL`, `LMSTUDIO_MODEL`, `LMSTUDIO_REASONING_EFFORT`.
+- pytest in the agents image. The agents were told to use it, but it was never installed.
+
+### Changed
+
+- **LangGraph replaces CrewAI** (and litellm) in the agents service. Tool calls are the model server's own instead of text that is parsed. The image shrinks from 2.6 GB to 1.7 GB.
+- `anthropic` (Python) 0.125 → 2.25, now with an upper bound.
+- `shell_run` refuses shell operators only outside quotes, so `python -c "import x; print(x)"` works, and accepts `python3`.
+
+### Fixed
+
+- Token counts and the model name of execution logs were never stored, so all costs showed as $0.00.
+- The chat works with LM Studio.
+- A tool call was also logged to every earlier task since the service started.
+- Running the same check again after fixing a file counted as a loop.
+- Stopping a task only changed its status: the model worked on, and its late answer could put the task back in the queue or mark it completed. Now the model stops before its next step and late answers are ignored. The same for tasks that time out.
+- The agents service did not answer `/health` while a task ran.
+- The planner and reviewer (`orchestrator.py`) crashed with the current `anthropic` library, which no longer takes `temperature`, and could not read answers that begin with a thinking block.
+- A finished fortress in the war room jumped to another level, because the server replaces a task's rating when it ends.
+- Test files in `tests/` could not import from `tasks/`.
+- Programs started by an agent could read the service's API keys from the environment.
+
+### Known
+
+- Claude Sonnet 4 and Sonnet 4.5 are retired, and the code still names them. Missions (plan, review, questions) and level 10 tasks fail until the names are changed.
+
+---
+
 ## [zod 4 + Dependabot alert sweep] - 2026-12-10
 
 ### Security
