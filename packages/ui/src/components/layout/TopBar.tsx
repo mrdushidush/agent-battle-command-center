@@ -243,7 +243,7 @@ export function TopBar() {
             aria-expanded={voicePackOpen}
             aria-haspopup="listbox"
           >
-            <span className="text-xs hidden lg:inline">{getAvailableVoicePacks().find(p => p.id === audioSettings.selectedPack)?.name || 'Voice'}</span>
+            <span className="text-xs whitespace-nowrap hidden lg:inline">{getAvailableVoicePacks().find(p => p.id === audioSettings.selectedPack)?.name || 'Voice'}</span>
             <ChevronDown className={`w-4 h-4 transition-transform ${voicePackOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
 
@@ -325,7 +325,7 @@ export function TopBar() {
             title="War room: the hologram mountain"
           >
             <Box className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden lg:inline">War room</span>
+            <span className="hidden whitespace-nowrap lg:inline">War room</span>
           </button>
         </div>
 
@@ -392,10 +392,10 @@ export function TopBar() {
           <Settings className={`w-5 h-5 ${settingsModalOpen ? 'text-hud-green' : 'text-gray-400'}`} aria-hidden="true" />
         </button>
 
-        Keyboard shortcuts
         <button
           onClick={() => window.dispatchEvent(new CustomEvent('show-shortcuts-help'))}
           className="p-2 hover:bg-command-accent rounded-sm transition-colors"
+          title="Keyboard shortcuts"
           aria-label="Keyboard shortcuts"
         >
           <HelpCircle className="w-5 h-5 text-gray-400" aria-hidden="true" />

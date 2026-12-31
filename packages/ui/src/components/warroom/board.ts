@@ -41,9 +41,15 @@ export function squadKind(agent: Pick<Agent, 'id' | 'type'>): SquadKind {
 
 /** The router's complexity score if there is one, otherwise the priority */
 export function taskLevel(task: Task): number {
-  const score = (task as Task & { complexity?: number | null }).complexity ?? task.priority ?? 5;
-  return clamp(Math.round(score), 1, MAX_LEVEL);
+  const { complexity, complexitySource } = task as Task & { complexity?: number | null; complexitySource?: string | null };
+  // When a task ends, the server replaces its rating with one worked out from
+  // how it went. The fortress keeps the level it was attacked at.
+  if (complexitySource === 'actual' && ratings.has(task.id)) return ratings.get(task.id)!;
+  const level = clamp(Math.round(complexity ?? task.priority ?? 5), 1, MAX_LEVEL);
+  ratings.set(task.id, level);
+  return level;
 }
+const ratings = new Map<string, number>();
 
 export function taskPhase(task: Task, validation?: { status: string }): Phase {
   switch (task.status) {

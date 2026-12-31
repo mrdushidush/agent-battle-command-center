@@ -114,6 +114,13 @@ describe('what the app says', () => {
     expect(chosen[1].level).toBe(5);
   });
 
+  it('keeps the level a task was attacked at', () => {
+    const level = (over: Record<string, unknown>) => selectTasks([task('rated', over)])[0].level;
+    expect(level({ priority: 9 })).toBe(9);
+    expect(level({ status: 'completed', complexity: 5, complexitySource: 'actual' })).toBe(9);
+    expect(selectTasks([task('never seen', { complexity: 5, complexitySource: 'actual' })])[0].level).toBe(5);
+  });
+
   it('knows the squads', () => {
     expect(squadKind({ id: 'cto-01', type: 'qa' } as Agent)).toBe('cto');
     expect(squadKind({ id: 'qa-01', type: 'qa' } as Agent)).toBe('qa');
