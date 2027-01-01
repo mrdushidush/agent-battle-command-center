@@ -4,6 +4,9 @@
 //! computer its breath: a request that names a model which is not loaded loads
 //! it, next to whatever is there.
 
+mod reviews;
+
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -343,6 +346,15 @@ impl Page {
 
     /// `None` for somebody who named no model.
     fn with(base: &str, model: Option<&str>) -> Page {
+        Page::among(base, model, |_| Vec::new())
+    }
+
+    /// With more in the environment, made for the folder of this test.
+    fn among(
+        base: &str,
+        model: Option<&str>,
+        more: impl FnOnce(&Path) -> Vec<(&'static str, OsString)>,
+    ) -> Page {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("subject");
         git(dir.path(), &["init", "-q", "-b", "main", "subject"]);
@@ -366,6 +378,7 @@ impl Page {
             // Where the settings for models are kept, which are the owner's.
             .env("LOCALAPPDATA", dir.path().join("data"))
             .env("XDG_DATA_HOME", dir.path().join("data"))
+            .envs(more(dir.path()))
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         if let Some(model) = model {

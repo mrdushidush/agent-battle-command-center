@@ -33,6 +33,7 @@ use std::thread;
 
 use abcc_core::event::Event;
 use abcc_core::run::Mode;
+use abcc_core::seq::TaskId;
 use abcc_core::task::TaskState;
 use abcc_drive::plan::Planner;
 use abcc_engine::control::{ControlPoint, InFlight};
@@ -98,14 +99,15 @@ pub fn sortie(
 }
 
 /// What a console gives a sortie: where to publish the task it is on, the flag
-/// that ends it, and, on the web page, who hears the model and who is asked
-/// about a command.
+/// that ends it, and, on the web page, who hears the model, who is asked about a
+/// command, and who wants to know when a task is through.
 #[derive(Default)]
 pub(crate) struct Edge {
     pub in_flight: InFlight,
     pub stand_down: StandDown,
     pub live: Option<Arc<Live>>,
     pub permit: Option<Arc<dyn Permit>>,
+    pub landed: Option<Arc<dyn Fn(TaskId) + Send + Sync>>,
 }
 
 /// A log that is in order and a model that is really there.
@@ -212,6 +214,9 @@ pub(crate) fn fly(
     }
     if let Some(permit) = edge.permit {
         fleet = fleet.permit(permit);
+    }
+    if let Some(landed) = edge.landed {
+        fleet = fleet.landed(landed);
     }
     Ok(fleet.sortie()?)
 }

@@ -27,6 +27,7 @@ use crate::attempt::{AttemptOutcome, Cause};
 use crate::order::{Planned, Question};
 use crate::outcome::{Claim, Outcome};
 use crate::redact::Scrubbed;
+use crate::review::{Finding, Spent};
 use crate::run::{AttemptPhase, DowngradeReason, MissionPhase, Mode};
 use crate::seq::{AttemptId, CheckpointId, MissionId, PromptId, Seq, TaskId, UnitId};
 use crate::task::{Command, TaskState};
@@ -132,6 +133,44 @@ pub enum Event {
     OrderClosed {
         mission: MissionId,
         begun: bool,
+    },
+
+    // -- the reviewer ------------------------------------------------------
+    // See [`crate::review`]. `task` is the last one of the mission, and
+    // `attempt` the one that ended with the work that is read.
+    /// The work leaves this computer: `files` and `bytes` are what goes out.
+    ReviewAsked {
+        mission: MissionId,
+        task: TaskId,
+        attempt: AttemptId,
+        by: String,
+        files: Vec<String>,
+        /// Changed as well, and too long to send.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<String>,
+        bytes: u64,
+    },
+    ReviewMade {
+        mission: MissionId,
+        task: TaskId,
+        attempt: AttemptId,
+        by: String,
+        verdict: String,
+        findings: Vec<Finding>,
+        spent: Spent,
+    },
+    ReviewFailed {
+        mission: MissionId,
+        task: TaskId,
+        attempt: AttemptId,
+        by: String,
+        why: String,
+    },
+    /// The crew goes on from the work, with the reviewer's words.
+    SentBack {
+        task: TaskId,
+        by: String,
+        points: String,
     },
 
     // -- lifecycle ---------------------------------------------------------
@@ -863,6 +902,10 @@ impl Event {
             | Event::PermissionAnswered { task, .. }
             | Event::ControlRequested { task, .. }
             | Event::ControlApplied { task, .. }
+            | Event::ReviewAsked { task, .. }
+            | Event::ReviewMade { task, .. }
+            | Event::ReviewFailed { task, .. }
+            | Event::SentBack { task, .. }
             | Event::ChangeLanded { task, .. } => Some(*task),
             _ => None,
         }
@@ -886,6 +929,9 @@ impl Event {
             | Event::PhaseEnded { attempt, .. }
             | Event::OperatorPrompted { attempt, .. }
             | Event::OperatorSaid { attempt, .. }
+            | Event::ReviewAsked { attempt, .. }
+            | Event::ReviewMade { attempt, .. }
+            | Event::ReviewFailed { attempt, .. }
             | Event::ChangeLanded { attempt, .. }
             | Event::LivenessMark { attempt, .. } => Some(*attempt),
             _ => None,
@@ -911,6 +957,10 @@ impl Event {
             Event::PlanMade { .. } => "plan_made",
             Event::PlanFailed { .. } => "plan_failed",
             Event::OrderClosed { .. } => "order_closed",
+            Event::ReviewAsked { .. } => "review_asked",
+            Event::ReviewMade { .. } => "review_made",
+            Event::ReviewFailed { .. } => "review_failed",
+            Event::SentBack { .. } => "sent_back",
             Event::TaskTransitioned { .. } => "task_transitioned",
             Event::CommandRefused { .. } => "command_refused",
             Event::AttemptStarted { .. } => "attempt_started",

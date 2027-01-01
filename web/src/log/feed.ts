@@ -2,7 +2,7 @@
  * What happened to a task, line by line, in words. Folded from the same events
  * as the campaign, so the lines are the same live and after a reload.
  */
-import type { AttemptPhase, Control, Logged } from './events';
+import type { AttemptPhase, Control, Finding, Logged, Spent } from './events';
 import { plainText, sentences } from './sentences';
 
 export interface Line {
@@ -55,6 +55,20 @@ export function testCount(output: string): string {
 
 const TESTS = /\b(cargo (test|t)|pytest|unittest|go test|vitest|jest|(npm|pnpm|yarn)( run)? test)\b/;
 const BUILDS = /\b(cargo (check|build|clippy)|tsc|go (build|vet)|(npm|pnpm|yarn)( run)? build)\b/;
+
+/** "49 s, $0.01". Nothing about money when nobody is billed. */
+export function spentText({ ms, micro_dollars }: Spent): string {
+  const seconds = Math.round(ms / 1000);
+  const time = seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+  return micro_dollars === undefined ? time : `${time}, $${(micro_dollars / 1e6).toFixed(micro_dollars < 10_000 ? 3 : 2)}`;
+}
+
+/** "2 serious, 1 small" */
+export function countText(findings: readonly Finding[]): string {
+  const serious = findings.filter((f) => f.serious).length;
+  const small = findings.length - serious;
+  return [serious && `${serious} serious`, small && `${small} small`].filter(Boolean).join(', ');
+}
 
 type Said = Pick<Line, 'text' | 'more'> & { quiet?: boolean };
 
@@ -215,6 +229,21 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       } else if (REST[to.state]) add('end', REST[to.state][0], '', REST[to.state][1]);
       break;
     }
+    case 'review_asked':
+      add('part', `${event.by} reads the work`, [`Sent: ${event.files.join(', ') || 'the change'} (${Math.ceil(event.bytes / 1000)} KB in all)`, event.left_out?.length && `Too long to send whole: ${event.left_out.join(', ')}`].filter(Boolean).join('\n'));
+      break;
+    case 'review_made': {
+      const { findings, verdict, spent } = event;
+      const each = findings.map((f) => `${f.serious ? 'Serious' : 'Small'}: ${f.problem}${f.place && ` (${f.place})`}${f.shows && `\n${f.shows}`}`);
+      add('say', verdict, [`${findings.length ? `Found ${countText(findings)}` : 'Found nothing wrong'} (${spentText(spent)})`, ...each].join('\n\n'), findings.every((f) => !f.serious));
+      break;
+    }
+    case 'review_failed':
+      add('end', `Nobody reviewed it: ${event.why}`);
+      break;
+    case 'sent_back':
+      add('part', `Back to the crew, with what ${event.by} found`, event.points);
+      break;
     case 'change_landed':
       add('end', `Accepted: it is commit ${event.change.slice(0, 7)} now`, '', true);
       break;

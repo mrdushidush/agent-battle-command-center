@@ -242,6 +242,8 @@ pub struct Driver<'a> {
     /// model working on a sentence with no task behind it, and the operator wrote
     /// the redirect expecting the task to still be the task.
     redirect: Option<String>,
+    /// What a reviewer found in the work this attempt goes on from.
+    review: Option<String>,
 }
 
 impl<'a> Driver<'a> {
@@ -270,6 +272,7 @@ impl<'a> Driver<'a> {
             secrets: Secrets::default(),
             permit: None,
             redirect: None,
+            review: None,
         }
     }
 
@@ -326,6 +329,13 @@ impl<'a> Driver<'a> {
     #[must_use]
     pub fn redirect(mut self, prompt: Option<String>) -> Driver<'a> {
         self.redirect = prompt;
+        self
+    }
+
+    /// What a reviewer found, for both briefs.
+    #[must_use]
+    pub fn review(mut self, points: Option<String>) -> Driver<'a> {
+        self.review = points;
         self
     }
 
@@ -387,7 +397,7 @@ impl<'a> Driver<'a> {
                 tools: &opened.workspace,
                 schema: None,
             },
-            brief::localize(&row, self.redirect.as_deref(), refused.as_ref()),
+            brief::localize(&row, &self.words(refused.as_ref())),
             control,
         )?;
 
@@ -400,7 +410,7 @@ impl<'a> Driver<'a> {
                     tools: &opened.workspace,
                     schema: None,
                 },
-                brief::change(&row, text, self.redirect.as_deref(), refused.as_ref()),
+                brief::change(&row, text, &self.words(refused.as_ref())),
                 control,
             )?),
             // No artifact to hand over. Running Builders on an absence would
@@ -412,6 +422,14 @@ impl<'a> Driver<'a> {
     }
 
     // -- the pieces --------------------------------------------------------
+
+    fn words<'w>(&'w self, refused: Option<&'w brief::Refusal>) -> brief::Words<'w> {
+        brief::Words {
+            redirect: self.redirect.as_deref(),
+            review: self.review.as_deref(),
+            refused,
+        }
+    }
 
     /// Keep what an attempt left on the disk when the program ended under it.
     ///
@@ -458,18 +476,22 @@ impl<'a> Driver<'a> {
     /// was never measured. And when the crew asked the operator and got an
     /// answer, the answer may well be that the work is right as it is; until
     /// 2027-01-01 such a task could not be finished by anybody, because the next
-    /// attempt changed nothing. Work that had passed and was sent back is not in
-    /// here: the operator asked for a change, and no change is no answer.
+    /// attempt changed nothing. Work that had passed and that the operator sent
+    /// back is not in here: they asked for a change, and no change is no answer.
+    /// Work that went back for a reviewer is: a finding can be wrong.
     fn began(&self, task: TaskId, cause: &Cause, opening: &Kept, owed_only: bool) -> Result<Sha> {
         let history = self.store.task_history(task)?;
         let mut at = opening.sha.clone();
         let mut cause = cause.clone();
         while let Some(parent) = cause.goes_on_from() {
             let answered = matches!(cause, Cause::Edit { .. });
+            // A reviewer can be wrong, and then the work is right as it is.
+            let reviewed = matches!(cause, Cause::Review { .. });
             let owed = history.iter().any(|logged| {
                 matches!(&logged.event, Event::AttemptEnded { attempt, outcome, .. }
                     if *attempt == parent
-                        && (outcome.was_cut_short()
+                        && (reviewed
+                            || outcome.was_cut_short()
                             || (answered && *outcome != AttemptOutcome::Success)))
             });
             if owed_only && !owed {
@@ -556,9 +578,10 @@ impl<'a> Driver<'a> {
             // of loss as F701 and a worse one, because the work discarded is a
             // person's. This is `abcc take`'s rule, `last_checkpoint`, so the two
             // verbs continue one tree.
-            Cause::Retry { .. } | Cause::Edit { .. } | Cause::Rescope { .. } => {
-                (last_checkpoint(&history), Some(parent))
-            }
+            Cause::Retry { .. }
+            | Cause::Edit { .. }
+            | Cause::Review { .. }
+            | Cause::Rescope { .. } => (last_checkpoint(&history), Some(parent)),
             Cause::Replay { .. } => (opening_checkpoint(&history, parent), None),
         };
         let Some(at) = wanted else {

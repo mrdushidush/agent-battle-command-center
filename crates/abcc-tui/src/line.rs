@@ -99,6 +99,27 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
                 "dropped"
             }
         ),
+        Event::ReviewAsked {
+            by, files, bytes, ..
+        } => format!(
+            "{by} reads the work · {} file(s), {bytes} bytes",
+            files.len()
+        ),
+        Event::ReviewMade {
+            by,
+            verdict,
+            findings,
+            ..
+        } => {
+            let serious = findings.iter().filter(|f| f.serious).count();
+            format!(
+                "{by} found {} ({serious} serious) · {}",
+                findings.len(),
+                clip(verdict)
+            )
+        }
+        Event::ReviewFailed { by, why, .. } => format!("no review by {by} · {}", clip(why)),
+        Event::SentBack { by, points, .. } => format!("sent back for {by} · {}", clip(points)),
         Event::TaskTransitioned {
             command, from, to, ..
         } => format!(
@@ -462,6 +483,7 @@ fn cause_text(cause: &Cause) -> String {
         Cause::Retry { of } => format!("retry of {of}"),
         Cause::Rescope { of } => format!("rescope of {of}"),
         Cause::Edit { of } => format!("edited {of}"),
+        Cause::Review { of } => format!("reviewed {of}"),
         Cause::Replay { of } => format!("replay of {of}"),
     }
 }

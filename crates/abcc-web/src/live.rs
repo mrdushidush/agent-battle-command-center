@@ -36,6 +36,17 @@ pub struct Status {
     pub trouble: Option<String>,
     /// The name of the model that is being loaded.
     pub loading: Option<String>,
+    /// Finished work that somebody outside reads. That goes on beside the crew,
+    /// so a new status of the run leaves it as it is.
+    pub reviewing: Vec<Reading>,
+}
+
+/// One review that is going on, or that waits for the one before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reading {
+    pub mission: i64,
+    pub task: i64,
+    pub by: String,
 }
 
 /// Written by the run, read by every open page.
@@ -72,7 +83,17 @@ impl Live {
 
     pub fn status(&self, status: Status) {
         let mut now = self.locked();
-        now.status = status;
+        let reviewing = std::mem::take(&mut now.status.reviewing);
+        now.status = Status {
+            reviewing,
+            ..status
+        };
+        now.changes += 1;
+    }
+
+    pub fn reviewing(&self, reviewing: Vec<Reading>) {
+        let mut now = self.locked();
+        now.status.reviewing = reviewing;
         now.changes += 1;
     }
 

@@ -57,6 +57,8 @@ mod paint;
 mod projects;
 pub mod pulse;
 pub mod replay;
+mod reviewer;
+mod reviews;
 pub mod run;
 mod runner;
 pub mod serve;

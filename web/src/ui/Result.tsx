@@ -6,6 +6,7 @@ import { useCampaign } from '../log/store';
 import { type DiffLine, type FileDiff, type Result, readPatch } from '../log/result';
 import { Button, useOrder } from './Button';
 import { Panel } from './Order';
+import { Review } from './Reviewer';
 import { Words } from './Words';
 
 const LOOK: Record<DiffLine['sign'], string> = {
@@ -184,9 +185,9 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
 }
 
 /** What the crew changed, what the checks said, and what is to happen with it */
-export function ResultPanel({ task, onClose, onNext }: { task: TaskView; onClose: () => void; onNext: (() => void) | undefined }) {
+export function ResultPanel({ task, reviewer, onClose, onNext }: { task: TaskView; /** Who could review it, if anybody is set */ reviewer: string | null; onClose: () => void; onNext: (() => void) | undefined }) {
   const [result, setResult] = useState<Result | string | null>(null);
-  const { tasks, missions } = useCampaign();
+  const { tasks, missions, status } = useCampaign();
   const mission = missions.get(task.mission) ?? task.title;
   const ask = useCallback(async () => setResult(await askResult(task.id)), [task.id]);
   useEffect(() => {
@@ -225,6 +226,7 @@ export function ResultPanel({ task, onClose, onNext }: { task: TaskView; onClose
             </ol>
           )}
           <Checks checks={result.checks} />
+          <Review task={task} attempt={result.attempt} status={status} name={reviewer} open={isReady(task) && !result.built_on && toCome(tasks, task.id).length === 0} />
         </div>
       )}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">

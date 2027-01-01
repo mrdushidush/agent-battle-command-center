@@ -43,9 +43,13 @@ impl Crew for Clerk {
         Ok(serde_json::json!({ "commands": [], "typed": null }))
     }
 
-    fn is_busy(&self) -> bool {
+    fn reviewer(&self) -> serde_json::Value {
+        serde_json::json!({ "who": "nobody" })
+    }
+
+    fn is_busy(&self) -> Option<String> {
         let orders = self.0.lock().expect("lock");
-        orders.last() == Some(&Order::Start)
+        (orders.last() == Some(&Order::Start)).then(|| "The crew is at work here.".to_owned())
     }
 }
 
@@ -262,7 +266,7 @@ fn data_needs_the_key() {
     let about = server.with_key("/api/about").send().expect("answer");
     assert_eq!(
         about.text().expect("text"),
-        r#"{"head":1,"path":"/a","place":"a","repo":"demo","version":"0.0.0"}"#
+        r#"{"place":"a","repo":"demo","path":"/a","version":"0.0.0","head":1}"#
     );
 }
 
@@ -323,7 +327,7 @@ fn a_page_hears_what_is_going_on_now_and_one_that_comes_later_hears_it_from_the_
     let mut early = server.follow(0);
     assert_eq!(
         early.any(),
-        "event: status\ndata: {\"running\":false,\"trouble\":null,\"loading\":null}\n"
+        "event: status\ndata: {\"running\":false,\"trouble\":null,\"loading\":null,\"reviewing\":[]}\n"
     );
     assert_eq!(early.any(), "event: turn\ndata: 0\n");
     assert_eq!(name(&early.any()), "live");
@@ -335,7 +339,7 @@ fn a_page_hears_what_is_going_on_now_and_one_that_comes_later_hears_it_from_the_
     });
     assert_eq!(
         early.any(),
-        "event: status\ndata: {\"running\":true,\"trouble\":null,\"loading\":null}\n"
+        "event: status\ndata: {\"running\":true,\"trouble\":null,\"loading\":null,\"reviewing\":[]}\n"
     );
     server.live.turn();
     for text in ["Let me ", "look.\n\nAt it"] {
@@ -459,11 +463,14 @@ fn a_page_turns_to_another_repository_and_an_old_tab_reaches_nothing() {
     let before = count();
     assert_eq!(post("/api/order", "a", r#"{"order": "start"}"#).0, 410);
     assert_eq!(count(), before);
+    // Nor can it turn the page away from what the other tab shows.
+    assert_eq!(post("/api/projects", "a", turn).0, 410);
     for path in [
         "/api/result/7",
         "/api/events/0",
         "/api/checks",
         "/api/models",
+        "/api/reviewer",
     ] {
         let asked = server.with_key(path).header("X-Abcc-Place", "a").send();
         assert_eq!(asked.expect("answer").status(), 410, "{path}");

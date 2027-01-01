@@ -45,6 +45,12 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "BSL-1.0",
+    # TLS for the one connection that leaves this computer, Claude's as a
+    # reviewer: aws-lc, rustls-webpki and untrusted.
+    "ISC",
+    # The list of root certificates, which is data. Nothing has to be shown or
+    # passed on with a program that was built with it.
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
 # exceptions = [
@@ -83,6 +89,13 @@ skip = [
     { crate = "syn" },
     # The 0.60/0.61 split that drags two copies of the windows-targets family.
     { crate = "windows-sys" },
+    # The same family, and a newer one through jni, which only Android builds.
+    { crate = "windows-link" },
+    # 0.22 through hyper-util, 0.23 through the Claude client.
+    { crate = "base64" },
+    # Only on a Mac: 0.9 through system-configuration, 0.10 through
+    # security-framework.
+    { crate = "core-foundation" },
 ]
 
 [sources]

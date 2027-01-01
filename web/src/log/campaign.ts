@@ -2,13 +2,31 @@
  * From the log to what is going on. A plain fold: the same events always give
  * the same campaign, whether they arrive live or all at once.
  */
-import type { AttemptPhase, Control, Event, Logged, Planned, Question, TaskState } from './events';
+import type { AttemptPhase, Control, Event, Finding, Logged, Planned, Question, Spent, TaskState } from './events';
 import { type Line, tell } from './feed';
 
 export interface Check {
   name: string;
   /** null: it could not be measured, which is not the same as passed */
   ok: boolean | null;
+}
+
+/** What somebody outside the crew said of the work of an order, filed under its last task */
+export interface ReviewView {
+  by: string;
+  /** The try whose work was read */
+  attempt: number;
+  /** `asked`: the answer is not there yet, or it never came */
+  state: 'asked' | 'made' | 'failed';
+  verdict: string;
+  findings: readonly Finding[];
+  /** Why there is none */
+  why: string;
+  spent: Spent | null;
+  /** Changed files that were too long to send */
+  leftOut: readonly string[];
+  /** The crew got the work back with this */
+  sentBack: boolean;
 }
 
 export interface TaskView {
@@ -37,6 +55,7 @@ export interface TaskView {
   ordered: Control['control'] | null;
   /** The commit, once the work is on the branch */
   landed: string;
+  review: ReviewView | null;
   /** What it was ordered with */
   mission: number;
   /** The task it comes after and builds on */
@@ -149,13 +168,13 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', mission: event.mission, after: null, createdAt: at_ms, startedAt: null, finishedAt: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', review: null, mission: event.mission, after: null, createdAt: at_ms, startedAt: null, finishedAt: null,
     });
     return null;
   }
   if (event.kind === 'mission_created') campaign.missions.set(seq, event.title);
   // the CTO's words are filed under the number of the mission
-  const order = 'mission' in event ? event.mission : 'attempt' in event && campaign.orders.has(event.attempt) ? event.attempt : undefined;
+  const order = 'mission' in event && !('task' in event) ? event.mission : 'attempt' in event && !('task' in event) && campaign.orders.has(event.attempt) ? event.attempt : undefined;
   if (order !== undefined) {
     planning(campaign, order, logged);
     return null;
@@ -271,6 +290,18 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'change_landed':
       task.landed = event.change;
+      break;
+    case 'review_asked':
+      task.review = { by: event.by, attempt: event.attempt, state: 'asked', verdict: '', findings: [], why: '', spent: null, leftOut: event.left_out ?? [], sentBack: false };
+      break;
+    case 'review_made':
+      if (task.review) task.review = { ...task.review, state: 'made', verdict: event.verdict, findings: event.findings, spent: event.spent };
+      break;
+    case 'review_failed':
+      task.review = { by: event.by, attempt: event.attempt, state: 'failed', verdict: '', findings: [], why: event.why, spent: null, leftOut: [], sentBack: false };
+      break;
+    case 'sent_back':
+      if (task.review) task.review = { ...task.review, sentBack: true };
       break;
   }
   return null;

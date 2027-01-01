@@ -78,6 +78,7 @@ use std::io::Write;
 
 use abcc_core::attempt::Cause;
 use abcc_core::event::{Control, Event};
+use abcc_core::order::{Said, orders};
 use abcc_core::outcome::{Headline, Outcome, Report};
 use abcc_core::replay::{AttemptTrace, Replay, TaskTrace};
 use abcc_core::seq::{AttemptId, Seq, TaskId};
@@ -86,7 +87,7 @@ use abcc_store::{Base, Store, StoreError};
 use abcc_vcs::{Repo, Sha};
 
 use crate::ops::{self, open_log};
-use crate::{AppError, Invocation, cli, operator};
+use crate::{AppError, Invocation, cli, operator, reviewer};
 
 /// What a landing would take, and the pair it would take it between.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,6 +489,92 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
     }))
 }
 
+/// What a reviewer gets to read: the work that one click on Accept would take.
+pub(crate) struct ForReview {
+    pub attempt: AttemptId,
+    pub pages: reviewer::Pages,
+}
+
+pub(crate) fn for_review(
+    ground: &ops::Ground,
+    store: &Store,
+    task: TaskId,
+) -> Result<ForReview, AppError> {
+    let log = crate::fun::read_all(store)?;
+    let replay = Replay::over(&log);
+    let trace = traced(&replay, task)?;
+    let Taken { parts, whole, .. } = taken(store, &log, &replay, task)?;
+    let (from, to) = (sha(&whole.from)?, sha(&whole.to)?);
+
+    let order = orders(&log)
+        .into_iter()
+        .find(|o| o.mission == trace.mission);
+    let order = order.map_or_else(
+        || trace.prompt.clone(),
+        |order| {
+            let replies = order.said.iter().filter_map(|said| match said {
+                Said::Replied(words) if !words.trim().is_empty() => Some(words.as_str()),
+                _ => None,
+            });
+            replies.fold(order.text.clone(), |all, more| {
+                format!("{all}\n\nLater: {more}")
+            })
+        },
+    );
+    let mut tasks = Vec::new();
+    for (id, _) in &parts {
+        let part = traced(&replay, *id)?;
+        let mut words = part.prompt.clone();
+        for logged in store.task_history(*id)? {
+            if let Event::ControlApplied {
+                control: Control::Redirect { prompt },
+                ..
+            } = logged.event
+            {
+                let _ = write!(words, "\n\nLater: {prompt}");
+            }
+        }
+        tasks.push((part.title.clone(), words));
+    }
+    // The order itself as the only task: once is enough.
+    tasks.retain(|(_, words)| *words != order);
+
+    let rungs = trace.attempts.last().map_or(&[][..], |a| &a.rungs);
+    let checks: Vec<String> = rungs.iter().map(in_short).collect();
+    let mut files = Vec::new();
+    for change in ground.repo.changed_between(&from, &to)? {
+        if let Some(text) = ground.repo.text_at(&to, &change.path)? {
+            files.push((change.path, text));
+        }
+    }
+    let pages = reviewer::Work {
+        order: &order,
+        tasks: &tasks,
+        checks: &checks,
+        patch: &ground.repo.patch_between(&from, &to)?,
+        files: &files,
+        names: &ground.repo.files_at(&to)?,
+    }
+    .pages();
+    Ok(ForReview {
+        attempt: whole.attempt,
+        pages,
+    })
+}
+
+fn in_short(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Measured(m) => {
+            let count = m.counts.map_or_else(String::new, |c| {
+                format!(", {} of {} tests passed", c.passed, c.run)
+            });
+            let passed = if m.exit == 0 { "passed" } else { "failed" };
+            format!("{}: {passed}{count}", m.rung)
+        }
+        Outcome::Unmeasured { rung, why } => format!("{rung}: could not run, {why}"),
+    }
+}
+
 /// The operator read the work and takes it: one commit on their branch.
 ///
 /// `attempt` is the one whose work they read. With `unchecked` they take work
@@ -609,20 +696,21 @@ fn record(store: &mut Store, parts: Vec<(TaskId, Work)>, change: &str) -> Result
     })
 }
 
-/// The operator said something about this work after it was done, and the crew
-/// has not gone on with it yet.
+/// The operator or the reviewer said something about this work after it was
+/// done, and the crew has not gone on with it yet.
 fn sent_on(store: &Store, task: TaskId) -> Result<bool, AppError> {
     let last = store.task_history(task)?.into_iter().rev().find(|l| {
         matches!(
             l.event,
             Event::AttemptEnded { .. }
+                | Event::SentBack { .. }
                 | Event::ControlRequested {
                     control: Control::Redirect { .. } | Control::Resume,
                     ..
                 }
         )
     });
-    Ok(last.is_some_and(|l| matches!(l.event, Event::ControlRequested { .. })))
+    Ok(last.is_some_and(|l| !matches!(l.event, Event::AttemptEnded { .. })))
 }
 
 /// The commit this task's work is in, once it was accepted.

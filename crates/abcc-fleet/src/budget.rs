@@ -54,7 +54,9 @@ pub fn spent(causes: &[Cause]) -> u32 {
     for cause in causes {
         match cause {
             // A new question. Everything before it was about something else.
-            Cause::Fresh | Cause::Edit { .. } | Cause::Rescope { .. } => chain = 1,
+            Cause::Fresh | Cause::Edit { .. } | Cause::Rescope { .. } | Cause::Review { .. } => {
+                chain = 1;
+            }
             Cause::Retry { .. } => chain = chain.saturating_add(1),
             // ⚠ "Re-run for the console's after-action view. **Produces no new
             // work.**" A replay that spent budget would let looking at a task

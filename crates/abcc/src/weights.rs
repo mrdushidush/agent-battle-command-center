@@ -395,7 +395,7 @@ pub fn digest_of(path: &Path) -> io::Result<String> {
         }
         hasher.update(&buf[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(abcc_engine::head::hex(&hasher.finalize()))
 }
 
 /// Find the file behind a model id.

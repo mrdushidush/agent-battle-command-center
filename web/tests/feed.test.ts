@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { latest, newCampaign, results, take, toCome } from '../src/log/campaign';
 import type { Event, Logged } from '../src/log/events';
+import { missing, reviewerName } from '../src/log/reviewer';
 import { currentVoice, hear, join, takeAll } from '../src/log/store';
 import { answersText } from '../src/ui/Order';
 import { doingText } from '../src/ui/Story';
@@ -19,6 +20,50 @@ const started: Event = { kind: 'attempt_started', task: 1 };
 const to = (state: string): Event => ({ kind: 'task_transitioned', task: 1, to: { state } }) as Event;
 const ran = (tool: string, output: string, exit: number | null = null, unmeasured: object | null = null): Event => ({ kind: 'tool_call_ended', attempt: 2, tool, exit, output, unmeasured });
 const lines = (...events: Event[]) => (fold(log(created, started, ...events)).feeds.get(1) ?? []).map(({ text, more, ok }) => ({ text, more, ok }));
+
+describe('a review', () => {
+  const won: Event[] = [created, started, to('accomplished')];
+  const asked: Event = { kind: 'review_asked', mission: 7, task: 1, attempt: 2, by: 'Grok', files: ['a.rs'], left_out: ['b.rs'], bytes: 5200 };
+  const serious = { place: 'a.rs:3', problem: 'It counts twice', shows: 'Two clicks, two counts.', serious: true };
+  const made: Event = { kind: 'review_made', mission: 7, task: 1, attempt: 2, by: 'Grok', verdict: 'Nearly.', findings: [serious, { ...serious, serious: false }], spent: { ms: 49_400, micro_dollars: 8000 } };
+  const back: Event = { kind: 'sent_back', task: 1, by: 'Grok', points: 'It counts twice' };
+
+  it('belongs to the task whose work was read, and not to the order', () => {
+    const campaign = fold(log(...won, asked));
+    expect(campaign.orders.size).toBe(0);
+    expect(campaign.tasks.get(1)?.review).toMatchObject({ by: 'Grok', attempt: 2, state: 'asked', leftOut: ['b.rs'], sentBack: false });
+  });
+
+  it('is told with what it found, what it took, and what came of it', () => {
+    const campaign = fold(log(...won, asked, made, back));
+    expect(campaign.tasks.get(1)?.review).toMatchObject({ state: 'made', verdict: 'Nearly.', sentBack: true });
+    const told = campaign.feeds.get(1)!.slice(-3);
+    expect(told.map(({ kind, text, ok }) => [kind, text, ok])).toEqual([
+      ['part', 'Grok reads the work', null],
+      ['say', 'Nearly.', false],
+      ['part', 'Back to the crew, with what Grok found', null],
+    ]);
+    expect(told[0].more).toBe('Sent: a.rs (6 KB in all)\nToo long to send whole: b.rs');
+    expect(told[1].more).toContain('Found 1 serious, 1 small (49 s, $0.008)\n\nSerious: It counts twice (a.rs:3)\nTwo clicks, two counts.');
+    // the page tells the lines apart by their place in the log
+    expect(new Set(told.map((l) => l.seq)).size).toBe(3);
+  });
+
+  it('that did not come says why, and the work is as good as before', () => {
+    const task = fold(log(...won, { kind: 'review_failed', mission: 7, task: 1, attempt: 2, by: 'Grok', why: 'You skipped it.' })).tasks.get(1);
+    expect(task).toMatchObject({ state: 'accomplished', review: { state: 'failed', why: 'You skipped it.' } });
+  });
+
+  it('says what is missing before anybody can read', () => {
+    const nobody = { who: 'nobody', model: 'x', grok: { installed: true, signed_in: false }, claude: { signed_in: true, models: [{ id: 'x', name: 'Claude X', input: 1, output: 2 }] } } as const;
+    expect(reviewerName(nobody)).toBe(null);
+    expect(reviewerName({ ...nobody, who: 'claude' })).toBe('Claude X');
+    expect(missing(nobody, 'nobody')).toBe('');
+    expect(missing(nobody, 'grok')).toContain('grok login');
+    expect(missing({ ...nobody, grok: { installed: false, signed_in: false } }, 'grok')).toContain('not on this computer');
+    expect(missing(nobody, 'claude')).toBe('');
+  });
+});
 
 describe('the feed', () => {
   it('tells a real run part by part, and ends with the result', () => {

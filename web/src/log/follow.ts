@@ -9,6 +9,7 @@ import type { Logged, Order, Piece, Status } from './events';
 import type { Models } from './models';
 import type { Checks, Projects, Turn } from './projects';
 import type { Result } from './result';
+import type { Reviewers } from './reviewer';
 
 export interface Listener {
   /** A block of events, in order */
@@ -148,6 +149,8 @@ export const askModels = () => ask<Models>('/api/models');
 export const askResult = (task: number) => ask<Result>(`/api/result/${task}`);
 /** How the work here is checked */
 export const askChecks = () => ask<Checks>('/api/checks');
+/** Who reads finished work, and who could */
+export const askReviewers = () => ask<Reviewers>('/api/reviewer');
 /** The repositories that can be opened */
 export const askProjects = () => ask<Projects>('/api/projects');
 

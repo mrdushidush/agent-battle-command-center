@@ -36,6 +36,7 @@
 //! 10.584 s after unloading and loading the same model.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use abcc_core::run::{AttemptPhase, MissionPhase};
@@ -386,11 +387,20 @@ static DIGESTS: LazyLock<Vec<String>> = LazyLock::new(|| {
     PREFIXES
         .iter()
         .map(|prefix| {
-            let full = format!("{:x}", Sha256::digest(prefix.as_bytes()));
+            let full = hex(&Sha256::digest(prefix.as_bytes()));
             full[..DIGEST_CHARS].to_owned()
         })
         .collect()
 });
+
+/// A digest as everybody writes it down.
+#[must_use]
+pub fn hex(digest: &[u8]) -> String {
+    digest.iter().fold(String::new(), |mut all, byte| {
+        let _ = write!(all, "{byte:02x}");
+        all
+    })
+}
 
 /// How much of the SHA-256 is kept. Sixteen hex characters is 64 bits over a
 /// nine-element set that changes when somebody edits a charter, which is not a

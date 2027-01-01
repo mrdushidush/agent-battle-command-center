@@ -397,7 +397,9 @@ fn planning(order: &Order, found: &str) -> String {
          - `title`: one short line that says what will be there afterwards.\n\
          - `what`: everything the coder has to know. It sees this text and the repository, and \
            neither the order nor the other tasks. Name the files, the functions, how they \
-           behave, also in the odd cases, and the tests to write.\n\
+           behave, also in the odd cases, and the tests to write. Make up your mind before you \
+           write a line: it holds what is to be done, and not how you got there, no other way \
+           that you thought of, and no \"maybe\", \"actually\" or \"I will assume\".\n\
          - `level`: how hard it is, from 1 (a line or two) to 10 (few people could do it).\n\n\
          `summary` is for the operator, who reads it before anybody starts and then says yes or \
          no. Nothing of it exists yet, so write what they will get, not what was done: one or two \

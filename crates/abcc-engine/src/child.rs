@@ -173,6 +173,8 @@ pub struct Spawn {
     args: Vec<OsString>,
     cwd: PathBuf,
     budget: Duration,
+    /// On top of the allowlist. Only ever values that ABCC makes up itself.
+    sets: Vec<(&'static str, &'static str)>,
 }
 
 impl Spawn {
@@ -187,7 +189,16 @@ impl Spawn {
             args: Vec::new(),
             cwd: cwd.into(),
             budget: Duration::from_mins(2),
+            sets: Vec::new(),
         }
+    }
+
+    /// Variables this child gets besides the ones on the list. They are fixed
+    /// words: nothing of the operator's environment gets in this way.
+    #[must_use]
+    pub fn sets(mut self, sets: &[(&'static str, &'static str)]) -> Spawn {
+        self.sets.extend_from_slice(sets);
+        self
     }
 
     #[must_use]
@@ -506,6 +517,7 @@ fn prepare(command: &mut Command, spec: &Spawn) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     scrub_env(command);
+    command.envs(spec.sets.iter().copied());
 }
 
 /// End a child and everything it started. `npm test` is a shell that starts Node,

@@ -1133,6 +1133,10 @@ const fn attempt_of(event: &Event) -> Option<AttemptId> {
         // listed because the question this function answers is *which attempt is
         // this about*, and the answer is not `None` — a reading that wants only
         // the flight has `AttemptTrace::ended` to bound it with.
+        // The same goes for a review of what the attempt left.
+        | Event::ReviewAsked { attempt, .. }
+        | Event::ReviewMade { attempt, .. }
+        | Event::ReviewFailed { attempt, .. }
         | Event::ChangeLanded { attempt, .. } => Some(*attempt),
         Event::RunStarted { .. }
         | Event::ModeDowngraded { .. }
@@ -1147,6 +1151,7 @@ const fn attempt_of(event: &Event) -> Option<AttemptId> {
         | Event::PlanMade { .. }
         | Event::PlanFailed { .. }
         | Event::OrderClosed { .. }
+        | Event::SentBack { .. }
         | Event::TaskTransitioned { .. }
         | Event::CommandRefused { .. }
         | Event::AttemptStarted { .. }

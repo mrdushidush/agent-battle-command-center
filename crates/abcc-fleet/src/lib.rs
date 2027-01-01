@@ -181,6 +181,9 @@ enum Held {
     /// separately by [`Fleet::redirect_in_force`] — which every admission asks,
     /// including the `Queued` one this variant is not.
     Redirected,
+    /// The hold is work that had passed, on its way back with what a reviewer
+    /// found in it. See [`Fleet::review_in_force`].
+    Reviewed,
 }
 
 /// The operator's stand-down: **fly out what is in flight, then admit nothing
@@ -253,6 +256,8 @@ pub struct Fleet<'a> {
     permit: Option<Arc<dyn Permit>>,
     in_flight: InFlight,
     stand_down: StandDown,
+    /// Hears of every attempt that has landed, before the next one starts.
+    landed: Option<Arc<dyn Fn(TaskId) + Send + Sync>>,
 }
 
 impl<'a> Fleet<'a> {
@@ -287,6 +292,7 @@ impl<'a> Fleet<'a> {
             // down, which is what `abcc fleet` did before either existed.
             in_flight: InFlight::default(),
             stand_down: StandDown::default(),
+            landed: None,
         }
     }
 
@@ -365,6 +371,14 @@ impl<'a> Fleet<'a> {
         self
     }
 
+    /// Tell this one about every attempt that has landed. The crew waits for it,
+    /// so what takes time belongs on a thread of its own.
+    #[must_use]
+    pub fn landed(mut self, landed: Arc<dyn Fn(TaskId) + Send + Sync>) -> Fleet<'a> {
+        self.landed = Some(landed);
+        self
+    }
+
     /// What the fleet would run next, folded out of the log.
     ///
     /// # Errors
@@ -405,6 +419,10 @@ impl<'a> Fleet<'a> {
                     // having been stopped — and stated rather than asserted,
                     // because a redirect with nothing to fork from is a fresh
                     // start on the new prompt and not a panic.
+                    None => Cause::Fresh,
+                },
+                Held::Reviewed => match self.last_attempt(row.id)? {
+                    Some(of) => Cause::Review { of },
                     None => Cause::Fresh,
                 },
             };
@@ -520,6 +538,7 @@ impl<'a> Fleet<'a> {
             // A redirect is an instruction to the task, so it outlives the one
             // attempt the fold that found it admitted.
             let redirect = self.redirect_in_force(task)?;
+            let review = self.review_in_force(task)?;
             let (causes, asks) = self.asked(task, &cause)?;
             // 🚨 F646: asked **beside the cause**. A redirect's `Cause::Edit`
             // resets the line of enquiry, so a cause-blind answer — which
@@ -539,7 +558,8 @@ impl<'a> Fleet<'a> {
             .ceiling(self.ceiling)
             .secrets(self.secrets.clone())
             .permit(self.permit.clone())
-            .redirect(redirect);
+            .redirect(redirect)
+            .review(review);
             if let Some(toolchain) = &self.toolchain {
                 driver = driver.toolchain(*toolchain);
             }
@@ -558,6 +578,9 @@ impl<'a> Fleet<'a> {
             // does not fly past.
             let stopped = landed.next.is_none();
             flown.push(landed);
+            if let Some(landed) = &self.landed {
+                landed(task);
+            }
             if stopped {
                 return Ok(Sortie {
                     flown,
@@ -627,6 +650,16 @@ impl<'a> Fleet<'a> {
     /// used would be a mutation of the log, which ADR-0004 does not have.
     fn held(&self, task: TaskId, since: Seq) -> Result<Held> {
         let history = self.store.task_history(task)?;
+        let caused_by = history.iter().rev().find_map(|logged| match &logged.event {
+            Event::ControlApplied { control, .. } => Some(Some(control)),
+            Event::SentBack { .. } => Some(None),
+            _ => None,
+        });
+        // Before the question whether somebody pressed Continue: that is no other
+        // way to go on here, and what it goes on from is still good work.
+        if caused_by == Some(None) {
+            return Ok(Held::Reviewed);
+        }
 
         if history.iter().any(|logged| {
             logged.seq > since
@@ -641,11 +674,7 @@ impl<'a> Fleet<'a> {
             return Ok(Held::Asked);
         }
 
-        let caused_by = history.iter().rev().find_map(|logged| match &logged.event {
-            Event::ControlApplied { control, .. } => Some(control),
-            _ => None,
-        });
-        Ok(match caused_by {
+        Ok(match caused_by.flatten() {
             Some(Control::Redirect { .. }) => Held::Redirected,
             // `pause`, `halt`, or a hold with no verb behind it at all. All three
             // are the operator having stopped this task, and they wait.
@@ -692,6 +721,22 @@ impl<'a> Fleet<'a> {
                 } => Some(prompt.clone()),
                 _ => None,
             }))
+    }
+
+    /// What a reviewer found in this task's work, for every attempt since then.
+    ///
+    /// The operator's own words come after it and not instead of it: both are in
+    /// the brief, and the brief says which of them wins.
+    ///
+    /// # Errors
+    ///
+    /// [`FleetError::Store`] if the log will not read.
+    pub fn review_in_force(&self, task: TaskId) -> Result<Option<String>> {
+        let history = self.store.task_history(task)?;
+        Ok(history.iter().rev().find_map(|logged| match &logged.event {
+            Event::SentBack { points, .. } => Some(points.clone()),
+            _ => None,
+        }))
     }
 
     /// The last attempt this task had, which is the one a retry follows.

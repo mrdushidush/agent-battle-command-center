@@ -423,6 +423,44 @@ impl Repo {
         )
     }
 
+    /// A file as it is in a snapshot, or nothing if it is not there or is no
+    /// text.
+    ///
+    /// # Errors
+    ///
+    /// Fails if git will not answer.
+    pub fn text_at(&self, at: &Sha, path: &str) -> Result<Option<String>> {
+        // Its type is asked first: a submodule is a commit, and no file at all is
+        // not worth an error.
+        let named = format!("{at}:{path}");
+        if !run(&self.root, ["cat-file", "-t", &named]).is_ok_and(|kind| kind.trim() == "blob") {
+            return Ok(None);
+        }
+        let text = run(&self.root, ["cat-file", "blob", &named])?;
+        Ok((!text.contains('\0')).then_some(text))
+    }
+
+    /// Every file of a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Fails if git will not answer.
+    pub fn files_at(&self, at: &Sha) -> Result<Vec<String>> {
+        let out = run(
+            &self.root,
+            [
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                at.as_str(),
+            ],
+        )?;
+        let names = out.split('\0').filter(|name| !name.is_empty());
+        Ok(names.map(str::to_owned).collect())
+    }
+
     /// Put the working tree back to a snapshot. Measured at **0.06 s**.
     ///
     /// ⚠ This is exact *up to the repository's own text attributes* — see the

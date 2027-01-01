@@ -132,6 +132,9 @@ is the one number this project is judged on — human review minutes per merged
 change — and it is the one number no agent may type, because an agent typing it
 fabricates the measurement.
 
+This has nothing to do with the reviewer that can be set on the page of
+`abcc serve` (Grok or Claude): that one advises, and its minutes are not yours.
+
 Name the task, not the sha: `review` resolves `t42` against the log's own
 landings and refuses anything it did not land. A sha or an unambiguous
 abbreviation work too. Add `--boundary` when the change touched more than one

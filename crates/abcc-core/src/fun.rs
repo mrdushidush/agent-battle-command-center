@@ -526,6 +526,11 @@ pub const fn in_flight(event: &Event) -> bool {
         | Event::PlanMade { .. }
         | Event::PlanFailed { .. }
         | Event::OrderClosed { .. }
+        // A review runs beside the crew, and after it.
+        | Event::ReviewAsked { .. }
+        | Event::ReviewMade { .. }
+        | Event::ReviewFailed { .. }
+        | Event::SentBack { .. }
         | Event::TaskTransitioned { .. }
         | Event::CommandRefused { .. }
         | Event::OperatorAnswered { .. }

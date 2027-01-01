@@ -37,6 +37,8 @@ thiserror = { workspace = true }
 # endpoint from the one `abcc-engine` posts to, and asking a server what it is
 # actually serving is the operator's question rather than the provider's.
 reqwest = { workspace = true }
+anthropic = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 # The paint player is tested against a GIF the test writes, so the encoder is

@@ -23,7 +23,7 @@ pub mod key;
 mod live;
 mod stream;
 
-pub use live::{Live, Piece, Status};
+pub use live::{Live, Piece, Reading, Status};
 
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
@@ -33,7 +33,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -118,6 +118,19 @@ pub enum Order {
     Drop {
         mission: i64,
     },
+    /// Have the reviewer read this task's work and that of those it builds on,
+    /// also if there was a review before.
+    Review {
+        task: i64,
+    },
+    /// Don't wait for the review of this mission.
+    Skip {
+        mission: i64,
+    },
+    /// Who reads finished work from now on. Who there is, is the crew's business.
+    Reviewer {
+        setting: serde_json::Value,
+    },
     /// How the work is checked from now on. Empty: what the repository says.
     Checks {
         line: String,
@@ -163,9 +176,12 @@ pub trait Crew: Send + Sync {
     /// Why that is not known, as a sentence for the page.
     fn checks(&self) -> Result<serde_json::Value, String>;
 
-    /// Whether something runs that would be lost from sight if the page turned to
-    /// another repository.
-    fn is_busy(&self) -> bool;
+    /// Who reads finished work, and who could.
+    fn reviewer(&self) -> serde_json::Value;
+
+    /// What would be lost from sight if the page turned to another repository, as
+    /// a sentence for the page.
+    fn is_busy(&self) -> Option<String>;
 }
 
 /// One repository: what the page shows, and who works there.
@@ -277,6 +293,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/order", post(order))
         .route("/api/models", get(models))
         .route("/api/checks", get(checks))
+        .route("/api/reviewer", get(reviewer))
         .route("/api/result/{task}", get(result))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
@@ -304,12 +321,16 @@ async fn same_place(
     request: Request,
     next: middleware::Next,
 ) -> Response {
-    let named = request.headers().get(PLACE).map(HeaderValue::as_bytes);
-    let place = shared.place().await;
-    if named.is_some_and(|named| named != place.id.as_bytes()) {
-        return (StatusCode::GONE, "Another project is open now.").into_response();
+    match elsewhere(request.headers(), &*shared.place().await) {
+        Some(gone) => gone,
+        None => next.run(request).await,
     }
-    next.run(request).await
+}
+
+fn elsewhere(headers: &HeaderMap, place: &Place) -> Option<Response> {
+    let named = headers.get(PLACE)?;
+    (named.as_bytes() != place.id.as_bytes())
+        .then(|| (StatusCode::GONE, "Another project is open now.").into_response())
 }
 
 async fn projects(State(shared): State<Arc<Shared>>) -> Response {
@@ -335,16 +356,19 @@ enum Turn {
     },
 }
 
-const BUSY: &str = "The crew is at work here. Pause or stop it first.";
-
-async fn turn(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+async fn turn(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
     let turn: Turn = match serde_json::from_slice(&body) {
         Ok(turn) => turn,
         Err(e) => return (StatusCode::BAD_REQUEST, format!("not a project: {e}")).into_response(),
     };
     let _one = shared.turning.lock().await;
-    if shared.place().await.crew.is_busy() {
-        return (StatusCode::CONFLICT, BUSY).into_response();
+    let now = shared.place().await;
+    // A page that is behind would turn another one away from what it shows.
+    if let Some(gone) = elsewhere(&headers, &now) {
+        return gone;
+    }
+    if let Some(busy) = now.crew.is_busy() {
+        return (StatusCode::CONFLICT, busy).into_response();
     }
     let projects = Arc::clone(&shared.projects);
     let opened = tokio::task::spawn_blocking(move || match turn {
@@ -358,8 +382,8 @@ async fn turn(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     };
     let mut place = shared.place.write().await;
     // Started in the meantime.
-    if place.crew.is_busy() {
-        return (StatusCode::CONFLICT, BUSY).into_response();
+    if let Some(busy) = place.crew.is_busy() {
+        return (StatusCode::CONFLICT, busy).into_response();
     }
     *place = Arc::new(next);
     StatusCode::NO_CONTENT.into_response()
@@ -398,7 +422,7 @@ async fn events(State(shared): State<Arc<Shared>>, Path(since): Path<i64>) -> Re
     }
 }
 
-async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+async fn order(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
     let order: Order = match serde_json::from_slice(&body) {
         Ok(order) => order,
         Err(e) => return (StatusCode::BAD_REQUEST, format!("not an order: {e}")).into_response(),
@@ -406,6 +430,11 @@ async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     // It opens files and may wait for another writer, so not on the thread that
     // every open page is served from.
     let place = Arc::clone(&shared.place).read_owned().await;
+    // Once more, now that nobody can turn the page: the numbers in an order mean
+    // other tasks in another repository.
+    if let Some(gone) = elsewhere(&headers, &place) {
+        return gone;
+    }
     match tokio::task::spawn_blocking(move || place.crew.order(order)).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
@@ -415,6 +444,10 @@ async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 
 async fn checks(State(shared): State<Arc<Shared>>) -> Response {
     asked(&shared, |crew| crew.checks()).await
+}
+
+async fn reviewer(State(shared): State<Arc<Shared>>) -> Response {
+    asked(&shared, |crew| Ok(crew.reviewer())).await
 }
 
 async fn models(State(shared): State<Arc<Shared>>) -> Response {

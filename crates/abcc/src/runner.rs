@@ -26,6 +26,8 @@ use crate::fleet::{self, Edge};
 use crate::fun::read_all;
 use crate::lmstudio::Server;
 use crate::lock::FleetLock;
+use crate::reviewer::{self, Setting};
+use crate::reviews::Reviews;
 use crate::{AppError, Invocation, checks, cli, land, models, operator, ops};
 
 /// As many bytes as an order may have: about ten pages.
@@ -33,8 +35,8 @@ const LONGEST_ORDER: usize = 30_000;
 
 pub(crate) struct Runner(Arc<Inner>);
 
-struct Inner {
-    at: Invocation,
+pub(crate) struct Inner {
+    pub(crate) at: Invocation,
     args: cli::Run,
     in_flight: InFlight,
     /// Ends the run after the task it is on. Every run has its own.
@@ -42,25 +44,35 @@ struct Inner {
     /// The order that is being planned, and how to stop that.
     planning: Mutex<Option<(MissionId, ControlHandle)>>,
     questions: Arc<Questions>,
-    live: Arc<Live>,
+    pub(crate) live: Arc<Live>,
+    pub(crate) reviews: Reviews,
     /// Opened once, before any run, like every other console's.
     desk: Mutex<FleetDesk>,
-    now: Mutex<Now>,
+    pub(crate) now: Mutex<Now>,
     /// One order at a time. Two open pages could accept a task and send it back in
     /// the same moment.
-    orders: Mutex<()>,
+    pub(crate) orders: Mutex<()>,
     /// Somebody chose a model on the page, which counts more than the name that
     /// `abcc serve` was started with.
     chosen: AtomicBool,
 }
 
-#[derive(Default)]
-struct Now {
-    running: bool,
+#[derive(Default, PartialEq, Eq)]
+enum Doing {
+    #[default]
+    Nothing,
+    Running,
     /// A model is being loaded, and nothing else may happen until it is.
-    loading: bool,
+    Loading,
+}
+
+#[derive(Default)]
+pub(crate) struct Now {
+    doing: Doing,
     /// Start was pressed while a run was coming down, so it goes on after it.
     again: bool,
+    /// The operator stopped the crew. It starts when they say so and not before.
+    pub(crate) rests: bool,
 }
 
 impl Runner {
@@ -88,21 +100,27 @@ impl Runner {
             stand_down: Mutex::default(),
             planning: Mutex::default(),
             live,
+            reviews: Reviews::default(),
             now: Mutex::default(),
             orders: Mutex::default(),
             chosen: AtomicBool::new(false),
         })))
     }
 
+    pub(crate) fn of(inner: &Arc<Inner>) -> Runner {
+        Runner(Arc::clone(inner))
+    }
+
     fn start(&self) -> Result<(), AppError> {
         let inner = &self.0;
         let mut now = locked(&inner.now);
-        if now.running {
+        now.rests = false;
+        if now.doing == Doing::Running {
             now.again = true;
             return Ok(());
         }
         let lock = inner.free(&now)?;
-        now.running = true;
+        now.doing = Doing::Running;
         now.again = false;
         inner.live.status(Status {
             running: true,
@@ -129,7 +147,7 @@ impl Runner {
     /// Start, for something that is on the log by now. If nothing can run at the
     /// moment it waits there, and Start says why: an error here would read as if
     /// the order had not been taken, and it would be given a second time.
-    fn start_soon(&self) {
+    pub(crate) fn start_soon(&self) {
         let _ = self.start();
     }
 
@@ -142,7 +160,7 @@ impl Runner {
             inner: Arc::clone(inner),
             lock: Some(inner.free(&now)?),
         };
-        now.loading = true;
+        now.doing = Doing::Loading;
         inner.chosen.store(true, Ordering::Relaxed);
         inner.live.status(Status {
             loading: Some(model.clone()),
@@ -166,7 +184,11 @@ impl Runner {
     /// earlier Start that has not begun yet.
     fn steer(&self, task: i64, control: Control) -> Result<(), AppError> {
         let task = TaskId::at(Seq::new(task));
-        locked(&self.0.now).again = false;
+        {
+            let mut now = locked(&self.0.now);
+            now.again = false;
+            now.rests = !matches!(control, Control::Redirect { .. });
+        }
         match locked(&self.0.desk).request(task, control)? {
             Delivered::ToTheWorker => Ok(()),
             Delivered::LoggedOnly | Delivered::NotInFlight { .. } => Err(AppError::Refused(
@@ -496,6 +518,11 @@ impl Crew for Runner {
             Order::Begin { mission, without } => self.begin(mission, &without),
             Order::Whole { mission } => self.whole(mission),
             Order::Drop { mission } => self.drop_order(mission),
+            Order::Review { task } => self.0.review(TaskId::at(Seq::new(task)), true),
+            Order::Skip { mission } => self.0.reviews.skip(mission),
+            Order::Reviewer { setting } => serde_json::from_value::<Setting>(setting)
+                .map_err(|e| AppError::Refused(format!("Not a reviewer: {e}.")))
+                .and_then(|setting| setting.keep()),
             Order::Checks { line } => {
                 ops::ground(&self.0.at).and_then(|ground| checks::keep(&ground.home, &line))
             }
@@ -518,9 +545,16 @@ impl Crew for Runner {
             .map_err(|e| in_words(&e))
     }
 
-    fn is_busy(&self) -> bool {
+    fn reviewer(&self) -> serde_json::Value {
+        reviewer::overview()
+    }
+
+    fn is_busy(&self) -> Option<String> {
         let now = locked(&self.0.now);
-        now.running || now.loading
+        if now.doing != Doing::Nothing {
+            return Some("The crew is at work here. Pause or stop it first.".to_owned());
+        }
+        self.0.reviews.busy()
     }
 
     fn models(&self) -> Result<serde_json::Value, String> {
@@ -529,7 +563,7 @@ impl Crew for Runner {
 }
 
 impl Inner {
-    fn fly(&self) -> Result<(), AppError> {
+    fn fly(self: &Arc<Self>) -> Result<(), AppError> {
         let ground = ops::ground(&self.at)?;
         let mut out = io::stdout();
         // Before the orders are read: one that comes later ends this run early,
@@ -544,6 +578,10 @@ impl Inner {
             stand_down,
             live: Some(Arc::clone(&self.live)),
             permit: Some(Arc::clone(&self.questions) as _),
+            landed: Some({
+                let inner = Arc::clone(self);
+                Arc::new(move |task| inner.has_landed(task))
+            }),
         };
         let sortie = fleet::fly(&ground, &args, ready, edge)?;
         fleet::report(&sortie, &mut out)
@@ -590,10 +628,10 @@ impl Inner {
     /// The right to use the model, if nobody is using it.
     fn free(&self, now: &Now) -> Result<FleetLock, AppError> {
         let busy = |why: &str| Err(AppError::Refused(why.to_owned()));
-        if now.loading {
+        if now.doing == Doing::Loading {
             return busy("A model is still being loaded. Wait until it is ready.");
         }
-        if now.running {
+        if now.doing == Doing::Running {
             return busy("A task is running with this model. Pause or stop it first.");
         }
         FleetLock::take(&ops::ground(&self.at)?.home, self.args.base_url.as_deref())
@@ -656,8 +694,7 @@ impl Over {
             ..Status::default()
         });
         self.lock = None;
-        now.running = false;
-        now.loading = false;
+        now.doing = Doing::Nothing;
     }
 }
 
@@ -699,7 +736,7 @@ fn undecided(store: &Store, task: TaskId) -> Result<Vec<TaskId>, AppError> {
 }
 
 /// Work that a later task has started from stays as it is.
-fn nothing_on_top(store: &Store, task: TaskId) -> Result<(), AppError> {
+pub(crate) fn nothing_on_top(store: &Store, task: TaskId) -> Result<(), AppError> {
     if let Some(later) = ops::built_on(store, task)? {
         let title = ops::row(store, later)?.title;
         return Err(AppError::Refused(format!(
@@ -743,7 +780,7 @@ impl End {
 }
 
 /// The work a task left, which is what it goes on from.
-fn left(store: &Store, task: TaskId) -> Result<CheckpointId, AppError> {
+pub(crate) fn left(store: &Store, task: TaskId) -> Result<CheckpointId, AppError> {
     store
         .task_history(task)?
         .iter()
@@ -757,7 +794,7 @@ fn left(store: &Store, task: TaskId) -> Result<CheckpointId, AppError> {
         })
 }
 
-fn not_on_the_branch(store: &Store, task: TaskId) -> Result<(), AppError> {
+pub(crate) fn not_on_the_branch(store: &Store, task: TaskId) -> Result<(), AppError> {
     let landed = |l: &Logged| matches!(l.event, Event::ChangeLanded { .. });
     if store.task_history(task)?.iter().any(landed) {
         return Err(AppError::Refused(
@@ -768,7 +805,7 @@ fn not_on_the_branch(store: &Store, task: TaskId) -> Result<(), AppError> {
 }
 
 /// What went wrong, for somebody who is looking at a page and not at a terminal.
-fn in_words(e: &AppError) -> String {
+pub(crate) fn in_words(e: &AppError) -> String {
     match e {
         AppError::Confirm(confirm::ConfirmError::Transport { .. }) => {
             "The model server does not answer. Open LM Studio, turn its local server on, and try \
@@ -783,6 +820,6 @@ fn in_words(e: &AppError) -> String {
     }
 }
 
-fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }

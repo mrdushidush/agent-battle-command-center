@@ -558,7 +558,7 @@ fn a_tool_call_written_inside_the_trace_is_recovered_only_from_its_end() {
     assert_eq!(silent[0].id, "from_reasoning_0");
     // A number-shaped path would be mangled by a blind JSON read; the probe
     // accepts that (the server's parser does the same without a schema).
-    assert_eq!(silent[1].arguments, r#"{"offset":10,"path":2024}"#);
+    assert_eq!(silent[1].arguments, r#"{"path":2024,"offset":10}"#);
 
     let spoke = calls(&turn(vec![(Duration::ZERO, text_chunk("the answer"))]));
     assert!(spoke.is_empty(), "{spoke:?}");

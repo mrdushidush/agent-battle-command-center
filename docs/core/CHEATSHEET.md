@@ -117,6 +117,22 @@ On the page of `abcc serve`, press the name of the repository: there you change
 the check, open another project, or make a new one. Started outside of a
 repository, `abcc serve` opens the last one.
 
+## Somebody who reads it once more
+
+On the page of `abcc serve`, press the line under the model: **Nobody** (as it
+comes), **Grok** or **Claude**. When an order is done, the reviewer reads all of
+it once. Something serious goes back to the crew, once; then it is your turn.
+Your checks still decide, and you still accept.
+
+- The work leaves your computer for this, to xAI or to Anthropic. The page says
+  what goes out.
+- Grok needs its own program and a subscription: `grok login`.
+- Claude costs money for each review, and the result says how much. Sign in with
+  `ant auth login`, or set `ANTHROPIC_API_KEY` before you start `abcc`. (The `ant`
+  program: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)
+
+Runs in a terminal are not reviewed by anybody but you: `abcc review`.
+
 ## Three commands for looking
 
 * `abcc replay t42` — one task, after the fact. Start here, always.

@@ -67,19 +67,35 @@ fn refused_before(refusal: Option<&Refusal>) -> String {
     })
 }
 
+/// What was said about the work since the task was written.
+#[derive(Clone, Copy, Default)]
+pub struct Words<'a> {
+    /// By the operator.
+    pub redirect: Option<&'a str>,
+    /// By a reviewer, about work that had passed.
+    pub review: Option<&'a str>,
+    /// By a check, about the tree that is there now.
+    pub refused: Option<&'a Refusal>,
+}
+
+impl Words<'_> {
+    fn text(&self) -> String {
+        redirected(self.redirect) + &reviewed(self.review) + &refused_before(self.refused)
+    }
+}
+
 /// What Recon is asked, opening the Localize phase.
 #[must_use]
-pub fn localize(row: &TaskRow, redirect: Option<&str>, refused: Option<&Refusal>) -> String {
+pub fn localize(row: &TaskRow, words: &Words<'_>) -> String {
     format!(
-        "## The task\n\n{}\n\n{}\n{}{}\n## What is wanted from you now\n\n\
+        "## The task\n\n{}\n\n{}\n{}\n## What is wanted from you now\n\n\
          Find the place. Name the files and the specific lines the change belongs in, \
          and say what is already there. You are read-only: nothing you do can change \
          the tree, so look as widely as you need to. When you know where the work \
          goes, say so and stop asking for tools.\n",
         row.title,
         row.prompt,
-        redirected(redirect),
-        refused_before(refused)
+        words.text()
     )
 }
 
@@ -122,6 +138,21 @@ fn redirected(prompt: Option<&str>) -> String {
     })
 }
 
+/// What a reviewer found. It read the work and could not run it, so it can be
+/// wrong, and the coder has to be allowed to say so.
+fn reviewed(points: Option<&str>) -> String {
+    points.map_or_else(String::new, |points| {
+        format!(
+            "\n## A reviewer read the finished work and found something\n\n{points}\n\n\
+             The tree you are looking at goes on from that work, which had passed every \
+             check. Look at each point first. Where it is right, correct it, and add a \
+             test that shows it if the project has tests. Where the code does the right \
+             thing already, leave it and say why: the reviewer could not run anything. \
+             Change nothing else.\n"
+        )
+    })
+}
+
 /// What `abcc chat` opens with: the task, and that a person is on the other end.
 ///
 /// One conversation under Builders for the whole chat (PLAN-TOOL B2 by
@@ -151,14 +182,9 @@ pub fn chat_refused(refusal: &Refusal) -> String {
 /// or time: on 98 unimpeded attempts a test really ran 81 of 81 times and 14 of
 /// those green, measured, true claims sat on trees the gate fails.
 #[must_use]
-pub fn change(
-    row: &TaskRow,
-    found: &str,
-    redirect: Option<&str>,
-    refused: Option<&Refusal>,
-) -> String {
+pub fn change(row: &TaskRow, found: &str, words: &Words<'_>) -> String {
     format!(
-        "## The task\n\n{}\n\n{}\n{}{}\n## What Recon reported\n\n{found}\n\n\
+        "## The task\n\n{}\n\n{}\n{}\n## What Recon reported\n\n{found}\n\n\
          ## What is wanted from you now\n\n\
          Make the change. Recon's report is a claim about the tree rather than a \
          measurement of it, so check the part you are about to rely on before you \
@@ -166,8 +192,7 @@ pub fn change(
          stop asking for tools.\n",
         row.title,
         row.prompt,
-        redirected(redirect),
-        refused_before(refused)
+        words.text()
     )
 }
 

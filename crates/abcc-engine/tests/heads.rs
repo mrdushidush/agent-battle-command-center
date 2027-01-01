@@ -264,7 +264,7 @@ fn every_head_carries_the_same_output_budget() {
 #[test]
 fn a_postings_digest_is_taken_of_the_prefix_it_was_shown() {
     for posting in Posting::ALL {
-        let expected = format!("{:x}", Sha256::digest(posting.prefix().as_bytes()));
+        let expected = abcc_engine::head::hex(&Sha256::digest(posting.prefix().as_bytes()));
         assert_eq!(
             posting.digest(),
             &expected[..posting.digest().len()],

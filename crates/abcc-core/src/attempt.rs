@@ -26,6 +26,9 @@ pub enum Cause {
     Rescope { of: AttemptId },
     /// The operator edited the prompt.
     Edit { of: AttemptId },
+    /// The work had passed, and a reviewer found something in it. Nobody asked
+    /// for anything else than before, so the work it goes on from stays good.
+    Review { of: AttemptId },
     /// Re-run for the console's after-action view. Produces no new work.
     Replay { of: AttemptId },
 }
@@ -39,6 +42,7 @@ impl Cause {
             Cause::Retry { of }
             | Cause::Rescope { of }
             | Cause::Edit { of }
+            | Cause::Review { of }
             | Cause::Replay { of } => Some(*of),
         }
     }
@@ -50,7 +54,10 @@ impl Cause {
     #[must_use]
     pub fn goes_on_from(&self) -> Option<AttemptId> {
         match self {
-            Cause::Retry { of } | Cause::Rescope { of } | Cause::Edit { of } => Some(*of),
+            Cause::Retry { of }
+            | Cause::Rescope { of }
+            | Cause::Edit { of }
+            | Cause::Review { of } => Some(*of),
             Cause::Fresh | Cause::Replay { .. } => None,
         }
     }
@@ -71,6 +78,7 @@ impl Cause {
             Cause::Retry { .. } => "Retry",
             Cause::Rescope { .. } => "Rescope",
             Cause::Edit { .. } => "Edit",
+            Cause::Review { .. } => "Review",
             Cause::Replay { .. } => "Replay",
         }
     }

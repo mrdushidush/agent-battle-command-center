@@ -35,6 +35,7 @@ pub mod order;
 pub mod outcome;
 pub mod redact;
 pub mod replay;
+pub mod review;
 pub mod run;
 pub mod seq;
 pub mod task;

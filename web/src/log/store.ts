@@ -46,7 +46,7 @@ function store<T>(first: T) {
   };
 }
 
-const IDLE: Status = { running: false, trouble: null, loading: null };
+const IDLE: Status = { running: false, trouble: null, loading: null, reviewing: [] };
 const SILENT: Voice = { pieces: [], turn: 0, doing: null };
 
 let campaign: Campaign = newCampaign();

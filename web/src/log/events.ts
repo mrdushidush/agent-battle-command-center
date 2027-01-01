@@ -31,6 +31,23 @@ export interface Planned {
   level: number;
 }
 
+/** One thing that a reviewer says is wrong. The Rust side is `crates/abcc-core/src/review.rs`. */
+export interface Finding {
+  place: string;
+  problem: string;
+  shows: string;
+  serious: boolean;
+}
+
+/** What a review took */
+export interface Spent {
+  ms: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  /** In millionths of a dollar. Not there when nobody is billed for it. */
+  micro_dollars?: number;
+}
+
 export type Event =
   | { kind: 'mission_created'; title: string }
   | { kind: 'task_created'; mission: number; title: string; prompt: string }
@@ -43,6 +60,10 @@ export type Event =
   | { kind: 'plan_made'; mission: number; summary: string; tasks: Planned[] }
   | { kind: 'plan_failed'; mission: number; why: string }
   | { kind: 'order_closed'; mission: number; begun: boolean }
+  | { kind: 'review_asked'; mission: number; task: number; attempt: number; by: string; files: string[]; left_out?: string[]; bytes: number }
+  | { kind: 'review_made'; mission: number; task: number; attempt: number; by: string; verdict: string; findings: Finding[]; spent: Spent }
+  | { kind: 'review_failed'; mission: number; task: number; attempt: number; by: string; why: string }
+  | { kind: 'sent_back'; task: number; by: string; points: string }
   | { kind: 'task_transitioned'; task: number; from?: { state: string }; to: TaskState }
   | { kind: 'attempt_started'; task: number }
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
@@ -79,7 +100,12 @@ export interface Status {
   trouble: string | null;
   /** The model that is being loaded, by its key */
   loading: string | null;
+  /** Finished work that a reviewer reads now, or that waits for it */
+  reviewing: readonly { mission: number; task: number; by: string }[];
 }
+
+/** Who reads finished work. The Rust side is `crates/abcc/src/reviewer.rs`. */
+export type Who = 'nobody' | 'grok' | 'claude';
 
 /** What is set for one model. What is not there is left to LM Studio, and some of it to ABCC. The Rust side is `crates/abcc/src/models.rs`. */
 export interface Settings {
@@ -106,7 +132,9 @@ export type Order =
   | { order: 'redirect'; task: number; prompt: string }
   | { order: 'answer'; asked: number; allowed: boolean }
   | { order: 'accept'; task: number; attempt: number; unchecked?: boolean }
-  | { order: 'again' | 'discard'; task: number }
+  | { order: 'again' | 'discard' | 'review'; task: number }
+  | { order: 'skip'; mission: number }
+  | { order: 'reviewer'; setting: { who: Who; model?: string } }
   | { order: 'give'; text: string; plan: boolean }
   | { order: 'reply'; mission: number; text: string }
   | { order: 'begin'; mission: number; without?: number[] }

@@ -1,4 +1,5 @@
 import { type TaskView, isOver, isReady, isRunning, results } from '../log/campaign';
+import type { Status } from '../log/events';
 import { taskPhase } from '../war/board';
 import { clockText, phaseLook } from '../war/wallScreen';
 import { useNow } from './useNow';
@@ -14,9 +15,9 @@ const MOST = 60;
 
 const seconds = (t: TaskView, now: number) => (t.startedAt ? ((t.finishedAt ?? now) - t.startedAt) / 1000 : null);
 
-function word(t: TaskView, ready: boolean) {
+function word(t: TaskView, ready: boolean, reader: string | undefined) {
   if (t.landed) return `Accepted, commit ${t.landed.slice(0, 7)}`;
-  if (ready) return 'Won. Look at the result';
+  if (ready) return reader ? `Won. ${reader} reads it` : 'Won. Look at the result';
   if (isReady(t)) return 'Won. The next task builds on it';
   if (t.asks) return 'A command waits for your answer';
   if (t.question) return t.question;
@@ -24,7 +25,7 @@ function word(t: TaskView, ready: boolean) {
 }
 
 /** Every task as text. Closed by default; a click turns the camera to its fortress. */
-export function TaskList({ tasks, selected, onSelect }: { tasks: readonly TaskView[]; selected: number | null; onSelect: (id: number) => void }) {
+export function TaskList({ tasks, reviewing, selected, onSelect }: { tasks: readonly TaskView[]; reviewing: Status['reviewing']; selected: number | null; onSelect: (id: number) => void }) {
   const now = useNow(tasks.some(isRunning));
   const ready = new Set(results(tasks));
   return (
@@ -56,7 +57,7 @@ export function TaskList({ tasks, selected, onSelect }: { tasks: readonly TaskVi
                       <span className="line-clamp-2 text-sm text-gray-100">{t.title}</span>
                       <span className="flex justify-between gap-3">
                         <span className="truncate" style={{ color: phaseLook[taskPhase(t)].colour }}>
-                          {word(t, ready.has(t))}
+                          {word(t, ready.has(t), reviewing.find((r) => r.mission === t.mission)?.by)}
                         </span>
                         <span className="shrink-0 text-gray-400">
                           {t.tries > 1 && `try ${t.tries}  `}

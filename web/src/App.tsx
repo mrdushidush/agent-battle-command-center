@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import { isRunning, latest, results } from './log/campaign';
+import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
 import { Button, useOrder } from './ui/Button';
 import { Feed, Question } from './ui/Feed';
@@ -7,6 +8,7 @@ import { ModelLine, ModelPanel, useModels } from './ui/Models';
 import { OrderBox, OrderPanel } from './ui/Order';
 import { ProjectPanel, useChecks } from './ui/Project';
 import { ResultPanel } from './ui/Result';
+import { ReviewerLine, ReviewerPanel, useReviewers } from './ui/Reviewer';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
@@ -22,12 +24,12 @@ function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; c
 }
 
 export function App() {
-  const { tasks, orders, about, live, trouble, status } = useCampaign();
+  const { tasks, orders, missions, about, live, trouble, status } = useCampaign();
   const start = useOrder();
   const [list, setList] = useState(false);
   /** What takes the place of the feed */
-  const [side, setSide] = useState<'model' | 'project' | null>(null);
-  const toggleSide = (which: 'model' | 'project') => setSide((open) => (open === which ? null : which));
+  const [side, setSide] = useState<'model' | 'project' | 'reviewer' | null>(null);
+  const toggleSide = (which: NonNullable<typeof side>) => setSide((open) => (open === which ? null : which));
   /** The task whose work is open to read */
   const [reading, setReading] = useState<number | null>(null);
   /** Writing an order, or the order that is open. `after`: the one that was just given has no number yet, only a higher one than this. */
@@ -41,7 +43,10 @@ export function App() {
   const connected = live && !trouble;
   const { models, ask } = useModels(status, connected, side === 'model');
   const { checks, askAgain } = useChecks(status, connected);
-  const ready = results(tasks);
+  const { reviewers, ask: askReviewers } = useReviewers(connected, side === 'reviewer');
+  const reviewer = typeof reviewers === 'object' && reviewers ? reviewerName(reviewers) : null;
+  // what a reviewer still reads may go back to the crew, so nobody has to look at it yet
+  const ready = results(tasks).filter((t) => !status.reviewing.some((r) => r.mission === t.mission));
   const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks).length + ready.length + orders.filter((o) => o.state === 'asks' || o.state === 'planned' || o.state === 'failed').length;
   const running = tasks.find(isRunning);
   const waiting = tasks.filter((t) => t.state === 'queued').length;
@@ -120,6 +125,7 @@ export function App() {
           </button>
         )}
         {connected && <ModelLine models={models} status={status} open={side === 'model'} onOpen={() => toggleSide('model')} />}
+        {connected && <ReviewerLine reviewers={reviewers} open={side === 'reviewer'} onOpen={() => toggleSide('reviewer')} />}
         {connected && (
           <div className="glass space-y-1 px-3 py-2 empty:hidden">
             {typeof checks === 'object' && checks?.commands.length === 0 && side !== 'project' && (
@@ -162,6 +168,16 @@ export function App() {
                   </Button>
                 </div>
               ))}
+            {status.reviewing.map(({ mission, task, by }, i) => (
+              <div key={mission} className="flex items-center justify-between gap-2">
+                <button type="button" onClick={() => open(task)} className="min-w-0 cursor-pointer truncate text-left text-sky-200 hover:text-sky-100">
+                  {i ? `Waits for ${by}` : `${by} reads`}: {missions.get(mission)}
+                </button>
+                <Button disabled={start.busy} onClick={() => void start.press({ order: 'skip', mission })}>
+                  Skip
+                </Button>
+              </div>
+            ))}
             {ready.length > 0 && !read && (
               <div className="flex items-center justify-between gap-2">
                 <span>{ready.length === 1 ? '1 result to look at' : `${ready.length} results to look at`}</span>
@@ -175,13 +191,14 @@ export function App() {
         )}
         {side === 'model' && connected && <ModelPanel models={models} status={status} onDone={ask} />}
         {side === 'project' && connected && about && <ProjectPanel path={about.path} checks={checks} status={status} onChecks={askAgain} />}
-        {list && !side && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
+        {side === 'reviewer' && connected && <ReviewerPanel reviewers={reviewers} onDone={askReviewers} />}
+        {list && !side && <TaskList tasks={tasks} reviewing={status.reviewing} selected={selected} onSelect={look} />}
         {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
         {feed && shown && !side && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
       </div>
       {ordering === 'new' && connected && <OrderBox onGiven={(last) => setOrdering(last === null ? null : { after: last })} onClose={() => setOrdering(null)} />}
       {order && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
-      {read && <ResultPanel key={read.id} task={read} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
+      {read && <ResultPanel key={read.id} task={read} reviewer={reviewer} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
       <div hidden={!!large} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">
         <nav className="flex gap-2" aria-label="View">
           <Switch on={feed} onClick={toggleFeed}>
