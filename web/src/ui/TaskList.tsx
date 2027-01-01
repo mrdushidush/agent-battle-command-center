@@ -22,7 +22,7 @@ function state(t: TaskView, ready: boolean, reader: string | undefined) {
   if (isReady(t)) return `${word('won')}. The next task builds on it`;
   if (t.asks) return 'A command waits for your answer';
   if (t.question) return t.question;
-  return t.trouble && isOver(t) ? `${word('lost')}: ${t.trouble}` : word(taskPhase(t));
+  return t.trouble && isOver(t) ? `${word(taskPhase(t))}: ${t.trouble}` : word(taskPhase(t));
 }
 
 /** Every task as text. Closed by default; a click turns the camera to its fortress. */
@@ -30,7 +30,7 @@ export function TaskList({ tasks, reviewing, selected, onSelect }: { tasks: read
   const now = useNow(tasks.some(isRunning));
   const ready = new Set(results(tasks));
   return (
-    <aside aria-label="Tasks" className="glass max-h-[34%] shrink-0 overflow-y-auto p-2">
+    <aside aria-label="Tasks" className="p-2">
       {tasks.length === 0 && (
         <p className="p-1">
           No tasks yet. Give an order.

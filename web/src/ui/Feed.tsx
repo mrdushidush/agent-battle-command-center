@@ -80,9 +80,12 @@ export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
   const { seq, command } = task.asks;
   const answer = (allowed: boolean) => void press({ order: 'answer', asked: seq, allowed });
   return (
-    <section role="alertdialog" aria-label="A command needs your answer" className="glass space-y-2 border-amber-300/60! p-3">
-      <h2 className="text-sm text-amber-200">May it run this command?</h2>
-      <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-black/60 p-2 text-gray-100">{command}</pre>
+    <section role="alertdialog" aria-label="A command needs your answer" className="glass absolute inset-x-0 top-[34%] z-20 mx-auto max-h-[62%] w-[min(50rem,calc(100%-2rem))] space-y-3 overflow-y-auto border-amber-300/60! bg-[rgb(7_9_11/0.95)] p-6 text-sm">
+      <h2 className="text-lg text-amber-200">The crew wants to run a command</h2>
+      <p className="truncate text-gray-300" title={task.title}>
+        For: {task.title}
+      </p>
+      <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-white/15 bg-black/60 p-3 text-base text-gray-100">{command}</pre>
       <p className="text-gray-400">It is not one of the commands that only read, build or test. The task waits until you answer.</p>
       <div className="flex gap-2">
         <Button strong disabled={busy} onClick={() => answer(true)}>
@@ -98,7 +101,7 @@ export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
 }
 
 /** One task from close up: its buttons, what happened to it, and what happens right now */
-export function Feed({ task, other, onOther, onResult }: { task: TaskView; other: TaskView | undefined; onOther: () => void; onResult: () => void }) {
+export function Feed({ task, other, onOther, onResult, onClose }: { task: TaskView; other: TaskView | undefined; onOther: () => void; onResult: () => void; onClose: (() => void) | undefined }) {
   const { status, tasks, replaying } = useCampaign();
   const running = isRunning(task);
   const now = useNow(running);
@@ -108,11 +111,14 @@ export function Feed({ task, other, onOther, onResult }: { task: TaskView; other
   const took = task.startedAt ? ((task.finishedAt ?? now) - task.startedAt) / 1000 : null;
 
   return (
-    <section aria-label="Live feed" className={`glass flex min-h-0 flex-col overflow-hidden ${lines.length > 0 || running ? 'flex-1' : ''}`}>
+    <section aria-label="Live feed" className={`glass flex min-h-0 flex-col overflow-hidden ${lines.length > 0 || running ? 'flex-1' : ''} bg-[rgb(7_9_11/0.82)]`}>
       <header className="shrink-0 space-y-2 border-b border-white/10 p-3">
-        <h2 className="line-clamp-2 text-sm text-gray-100" title={task.prompt}>
-          {task.title}
-        </h2>
+        <div className="flex items-start gap-2">
+          <h2 className="line-clamp-2 min-w-0 flex-1 text-base text-gray-100" title={task.prompt}>
+            {task.title}
+          </h2>
+          {onClose && <Button onClick={onClose}>Close</Button>}
+        </div>
         <p className="flex gap-3">
           <span style={{ color: look.colour }}>{word(taskPhase(task))}</span>
           {task.tries > 1 && <span>try {task.tries}</span>}

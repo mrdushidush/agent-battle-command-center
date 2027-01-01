@@ -1,30 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { clock, current, onCut, onNews, useCampaign } from '../log/store';
-import { CREW, type WarTask, isActive, warTask } from './board';
+import { clock, current, onCut, onNews } from '../log/store';
+import { CREW } from './board';
 import { SHOT_COLOURS } from './battle';
 import { QUALITY, SQUAD_COLOURS, WarRoomRenderer } from './renderer';
-import { type WallBoard, type WallTask, createWall, drawWall, phaseLook } from './wallScreen';
+import { type WallBoard, type WallTask, createWall, drawWall } from './wallScreen';
 import { WarSound } from './sound';
 import { Radio, type Spoken } from './voices';
 import { word } from './words';
 import { battle, connectBattle, isModelBusy, loadTerrain, stepBattle } from './table';
 
 const css = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(Math.min(1, v) ** 0.6 * 255)).join(' ')})`;
-const SQUAD_CSS = Object.fromEntries(CREW.map((a) => [a.id, css(SQUAD_COLOURS[SHOT_COLOURS[a.kind]])]));
+export const SQUAD_CSS = Object.fromEntries(CREW.map((a) => [a.id, css(SQUAD_COLOURS[SHOT_COLOURS[a.kind]])]));
 
 /** Frames closer together than this are left out: about 60 to 75 a second, 30 while a local model needs the card */
 const FRAME_GAP = { full: 12, saver: 31 };
 
 /**
- * The war room: every task is a fortress on a hologram mountain, every member
- * of the crew a squad of tanks, and the code that gets written is what the
- * squad fires. `volume` 0 is silent.
+ * The war room: every task is a base on the hologram of a land, every member
+ * of the crew a squad of its own machines, and the code that gets written is
+ * what the squad fires. `volume` 0 is silent, `quiet`: something else is on top.
  */
-export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task: number | null) => void }) {
-  const campaign = useCampaign();
-  const tasks = campaign.tasks.map(warTask);
-  const planning = campaign.status.running || campaign.replaying ? campaign.orders.find((o) => o.state === 'planning') : undefined;
-
+export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: boolean; onSelect: (task: number | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState(-1);
@@ -211,20 +207,17 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
     canvas.addEventListener('webglcontextlost', lost);
 
     Promise.all([loadTerrain(), document.fonts?.load('600 40px "JetBrains Mono"'), document.fonts?.load('700 40px "Orbitron"')])
-      .then(([{ land }]) => {
+      .then(([{ land, trees }]) => {
         if (stopped) return;
         renderer = new WarRoomRenderer(canvas);
-        renderer.setLand(land);
+        renderer.setLand(land, trees);
+        renderer.loadModels().catch(stop);
         if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall } });
       })
       .catch(stop);
     frame = requestAnimationFrame(tick);
     return () => stop();
   }, []);
-
-  const lookAt = (slot: number) => battle.lookAt(slot, true);
-  const slotOf = (t?: WarTask) => (t ? battle.slots.get(t.id) ?? -1 : -1);
-  const count = (test: (t: WarTask) => boolean) => tasks.filter(test).length;
 
   if (state !== 'loading' && state !== 'ready') {
     return (
@@ -245,50 +238,23 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
         ref={tag}
         className="pointer-events-none absolute left-0 top-0 max-w-xs truncate rounded-sm bg-black/70 px-2 py-1 font-mono text-xs text-amber-100 opacity-0"
       />
-      <div className="pointer-events-none absolute bottom-3 left-3 w-64 space-y-3 font-mono text-xs text-gray-300">
-        <ul className="space-y-1 group-data-[small=true]:hidden" aria-label="Squads">
-          {CREW.map((agent) => {
-            const task = tasks.find((t) => t.agentId === agent.id && isActive(t));
-            const slot = slotOf(task);
-            const plans = agent.kind === 'cto' ? planning : undefined;
-            return (
-              <li key={agent.id}>
-                <button
-                  type="button"
-                  disabled={slot < 0}
-                  onClick={() => lookAt(slot)}
-                  className="glass pointer-events-auto flex w-full items-baseline gap-2 px-2 py-1 text-left enabled:cursor-pointer enabled:hover:bg-black"
-                >
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: SQUAD_CSS[agent.id] }} />
-                  <span className="shrink-0 text-gray-100">{agent.name}</span>
-                  {spoken?.who === agent.kind ? (
-                    <span className="truncate text-gray-100">“{spoken.words}”</span>
-                  ) : (
-                  <span className="truncate" style={{ color: task ? phaseLook[task.phase].colour : plans ? phaseLook.fighting.colour : '#7d8b94' }}>
-                    {task ? task.title : plans ? `plans: ${plans.title}` : word('base')}
-                  </span>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        <p className="glass flex w-fit flex-wrap gap-x-3 px-2 py-1">
-          <span style={{ color: phaseLook.taken.colour }}>{count((t) => t.phase === 'taken')} {word('taken').toLowerCase()}</span>
-          <span style={{ color: phaseLook.lost.colour }}>{campaign.tasks.filter((t) => t.state === 'failed').length} {word('lost').toLowerCase()}</span>
-          <span style={{ color: phaseLook.waiting.colour }}>{count((t) => t.phase === 'waiting' || t.phase === 'paused')} waiting</span>
-          {count((t) => t.phase === 'help') > 0 && <span style={{ color: phaseLook.help.colour }}>{count((t) => t.phase === 'help')} {count((t) => t.phase === 'help') === 1 ? 'needs' : 'need'} you</span>}
+      {spoken && (
+        <p className="pointer-events-none absolute inset-x-0 top-14 mx-auto w-fit max-w-[60%] truncate rounded-sm bg-black/60 px-3 py-1 font-mono text-sm text-gray-100">
+          <span style={{ color: SQUAD_CSS[spoken.who] }}>{CREW.find((a) => a.kind === spoken.who)?.name}</span> “{spoken.words}”
         </p>
-        {focus >= 0 && (
-          <button
-            type="button"
-            onClick={() => lookAt(-1)}
-            className="glass pointer-events-auto cursor-pointer px-2 py-1 text-amber-200 hover:bg-black"
-          >
-            {word('overview')}
-          </button>
-        )}
-      </div>
+      )}
+      {focus >= 0 && !quiet && (
+        <button
+          type="button"
+          onClick={() => {
+            battle.lookAt(-1, true);
+            onSelect(null);
+          }}
+          className="glass absolute right-4 top-14 cursor-pointer px-3 py-1.5 font-mono text-sm text-amber-200 hover:bg-black"
+        >
+          {word('overview')}
+        </button>
+      )}
     </div>
   );
 }

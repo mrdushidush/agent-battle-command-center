@@ -66,7 +66,7 @@ describe('what becomes of a task', () => {
     [{ state: 'commandeered' }, 'paused'],
     [{ state: 'accomplished' }, 'taken'],
     [{ state: 'failed' }, 'lost'],
-    [{ state: 'aborted', reason: { reason: 'operator' } }, 'lost'],
+    [{ state: 'aborted', reason: { reason: 'operator' } }, 'stopped'],
     [{ state: 'aborted', reason: { reason: 'completed_by_operator' } }, 'taken'],
   ])('%o is shown as %s', (state, phase) => {
     expect(taskPhase(after(to(state)))).toBe(phase);

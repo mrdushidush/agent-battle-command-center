@@ -6,13 +6,14 @@ import {
   DEPTH, LAND_EDGE, PEAK, type Vec3, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
 } from './mountain';
 import { type SquadKind, type WarAgent, type WarTask, assignSlots, isActive } from './board';
+import { CREWS } from './units';
 
-export const TANKS = 5;
 /** Numbers per shot: from (3), when, to (3), how long, letter, bow, chance, colour */
 export const SHOT_STRIDE = 12;
 export const SHOT_COLOURS: Record<SquadKind | 'bad', number> = { coder: 0, qa: 1, cto: 2, bad: 3, scout: 4 };
 
-export interface Tank { x: number; y: number; z: number; heading: number; kick: number }
+/** One machine of a squad. aim: where its gun looks, against its own front */
+export interface Tank { x: number; y: number; z: number; heading: number; aim: number; kick: number }
 export interface Squad {
   id: string;
   kind: SquadKind;
@@ -23,6 +24,8 @@ export interface Squad {
   home: number;
   slot: number;
   idle: number;
+  /** 0 on the ground, 1 in the air */
+  air: number;
   tanks: Tank[];
 }
 export interface Hit { at: number; dir: Vec3 }
@@ -33,6 +36,8 @@ export interface Wave { x: number; y: number; r: number; k: number; v: number }
 export interface Frame { overview: number; close: number; x: number; y: number }
 /** The road and the tanks against the map, whose 1 is half the table's width */
 export const TANK_SCALE = 0.72;
+/** Half the length of a tank */
+export const MACHINE = 0.0165;
 /** How far the land is lifted, so that the sea and the rivers lie on the glass and not under it */
 const GROUND = -0.01;
 export interface Camera { turn: number; x: number; y: number; z: number; zoom: number }
@@ -70,7 +75,7 @@ export class Battle {
   readonly light = { alarm: 0, hit: 0 };
   /** The last fortress that fell: the wave of light through the room starts there */
   ripple = { slot: -1, t: 9 };
-  /** The fortress the camera and the wall screen are on, or -1 for the whole mountain */
+  /** The fortress the camera and the wall screen are on, or -1 for the whole land */
   focus = -1;
   hovered = -1;
   calm = false;
@@ -138,7 +143,7 @@ export class Battle {
       let squad = this.squads.get(agent.id);
       if (!squad) {
         const home = 0.12 + i * 0.17;
-        squad = { id: agent.id, kind: agent.kind, s: home, to: home, v: 0, home, slot: -1, idle: 99, tanks: Array.from({ length: TANKS }, () => ({ x: 0, y: 0, z: 0, heading: 0, kick: 0 })) };
+        squad = { id: agent.id, kind: agent.kind, s: home, to: home, v: 0, home, slot: -1, idle: 99, air: 0, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0 })) };
         this.squads.set(agent.id, squad);
         this.drive(squad, 9);
       }
@@ -282,17 +287,23 @@ export class Battle {
     q.v = follow(q.v, clamp((q.to - q.s) * 2.4, -3.2, 3.2), 9, dt);
     q.s = clamp(q.s + q.v * Math.min(dt, 0.1), 0, ROAD_LENGTH);
     const enemy = q.slot >= 0 && Math.abs(q.to - q.s) < 0.12 ? spots[q.slot] : null;
+    const crew = CREWS[q.kind];
+    q.air = follow(q.air, crew.air && (q.slot >= 0 || Math.abs(q.to - q.s) > 0.02) ? 1 : 0, 1.6, dt);
     q.tanks.forEach((tank, j) => {
       const s = q.s - ((j >> 1) * 0.05 + (j === 4 ? 0.004 : 0)) * TANK_SCALE;
-      const side = j === 4 ? 0 : (j % 2 ? 0.017 : -0.017) * TANK_SCALE;
+      const side = j === 4 ? 0 : (j % 2 ? 0.017 : -0.017) * TANK_SCALE * (1 + q.air);
       const a = road(s);
       const b = road(s + 0.01);
       const along = Math.atan2(b[1] - a[1], b[0] - a[0]);
       tank.x = a[0] - Math.sin(along) * side;
       tank.y = a[1] + Math.cos(along) * side;
-      tank.z = a[2] + 0.002;
-      const want = enemy ? Math.atan2(enemy.y - tank.y, enemy.x - tank.x) : q.v < -0.25 ? along + Math.PI : along;
-      tank.heading += wrap(want - tank.heading) * (1 - Math.exp(-dt * 6));
+      tank.z = a[2] + 0.001 + q.air * (crew.air + 0.003 * Math.sin(this.clock * 1.7 + j * 2.1));
+      const way = q.v < -0.25 ? along + Math.PI : along;
+      const look = enemy ? Math.atan2(enemy.y - tank.y, enemy.x - tank.x) : way;
+      // what has a turret keeps to the road and turns its gun, the others turn as a whole
+      const want = crew.part === 'aim' ? way + wrap(look - way) * 0.35 : look;
+      tank.heading += wrap(want - tank.heading) * (1 - Math.exp(-dt * 5));
+      tank.aim += wrap(look - tank.heading - tank.aim) * (1 - Math.exp(-dt * 4));
       tank.kick *= Math.exp(-dt * 14);
     });
   }
@@ -317,14 +328,17 @@ export class Battle {
 
   private barrel = 0;
   private shoot(q: Squad, letter: number) {
-    const tank = q.tanks[this.barrel++ % TANKS];
+    const tank = q.tanks[this.barrel++ % q.tanks.length];
+    const { muzzle, size, part } = CREWS[q.kind];
+    const gun = part === 'aim' ? tank.heading + tank.aim : tank.heading;
+    const unit = MACHINE * size;
     const p = spots[q.slot];
     const u = fortSize(this.tasks.get(q.slot)?.level ?? p.level, q.slot);
     const a = Math.atan2(tank.y - p.y, tank.x - p.x) + between(-0.5, 0.5);
     const r = u * 1.75 * 0.86;
     const flight = between(0.48, 0.62);
     this.shots.push(
-      tank.x + Math.cos(tank.heading) * 0.048 * TANK_SCALE, tank.y + Math.sin(tank.heading) * 0.048 * TANK_SCALE, tank.z + 0.017 * TANK_SCALE, this.clock,
+      tank.x + Math.cos(gun) * muzzle[0] * unit, tank.y + Math.sin(gun) * muzzle[0] * unit, tank.z + muzzle[1] * unit, this.clock,
       p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.z + between(0.25, 1.5) * u, flight,
       letter > 32 && letter < 127 ? letter - 32 : 14, between(0.035, 0.075), Math.random(), SHOT_COLOURS[q.kind],
     );

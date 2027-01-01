@@ -3,7 +3,7 @@ import type { TaskView } from '../log/campaign';
 import type { Status, Who } from '../log/events';
 import { countText, spentText } from '../log/feed';
 import { askReviewers } from '../log/follow';
-import { type Reviewers, missing, reviewerName } from '../log/reviewer';
+import { type Reviewers, missing } from '../log/reviewer';
 import { Button, useOrder } from './Button';
 
 export function useReviewers(connected: boolean, open: boolean) {
@@ -14,20 +14,6 @@ export function useReviewers(connected: boolean, open: boolean) {
     if (connected) void ask();
   }, [ask, connected, open]);
   return { reviewers, ask };
-}
-
-/** One line that is always there: who reads what the crew has finished */
-export function ReviewerLine({ reviewers, open, onOpen }: { reviewers: Reviewers | string | null; open: boolean; onOpen: () => void }) {
-  if (typeof reviewers !== 'object' || !reviewers) return null;
-  const name = reviewerName(reviewers);
-  const lacks = missing(reviewers, reviewers.who);
-  return (
-    <button type="button" aria-expanded={open} onClick={onOpen} title={lacks} className="glass flex cursor-pointer items-center gap-2 px-3 py-1.5 text-left hover:text-gray-100">
-      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${lacks ? 'bg-rose-400' : name ? 'bg-emerald-300' : 'bg-gray-500'}`} />
-      <span className="min-w-0 flex-1 truncate">{name ? `${name} reviews` : 'No reviewer'}</span>
-      <span className="shrink-0 text-amber-200">{open ? 'Close' : name ? 'Change' : 'Choose'}</span>
-    </button>
-  );
 }
 
 function Choice({ who, name, lacks, chosen, disabled, onPick, children }: { who: Who; name: string; lacks: string; chosen: boolean; disabled: boolean; onPick: () => void; children: ReactNode }) {

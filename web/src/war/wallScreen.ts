@@ -43,6 +43,7 @@ export const phaseLook: Record<Phase, { colour: string }> = {
   help: { colour: '#ff9a3c' },
   taken: { colour: '#35ffb0' },
   lost: { colour: '#ff3f82' },
+  stopped: { colour: '#9aa6ad' },
 };
 
 export const clockText = (seconds: number) => {
@@ -195,7 +196,7 @@ function drawBoard(c: CanvasRenderingContext2D, tasks: WarTask[], height: number
   const numbers: [number, string, string][] = [
     [count('taken'), word('taken').toLowerCase(), phaseLook.taken.colour],
     [count('lost'), word('lost').toLowerCase(), phaseLook.lost.colour],
-    [count('moving', 'fighting', 'testing', 'help'), word('fighting').toLowerCase(), phaseLook.fighting.colour],
+    count('help') ? [count('help'), count('help') === 1 ? 'needs you' : 'need you', phaseLook.help.colour] : [count('moving', 'fighting', 'testing'), word('fighting').toLowerCase(), phaseLook.fighting.colour],
     [count('waiting', 'paused'), 'waiting', phaseLook.waiting.colour],
   ];
   numbers.forEach(([n, what, colour], i) => {

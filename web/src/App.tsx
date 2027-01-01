@@ -1,15 +1,17 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { isRunning, latest, results } from './log/campaign';
+import { saying } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
-import { Button, useOrder } from './ui/Button';
+import { BarButton, Drop, Now } from './ui/Bar';
+import { Desk, WaitsForYou, forYou } from './ui/Desk';
 import { Feed, Question } from './ui/Feed';
-import { ModelLine, ModelPanel, useModels } from './ui/Models';
-import { OrderBox, OrderPanel } from './ui/Order';
+import { ModelPanel, modelState, useModels } from './ui/Models';
+import { OrderPanel } from './ui/Order';
 import { ProjectPanel, useChecks } from './ui/Project';
 import { ResultPanel } from './ui/Result';
 import { ReplayBar } from './ui/Replay';
-import { ReviewerLine, ReviewerPanel, useReviewers } from './ui/Reviewer';
+import { ReviewerPanel, useReviewers } from './ui/Reviewer';
 import { StatisticsPanel } from './ui/Statistics';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
@@ -18,27 +20,33 @@ import { WarRoom } from './war/WarRoom';
 import { battle } from './war/table';
 import { speakPlain } from './war/words';
 
-function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+/** What can hang under the bar, one at a time */
+type Hanging = 'project' | 'tasks' | 'model' | 'reviewer' | 'more';
+
+function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; children: string }) {
   return (
-    <button type="button" aria-pressed={on} onClick={onClick} className="glass cursor-pointer px-3 py-1.5 text-gray-300 hover:bg-black aria-pressed:text-amber-200">
+    <button type="button" role="switch" aria-checked={on} onClick={onClick} className="flex w-full cursor-pointer items-center justify-between gap-4 px-3 py-2 text-left text-gray-200 hover:bg-white/8">
       {children}
+      <span className={on ? 'text-amber-200' : 'text-gray-500'}>{on ? 'on' : 'off'}</span>
     </button>
   );
 }
 
+/**
+ * The page is about one thing at a time. Somebody has to answer: only the
+ * question. A result, a plan or the statistics are open: only that. The crew
+ * is at work: the land and what happens on it. Otherwise: what do you want done.
+ */
 export function App() {
   const { tasks, orders, missions, about, live, trouble, status, replaying } = useCampaign();
-  const start = useOrder();
-  const [list, setList] = useState(false);
-  /** What takes the place of the feed */
-  const [side, setSide] = useState<'model' | 'project' | 'reviewer' | null>(null);
-  const toggleSide = (which: NonNullable<typeof side>) => setSide((open) => (open === which ? null : which));
+  const [hanging, setHanging] = useState<Hanging | null>(null);
+  const hang = (which: Hanging) => setHanging((open) => (open === which ? null : which));
+  const drop = useCallback(() => setHanging(null), []);
   /** The task whose work is open to read */
   const [reading, setReading] = useState<number | null>(null);
   /** Writing an order, or the order that is open. `after`: the one that was just given has no number yet, only a higher one than this. */
   const [ordering, setOrdering] = useState<'new' | number | { after: number } | null>(null);
   const [counting, setCounting] = useState(false);
-  const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
   const [plain, togglePlain] = useKept('abcc-plain', false);
@@ -48,29 +56,26 @@ export function App() {
   useEffect(() => connect(), []);
   /** There is something to press. A replay is only to look at. */
   const connected = live && !trouble && !replaying;
-  const { models, ask } = useModels(status, connected, side === 'model');
+  const { models, ask } = useModels(status, connected, hanging === 'model');
   const { checks, askAgain } = useChecks(status, connected);
-  const { reviewers, ask: askReviewers } = useReviewers(connected, side === 'reviewer');
+  const { reviewers, ask: askReviewers } = useReviewers(connected, hanging === 'reviewer');
   const reviewer = typeof reviewers === 'object' && reviewers ? reviewerName(reviewers) : null;
+  const model = modelState(models, status);
   // what a reviewer still reads may go back to the crew, so nobody has to look at it yet
   const ready = results(tasks).filter((t) => !status.reviewing.some((r) => r.mission === t.mission));
-  const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks).length + ready.length + orders.filter((o) => o.state === 'asks' || o.state === 'planned' || o.state === 'failed').length;
+  const needsYou = forYou({ tasks, orders, ready });
   const running = tasks.find(isRunning);
-  const waiting = tasks.filter((t) => t.state === 'queued').length;
   const held = latest(
     tasks.filter((t) => t.state === 'holding'),
     feedOf,
   );
-  // the feed follows the run, unless somebody picked a task, and stays there when the run ends
-  const shown = tasks.find((t) => t.id === selected) ?? running ?? latest(tasks, feedOf);
+  const planning = status.running || replaying ? orders.find((o) => o.state === 'planning') : undefined;
   useEffect(() => {
     if (replaying) document.title = 'Replay · ABCC';
     else document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
   }, [running, needsYou, replaying]);
 
   const order = orders.find((o) => (typeof ordering === 'object' && ordering ? o.id > ordering.after : o.id === ordering));
-  const planning = status.running ? orders.find((o) => o.state === 'planning') : undefined;
-  const unplanned = orders.filter((o) => o !== planning && (o.state === 'waiting' || o.state === 'planning')).length;
   // its tasks are on the board, or it was dropped
   useEffect(() => {
     if (typeof ordering === 'number' && !order) setOrdering(null);
@@ -82,16 +87,16 @@ export function App() {
     if (reading !== null && !read) setReading(null);
   }, [reading, read]);
 
-  const look = (id: number) => {
+  const look = (id: number | null) => {
     setSelected(id);
-    battle.lookAt(battle.slots.get(String(id)) ?? -1, true);
+    battle.lookAt(id === null ? -1 : (battle.slots.get(String(id)) ?? -1), true);
   };
-
   /** One large panel at a time */
   const close = () => {
     setReading(null);
     setOrdering(null);
     setCounting(false);
+    setHanging(null);
   };
   const open = (id: number) => {
     look(id);
@@ -105,152 +110,170 @@ export function App() {
   // the replay needs the whole room, and its crew is not the one from before
   useEffect(() => {
     setSelected(null);
-    if (replaying) {
-      close();
-      setSide(null);
-    }
+    if (replaying) close();
   }, [replaying]);
-  const large = !replaying && (read || order || ordering === 'new' || counting);
   const nextReady = ready.findLast((t) => t.id !== reading);
 
+  // ---------- which one thing it is about
+  const asked = running?.asks && status.running && !replaying ? running : undefined;
+  const large = !replaying && (read ?? order ?? (counting ? 'statistics' : null));
+  // the feed follows the run, unless somebody picked a task
+  const shown = tasks.find((t) => t.id === selected) ?? running ?? (replaying ? latest(tasks, feedOf) : undefined);
+  const busy = !!shown || status.running || replaying;
+  const desk = connected && !asked && !large && (ordering === 'new' || !busy);
+  const quiet = !!asked || !!large || desk;
+
+  const waiting = {
+    tasks,
+    orders,
+    missions,
+    status,
+    model: model ?? { dot: '', text: '', missing: false, last: undefined },
+    unchecked: typeof checks === 'object' && checks?.commands.length === 0,
+    ready,
+    held,
+    onLook: (id: number) => {
+      close();
+      look(id);
+    },
+    onResult: open,
+    onOrder: turnTo,
+    onChecks: () => setHanging('project'),
+  };
+  const bad = trouble ?? status.trouble;
+  // nobody is at work: the whole land, and the wall counts
+  const calm = desk && !busy;
+  useEffect(() => {
+    if (calm) battle.lookAt(-1, true);
+  }, [calm]);
+
   return (
-    <main className="relative h-full font-mono text-xs text-gray-300">
-      <WarRoom volume={sound ? 0.5 : 0} onSelect={setSelected} />
-      {/* the left column ends above the crew, which the war room draws itself */}
-      <div className="pointer-events-none absolute bottom-56 left-3 top-3 flex w-88 flex-col gap-2 *:pointer-events-auto 2xl:w-96">
-        <header className="flex gap-2" hidden={replaying}>
-          <div className="glass flex min-w-0 flex-1 items-baseline">
-            <h1 className="px-3 py-1.5 font-display text-sm text-amber-200" title="Agent Battle Command Center">
-              ABCC
-            </h1>
-            <button
-              type="button"
-              aria-expanded={side === 'project'}
-              title={`${about?.path ?? ''}: its checks, and other projects`}
-              onClick={() => toggleSide('project')}
-              className="flex min-w-0 flex-1 cursor-pointer gap-2 py-1.5 pr-3 text-left hover:text-gray-100 aria-expanded:text-amber-200"
-            >
-              <span className="truncate">{about?.repo}</span>
-              <span aria-hidden="true">{side === 'project' ? '▴' : '▾'}</span>
+    <main className="relative h-full font-mono text-sm text-gray-300">
+      <WarRoom volume={sound ? 0.5 : 0} quiet={quiet || replaying} onSelect={setSelected} />
+      {quiet && <div aria-hidden="true" className={`absolute inset-0 ${desk ? 'bg-black/30' : 'bg-black/70'}`} onPointerDown={() => (large || ordering === 'new') && close()} />}
+
+      <header data-bar="" hidden={replaying} className="absolute inset-x-0 top-0 z-30 grid h-11 grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-4 border-b border-white/10 bg-[rgb(7_9_11/0.88)] [&[hidden]]:hidden">
+        <div className="flex h-full min-w-0 items-center">
+          <h1 className="px-4 font-display text-base text-amber-200" title="Agent Battle Command Center">
+            ABCC
+          </h1>
+          <BarButton open={hanging === 'project'} title={`${about?.path ?? ''}: its checks, and other projects`} onClick={() => hang('project')}>
+            <span className="max-w-64 truncate">{about?.repo}</span>
+            <span aria-hidden="true">▾</span>
+          </BarButton>
+        </div>
+        {bad ? (
+          <p role="alert" className="truncate text-rose-300" title={bad}>
+            {bad}
+          </p>
+        ) : live ? (
+          <Now of={saying({ running, planning, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })} />
+        ) : (
+          <p role="status">Reading the log…</p>
+        )}
+        <div className="flex h-full min-w-0 items-center justify-end">
+          {connected && busy && (
+            <button type="button" onClick={() => turnTo('new')} className="mr-2 shrink-0 cursor-pointer rounded-sm border border-amber-300/70 bg-amber-300/20 px-3 py-1 text-amber-100 hover:bg-amber-300/35">
+              Give an order
             </button>
-          </div>
-          <Switch on={list} onClick={() => setList((o) => !o)}>
-            Tasks{needsYou > 0 && <span className="ml-1.5 text-amber-300">{needsYou}</span>}
-          </Switch>
-        </header>
-        <p role="status" className="glass px-3 py-1.5 text-rose-300 empty:hidden">
-          {trouble ?? status.trouble ?? (live ? '' : 'Reading the log…')}
-        </p>
-        {connected && ordering !== 'new' && (
-          <button type="button" onClick={() => turnTo('new')} className="glass cursor-pointer border-amber-300/40! px-3 py-2 text-left text-sm text-amber-100 hover:bg-amber-300/15">
-            Give an order
-          </button>
-        )}
-        {connected && <ModelLine models={models} status={status} open={side === 'model'} onOpen={() => toggleSide('model')} />}
-        {connected && <ReviewerLine reviewers={reviewers} open={side === 'reviewer'} onOpen={() => toggleSide('reviewer')} />}
-        {connected && (
-          <div className="glass space-y-1 px-3 py-2 empty:hidden">
-            {typeof checks === 'object' && checks?.commands.length === 0 && side !== 'project' && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-amber-200">No checks for the work here</span>
-                <Button onClick={() => setSide('project')}>Set one</Button>
-              </div>
-            )}
-            {status.running
-              ? !running && !planning && !status.loading && <p className="text-amber-200">Getting the model ready…</p>
-              : (waiting > 0 || running || unplanned > 0) && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span>
-                      {waiting > 1 ? `${waiting} tasks wait` : waiting === 1 ? '1 task waits' : running ? 'A task was cut off' : unplanned > 1 ? `${unplanned} orders wait` : '1 order waits'}
-                    </span>
-                    <Button strong disabled={start.busy || status.loading !== null} onClick={() => void start.press({ order: 'start' })}>
-                      Start
-                    </Button>
-                  </div>
-                )}
-            {!status.running && held && (
-              <div className="flex items-center justify-between gap-2">
-                <button type="button" onClick={() => look(held.id)} title={held.title} className="min-w-0 cursor-pointer truncate text-left hover:text-gray-100">
-                  Paused: {held.title}
-                </button>
-                <Button strong disabled={start.busy || status.loading !== null} onClick={() => void start.press({ order: 'continue', task: held.id })}>
-                  Continue
-                </Button>
-              </div>
-            )}
-            {orders
-              .filter((o) => o !== order && (o === planning || o.state === 'asks' || o.state === 'planned' || o.state === 'failed'))
-              .map((o) => (
-                <div key={o.id} className="flex items-center justify-between gap-2">
-                  <span className={`min-w-0 truncate ${o === planning ? '' : 'text-amber-200'}`} title={o.title}>
-                    {o === planning ? 'The CTO plans' : o.state === 'asks' ? 'The CTO asks' : o.state === 'planned' ? 'The plan is ready' : 'No plan'}: {o.title}
-                  </span>
-                  <Button strong={o !== planning} onClick={() => turnTo(o.id)}>
-                    {o.state === 'asks' ? 'Answer' : 'Look'}
-                  </Button>
-                </div>
-              ))}
-            {status.reviewing.map(({ mission, task, by }, i) => (
-              <div key={mission} className="flex items-center justify-between gap-2">
-                <button type="button" onClick={() => open(task)} className="min-w-0 cursor-pointer truncate text-left text-sky-200 hover:text-sky-100">
-                  {i ? `Waits for ${by}` : `${by} reads`}: {missions.get(mission)}
-                </button>
-                <Button disabled={start.busy} onClick={() => void start.press({ order: 'skip', mission })}>
-                  Skip
-                </Button>
-              </div>
-            ))}
-            {ready.length > 0 && !read && (
-              <div className="flex items-center justify-between gap-2">
-                <span>{ready.length === 1 ? '1 result to look at' : `${ready.length} results to look at`}</span>
-                <Button strong={!running && waiting === 0} onClick={() => open(ready.at(-1)!.id)}>
-                  Look
-                </Button>
-              </div>
-            )}
-            {start.trouble && <p className="text-rose-300">{start.trouble}</p>}
-          </div>
-        )}
-        {side === 'model' && connected && <ModelPanel models={models} status={status} onDone={ask} />}
-        {side === 'project' && connected && about && <ProjectPanel path={about.path} checks={checks} status={status} onChecks={askAgain} />}
-        {side === 'reviewer' && connected && <ReviewerPanel reviewers={reviewers} onDone={askReviewers} />}
-        {list && !side && <TaskList tasks={tasks} reviewing={status.reviewing} selected={selected} onSelect={look} />}
-        {running && !replaying && <Question key={running.asks?.seq} task={running} mine={status.running} />}
-        {feed && shown && !side && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
-      </div>
-      {ordering === 'new' && connected && <OrderBox onGiven={(last) => setOrdering(last === null ? null : { after: last })} onClose={() => setOrdering(null)} />}
-      {counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
-      {replaying && <ReplayBar />}
-      {order && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
-      {read && !replaying && <ResultPanel key={read.id} task={read} reviewer={reviewer} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
-      <div hidden={!!large} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">
-        <nav className="flex gap-2" aria-label="View">
-          {!replaying && live && (
-            <Switch
-              on={false}
+          )}
+          <BarButton open={hanging === 'tasks'} onClick={() => hang('tasks')}>
+            Tasks
+            {needsYou > 0 && <span className="rounded-full bg-amber-300/25 px-1.5 text-xs text-amber-200">{needsYou}</span>}
+          </BarButton>
+          {connected && model && (
+            <BarButton open={hanging === 'model'} title={model.text} onClick={() => hang('model')}>
+              <span className={`h-2 w-2 shrink-0 rounded-full ${model.dot}`} />
+              <span className="max-w-44 truncate max-[1500px]:hidden">{model.text}</span>
+              <span className="min-[1500px]:hidden">Model</span>
+            </BarButton>
+          )}
+          {live && (
+            <BarButton
+              open={counting}
               onClick={() => {
+                const was = counting;
                 close();
-                setCounting(true);
+                setCounting(!was);
               }}
             >
               Statistics
-            </Switch>
+            </BarButton>
           )}
-          <Switch on={feed} onClick={toggleFeed}>
-            Feed
-          </Switch>
-          <Switch on={map} onClick={toggleMap}>
-            Map
-          </Switch>
-          <Switch on={sound} onClick={toggleSound}>
-            {sound ? 'Sound on' : 'Sound off'}
-          </Switch>
-          <Switch on={plain} onClick={togglePlain}>
-            Plain words
-          </Switch>
-        </nav>
-        {map && <Minimap onSelect={setSelected} />}
-      </div>
+          <BarButton open={hanging === 'more' || hanging === 'reviewer'} onClick={() => hang('more')}>
+            More
+          </BarButton>
+        </div>
+      </header>
+
+      {hanging && !replaying && (
+        <Drop key={hanging} side={hanging === 'project' ? 'left' : 'right'} onClose={drop}>
+          {hanging === 'project' && connected && about && <ProjectPanel path={about.path} checks={checks} status={status} onChecks={askAgain} />}
+          {hanging === 'model' && connected && <ModelPanel models={models} status={status} onDone={ask} />}
+          {hanging === 'reviewer' && connected && <ReviewerPanel reviewers={reviewers} onDone={askReviewers} />}
+          {hanging === 'tasks' && (
+            <div className="glass min-h-0 overflow-y-auto">
+              {connected && (
+                <div className="border-b border-white/10 px-4 py-1 has-[ul:empty]:hidden">
+                  <WaitsForYou {...waiting} />
+                </div>
+              )}
+              <TaskList
+                tasks={tasks}
+                reviewing={status.reviewing}
+                selected={selected}
+                onSelect={(id) => {
+                  close();
+                  look(id);
+                }}
+              />
+            </div>
+          )}
+          {hanging === 'more' && (
+            <div className="glass py-1">
+              {connected && typeof reviewers === 'object' && reviewers && (
+                <button type="button" onClick={() => setHanging('reviewer')} className="flex w-full cursor-pointer items-center justify-between gap-4 px-3 py-2 text-left text-gray-200 hover:bg-white/8">
+                  Reviewer
+                  <span className={reviewer ? 'text-amber-200' : 'text-gray-500'}>{reviewer ?? 'none'}</span>
+                </button>
+              )}
+              <Switch on={map} onClick={toggleMap}>
+                Small map
+              </Switch>
+              <Switch on={sound} onClick={toggleSound}>
+                Sound
+              </Switch>
+              <Switch on={plain} onClick={togglePlain}>
+                Plain words
+              </Switch>
+            </div>
+          )}
+        </Drop>
+      )}
+
+      {!quiet && shown && (
+        <div className={`pointer-events-none absolute bottom-4 left-4 z-10 flex w-[min(26rem,calc(100%-2rem))] flex-col justify-end *:pointer-events-auto ${replaying ? 'top-[30%]' : 'top-[36%]'}`}>
+          <Feed
+            task={shown}
+            other={running && running.id !== shown.id ? running : undefined}
+            onOther={() => running && look(running.id)}
+            onResult={() => open(shown.id)}
+            onClose={selected !== null && !replaying ? () => look(running?.id ?? null) : undefined}
+          />
+        </div>
+      )}
+      {!quiet && map && (
+        <div className="absolute bottom-4 right-4 z-10">
+          <Minimap onSelect={setSelected} />
+        </div>
+      )}
+
+      {desk && <Desk waiting={waiting} byHand={ordering === 'new'} onGiven={(last) => setOrdering(last === null ? null : { after: last })} onAll={() => setHanging('tasks')} />}
+      {asked && <Question key={asked.asks?.seq} task={asked} mine />}
+      {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
+      {!asked && order && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
+      {!asked && read && !replaying && <ResultPanel key={read.id} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => open(nextReady.id))} />}
+      {replaying && <ReplayBar />}
     </main>
   );
 }

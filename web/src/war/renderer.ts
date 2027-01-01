@@ -3,10 +3,13 @@
  * nothing else: what stands where comes from Battle, what the wall screen says
  * comes from a canvas.
  */
-import { type Battle, type Frame, SHOT_COLOURS, SHOT_STRIDE, TANKS, TANK_SCALE } from './battle';
-import { DEPTH, type LandMesh, PLACE_COUNT, type Vec3, buildForts, buildTank, clamp, fortHeight, fortSize, spots } from './mountain';
+import { type Battle, type Frame, MACHINE, SHOT_COLOURS, SHOT_STRIDE } from './battle';
+import { CORNER_BYTES, MODELS, type Model } from './models';
+import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from './territory';
+import { DEPTH, type LandMesh, PLACE_COUNT, TREE_STRIDE, type Vec3, clamp, fortSize, heightAt, road, spots } from './mountain';
 import { ALL_ROOMS } from './rooms';
 import * as S from './shaders';
+import { CREWS, baseModel, fortHeight, hasGuns } from './units';
 import { WALL_HEIGHT, WALL_LOW, WALL_WIDTH } from './wallScreen';
 
 /** d: normal panels, w: very wide ones */
@@ -71,21 +74,30 @@ export function invert(m: Matrix): number[][] {
   return a.map((r) => r.slice(4));
 }
 
+/** Every base stands a little differently, with its gate towards the road */
+const baseTurn = (slot: number) => {
+  const p = spots[slot];
+  const [x, y] = road(p.s);
+  return Math.atan2(y - p.y, x - p.x) + ((slot * 2.4) % 0.5) - 0.25;
+};
+const SEA = heightAt(0.3, -0.5);
+
 export class WarRoomRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'land' | 'fort' | 'shot' | 'dome' | 'ray' | 'dust' | 'smoke' | 'room' | 'down' | 'up' | 'post', Program>;
+  private readonly programs: Record<'land' | 'unit' | 'tree' | 'shot' | 'dome' | 'ray' | 'dust' | 'smoke' | 'room' | 'down' | 'up' | 'post', Program>;
   private readonly rooms = new Map<Format, WebGLTexture[]>();
   private readonly none: WebGLVertexArrayObject;
-  private readonly tank: Mesh;
   private readonly shots: Mesh;
   private readonly glyphs: WebGLTexture;
   private readonly wall: WebGLTexture;
   private landMesh: Mesh | null = null;
-  private forts: Mesh;
-  private revision = -1;
+  private trees: Mesh | null = null;
+  /** All models in one list of corners, and the picture with their soft shadows */
+  private units: { array: WebGLVertexArrayObject; shade: WebGLTexture } | null = null;
   private nextShot = 0;
-  private readonly bases = Float32Array.from(spots, (p) => p.z);
   private stat = new Float32Array(PLACE_COUNT * 4);
+  private readonly territory = new Territory();
+  private readonly ground: WebGLTexture;
   private format: Format = 'd';
   private targets: Target[] = [];
   private holo: { drawn: Target; smooth: Target; mirror: Target } | null = null;
@@ -109,7 +121,8 @@ export class WarRoomRenderer {
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     this.programs = {
       land: this.program(S.LAND_VERTEX, S.LAND_FRAGMENT),
-      fort: this.program(S.FORT_VERTEX, S.FORT_FRAGMENT),
+      unit: this.program(S.UNIT_VERTEX, S.UNIT_FRAGMENT),
+      tree: this.program(S.TREE_VERTEX, S.TREE_FRAGMENT),
       shot: this.program(S.SHOT_VERTEX, S.SHOT_FRAGMENT),
       dome: this.program(S.DOME_VERTEX, S.DOME_FRAGMENT),
       ray: this.program(S.RAY_VERTEX, S.RAY_FRAGMENT),
@@ -121,8 +134,6 @@ export class WarRoomRenderer {
       post: this.program(S.SCREEN_VERTEX, S.POST_FRAGMENT),
     };
     this.none = gl.createVertexArray();
-    this.tank = this.mesh(buildTank(), [3, 3, 4, 2]);
-    this.forts = this.mesh(new Float32Array(0), [3, 3, 4, 2]);
     const empty = new Float32Array(MAX_SHOTS * SHOT_STRIDE);
     for (let i = 0; i < MAX_SHOTS; i++) {
       empty[i * SHOT_STRIDE + 3] = -99;
@@ -130,6 +141,7 @@ export class WarRoomRenderer {
     }
     this.shots = this.mesh(empty, [4, 4, 4], undefined, true);
     this.glyphs = this.canvasTexture(drawGlyphs());
+    this.ground = this.texture();
     this.wall = this.texture();
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WALL_WIDTH, WALL_HEIGHT, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -247,8 +259,41 @@ export class WarRoomRenderer {
   }
 
   // ---------- loading
-  setLand(land: LandMesh) {
-    if (!this.gone) this.landMesh ??= this.mesh(land.vertices, [3, 3, 4, 4], land.indices);
+  setLand(land: LandMesh, trees: Float32Array) {
+    if (this.gone) return;
+    this.landMesh ??= this.mesh(land.vertices, [3, 3, 2, 3], land.indices);
+    this.trees ??= this.mesh(trees, [TREE_STRIDE], undefined, true);
+  }
+
+  /** Loads the machines and the bases */
+  async loadModels() {
+    const get = async (url: string) => {
+      const answer = await fetch(url);
+      if (!answer.ok || !answer.body) throw new Error(`${url}: ${answer.status}`);
+      return answer;
+    };
+    const [corners, shade] = await Promise.all([
+      get('/room/models.bin').then((a) => new Response(a.body!.pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()),
+      get('/room/models.webp').then(async (a) => createImageBitmap(await a.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })),
+    ]);
+    if (this.gone) return shade.close();
+    const gl = this.gl;
+    const array = gl.createVertexArray();
+    gl.bindVertexArray(array);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+    const parts = [[4, gl.SHORT, 0], [2, gl.UNSIGNED_SHORT, 8], [4, gl.BYTE, 12], [4, gl.UNSIGNED_SHORT, 16]] as const;
+    parts.forEach(([n, type, offset], i) => {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, n, type, true, CORNER_BYTES, offset);
+    });
+    gl.bindVertexArray(null);
+    const picture = this.texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, shade);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    shade.close();
+    this.units = { array, shade: picture };
   }
 
   /** Loads the pictures of the room for a format; the old one stays until they are here */
@@ -280,7 +325,7 @@ export class WarRoomRenderer {
   }
 
   get ready() {
-    return this.landMesh !== null && this.rooms.has(this.format);
+    return this.landMesh !== null && this.units !== null && this.rooms.has(this.format);
   }
 
   static formatFor(width: number, height: number): Format {
@@ -422,12 +467,6 @@ export class WarRoomRenderer {
   draw(battle: Battle, dt: number, wallBrightness: number) {
     const gl = this.gl;
     if (this.gone || !this.ready || !this.holo || gl.isContextLost()) return;
-    if (battle.revision !== this.revision) {
-      this.revision = battle.revision;
-      gl.deleteVertexArray(this.forts.array);
-      gl.deleteBuffer(this.forts.buffer);
-      this.forts = this.mesh(buildForts(new Map([...battle.tasks].map(([slot, t]) => [slot, t.level]))), [3, 3, 4, 2]);
-    }
     if (battle.shots.length) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.shots.buffer);
       const fresh = new Float32Array(battle.shots.slice(-MAX_SHOTS * SHOT_STRIDE));
@@ -438,6 +477,10 @@ export class WarRoomRenderer {
       battle.shots.length = 0;
     }
     battle.places.forEach((p, i) => this.stat.set([p.taken, p.lost, p.hit + (i === battle.hovered ? 0.5 : 0), p.up], i * 4));
+    if (this.territory.paint(this.stat)) {
+      this.bind(15, this.ground);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, FIELD_WIDTH, FIELD_HEIGHT, 0, gl.RGBA, gl.FLOAT, this.territory.pixels);
+    }
 
     this.drawHologram(battle, this.holo.mirror, 1);
     this.drawHologram(battle, this.holo.drawn, 0);
@@ -456,7 +499,7 @@ export class WarRoomRenderer {
 
   private drawHologram(battle: Battle, t: Target, mirror: 0 | 1) {
     const gl = this.gl;
-    const { land, fort, shot, dome, ray, dust, smoke } = this.programs;
+    const { land, unit, tree, shot, dome, ray, dust, smoke } = this.programs;
     const { camera: cam, clock } = battle;
     const aspect = t.w / t.h;
     const { eye } = this.room;
@@ -491,29 +534,59 @@ export class WarRoomRenderer {
     };
 
     let p = use(land);
-    gl.uniform4fv(p.u('ST'), this.stat);
+    this.bind(0, this.ground);
+    gl.uniform1i(p.u('MAP'), 0);
     gl.uniform1f(p.u('SW'), (clock * 0.55) % (Math.PI * 2));
     gl.bindVertexArray(this.landMesh!.array);
     gl.drawElements(gl.TRIANGLES, this.landMesh!.count, gl.UNSIGNED_INT, 0);
 
-    p = use(fort);
-    gl.uniform4fv(p.u('ST'), this.stat);
-    gl.uniform1fv(p.u('BZ'), this.bases);
-    gl.uniform4f(p.u('TK'), 0, 0, 0, 0);
+    p = use(tree);
+    gl.uniform1i(p.u('MAP'), 0);
+    gl.bindVertexArray(this.trees!.array);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, S.TREE_CORNERS, this.trees!.count);
+
+    p = use(unit);
+    gl.bindVertexArray(this.units!.array);
+    this.bind(0, this.units!.shade);
+    gl.uniform1i(p.u('AO'), 0);
+    const put = (m: Model, at: Vec3, size: number, turn: number, part: number, lean = 0) => {
+      gl.uniform4f(p.u('AT'), at[0], at[1], at[2], size);
+      gl.uniform4f(p.u('TU'), Math.cos(turn), Math.sin(turn), Math.cos(part), Math.sin(part));
+      gl.uniform4f(p.u('PV'), m.pivot[0], m.pivot[1], m.scale, lean);
+      gl.drawArrays(gl.TRIANGLES, m.first, m.count);
+    };
     gl.uniform4f(p.u('TC'), 0, 0, 0, 0);
-    gl.bindVertexArray(this.forts.array);
-    gl.drawArrays(gl.TRIANGLES, 0, this.forts.count);
-    gl.bindVertexArray(this.tank.array);
-    const size = 0.0225 * TANK_SCALE * mix(1.9, 1, clamp(cam.zoom / this.frame.overview - 1));
-    for (const squad of battle.squads.values()) {
-      const colour = SQUAD_COLOURS[SHOT_COLOURS[squad.kind]];
-      gl.uniform4f(p.u('TC'), ...colour, 1);
-      for (let i = 0; i < TANKS; i++) {
-        const q = squad.tanks[i];
-        gl.uniform4f(p.u('TK'), q.x - Math.cos(q.heading) * q.kick * 0.005, q.y - Math.sin(q.heading) * q.kick * 0.005, q.heading, size);
-        gl.uniform1f(p.u('TZ'), q.z);
-        gl.drawArrays(gl.TRIANGLES, 0, this.tank.count);
+    for (const [slot, task] of battle.tasks) {
+      const spot = spots[slot];
+      const m = baseModel(task.level);
+      const turn = baseTurn(slot);
+      let part = clock * 0.7 + slot;
+      if (hasGuns(task.level)) {
+        const enemy = [...battle.squads.values()].find((q) => q.slot === slot)?.tanks[0];
+        part = enemy ? Math.atan2(enemy.y - spot.y, enemy.x - spot.x) - turn : Math.sin(clock * 0.2 + slot) * 0.8;
       }
+      gl.uniform4fv(p.u('ST'), this.stat, slot * 4, 4);
+      gl.uniform1f(p.u('TOP'), m.height);
+      put(m, [spot.x, spot.y, spot.z - 0.0005], fortSize(task.level, slot), turn, part);
+    }
+    // from far away the machines are drawn larger than they are, or nobody would see them
+    const size = MACHINE * mix(1.55, 1, clamp(cam.zoom / this.frame.overview - 1));
+    gl.uniform4f(p.u('ST'), 0, 0, 0, 1);
+    gl.uniform1f(p.u('TOP'), 1);
+    for (const squad of battle.squads.values()) {
+      const crew = CREWS[squad.kind];
+      gl.uniform4f(p.u('TC'), ...SQUAD_COLOURS[SHOT_COLOURS[squad.kind]], 1);
+      squad.tanks.forEach((q, i) => {
+        const back = q.kick * 0.0016;
+        const part = crew.part === 'aim' ? q.aim : clock * 22 * Math.min(1, squad.air * 1.5) + i;
+        put(MODELS[crew.model], [q.x - Math.cos(q.heading) * back, q.y - Math.sin(q.heading) * back, q.z], size * crew.size, q.heading, part, squad.air * (0.05 + Math.min(0.2, Math.abs(squad.v) * 0.09)));
+      });
+    }
+    // two ships watch the coast
+    gl.uniform4f(p.u('TC'), 0.5, 0.72, 0.85, 1);
+    for (const [x, y, way] of [[0.16, -0.462, 1], [0.36, -0.438, -1]] as const) {
+      const go = clock * 0.016 * way + x * 9;
+      put(MODELS.ship, [x + Math.sin(go) * 0.07, y + Math.cos(go) * 0.006, SEA + Math.sin(clock * 0.9 + x * 20) * 0.0004], 0.02, Math.cos(go) * way > 0 ? 0.06 * Math.cos(go) : Math.PI, clock * 1.1);
     }
 
     // from here on everything is light: it adds up

@@ -6,7 +6,7 @@ import { type TaskView, isOver, isRunning, isWon } from '../log/campaign';
 import { MAX_LEVEL, PEAK, PLACE_COUNT, SLOT_COUNT, slotLevel } from './mountain';
 
 /** What is happening to a task, as the war room shows it */
-export type Phase = 'waiting' | 'moving' | 'fighting' | 'testing' | 'paused' | 'help' | 'taken' | 'lost';
+export type Phase = 'waiting' | 'moving' | 'fighting' | 'testing' | 'paused' | 'help' | 'taken' | 'lost' | 'stopped';
 export type SquadKind = 'scout' | 'coder' | 'qa' | 'cto';
 
 export interface WarTask {
@@ -61,7 +61,7 @@ export function taskPhase(task: TaskView): Phase {
     case 'queued':
       return 'waiting';
     default:
-      return isWon(task) ? 'taken' : 'lost';
+      return isWon(task) ? 'taken' : task.state === 'failed' ? 'lost' : 'stopped';
   }
 }
 
@@ -91,12 +91,14 @@ export const warTask = (task: TaskView): WarTask => ({
 });
 
 /**
- * The tasks that get a place on the mountain. There is room for 41: whatever is
- * being worked on, then what waits, then the newest results.
+ * The tasks that get a place on the land. There is room for 41: whatever is
+ * being worked on, then what waits, then the newest results. What the operator
+ * stopped or threw away is neither won nor lost, and has no base.
  */
 export function selectTasks(tasks: readonly TaskView[]): WarTask[] {
   const rank = (t: TaskView) => (isOver(t) ? 2 : t.state === 'queued' ? 1 : 0);
-  return [...tasks]
+  return tasks
+    .filter((t) => taskPhase(t) !== 'stopped')
     .sort((a, b) => rank(a) - rank(b) || (isOver(a) ? (b.finishedAt ?? 0) - (a.finishedAt ?? 0) : a.id - b.id))
     .slice(0, PLACE_COUNT)
     .map(warTask);

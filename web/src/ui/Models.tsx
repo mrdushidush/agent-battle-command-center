@@ -203,43 +203,24 @@ export function ModelPanel({ models, status, onDone }: { models: Models | string
   );
 }
 
-/** One line that is always there: which model works, or that none does */
-export function ModelLine({ models, status, open, onOpen }: { models: Models | string | null; status: Status; open: boolean; onOpen: () => void }) {
-  const { busy, trouble, press } = useOrder();
+export interface ModelState {
+  /** The colour of its light */
+  dot: string;
+  text: string;
+  /** Nothing can run like this */
+  missing: boolean;
+  /** The one that was used last */
+  last: Model | undefined;
+}
+
+/** Which model there is, in a few words. Null when somebody else looks after the models. */
+export function modelState(models: Models | string | null, status: Status): ModelState | null {
   if (models === null || (typeof models === 'object' && !models.managed)) return null;
-  const known = typeof models === 'object' ? models : null;
-  const all = known?.models ?? [];
+  const all = typeof models === 'object' ? (models.models ?? []) : [];
   const named = (key: string | null | undefined) => all.find((m) => m.key === key);
   const loaded = all.find((m) => m.loaded);
-  const last = named(known?.last);
-  const [dot, text] = status.loading
-    ? ['animate-pulse bg-amber-300 motion-reduce:animate-none', `Loading ${named(status.loading)?.name ?? status.loading}…`]
-    : typeof models === 'string'
-      ? ['bg-rose-400', 'No model server']
-      : loaded
-        ? ['bg-emerald-300', loaded.name]
-        : ['bg-rose-400', 'No model is loaded'];
-  return (
-    <div className="glass px-3 py-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <button type="button" aria-expanded={open} onClick={onOpen} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left hover:text-gray-100">
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
-          <span className="truncate" title={loaded?.key}>
-            {text}
-          </span>
-        </button>
-        {!open && !loaded && last && !status.loading && !status.running ? (
-          <Button strong disabled={busy} onClick={() => void press({ order: 'load', model: last.key })}>
-            Load {last.name.split(' ')[0]}
-          </Button>
-        ) : (
-          <button type="button" onClick={onOpen} className="shrink-0 cursor-pointer text-amber-200 hover:text-amber-100">
-            {open ? 'Close' : loaded || status.loading ? 'Change' : 'Choose'}
-          </button>
-        )}
-      </div>
-      {typeof models === 'string' && <p className="mt-1 text-rose-300">{models}</p>}
-      {trouble && <p className="mt-1 text-rose-300">{trouble}</p>}
-    </div>
-  );
+  const last = typeof models === 'object' ? named(models.last) : undefined;
+  if (status.loading) return { dot: 'animate-pulse bg-amber-300 motion-reduce:animate-none', text: `Loading ${named(status.loading)?.name ?? status.loading}…`, missing: false, last };
+  if (typeof models === 'string') return { dot: 'bg-rose-400', text: models, missing: true, last };
+  return loaded ? { dot: 'bg-emerald-300', text: loaded.name, missing: false, last } : { dot: 'bg-rose-400', text: 'No model is loaded', missing: true, last };
 }

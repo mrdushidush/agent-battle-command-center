@@ -7,7 +7,7 @@ import { type Written, isOver, isRunning } from '../log/campaign';
 import { Battle } from './battle';
 import { CREW, selectTasks } from './board';
 import { type Contours, buildContours } from './contours';
-import { type LandMesh, buildLand } from './mountain';
+import { type LandMesh, buildLand, buildTrees } from './mountain';
 
 export const battle = new Battle();
 // for the scripts that take pictures of the room while somebody works on it
@@ -62,6 +62,7 @@ export function stepBattle(now: number) {
 export interface Terrain {
   land: LandMesh;
   contours: Contours;
+  trees: Float32Array;
 }
 let terrain: Promise<Terrain> | null = null;
 
@@ -69,7 +70,7 @@ let terrain: Promise<Terrain> | null = null;
 export function loadTerrain(): Promise<Terrain> {
   const here = (): Terrain => {
     const land = buildLand();
-    return { land, contours: buildContours(land) };
+    return { land, contours: buildContours(land), trees: buildTrees() };
   };
   return (terrain ??= new Promise((resolve) => {
     if (typeof Worker === 'undefined') return resolve(here());

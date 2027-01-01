@@ -8,7 +8,7 @@ import { Prose } from './Prose';
 import { Speech, Story } from './Story';
 import { Words } from './Words';
 
-/** The large panel next to the left column */
+/** The large panel in the middle. The rest of the page is dark while it is open. */
 export function Panel({ label, title, subject, hint, onClose, children }: { label: string; title: ReactNode; subject?: string; hint?: string; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -21,13 +21,13 @@ export function Panel({ label, title, subject, hint, onClose, children }: { labe
       tabIndex={-1}
       aria-label={label}
       onKeyDown={(e) => e.key === 'Escape' && onClose()}
-      className="glass absolute bottom-3 left-[23.25rem] right-3 top-3 z-10 flex max-w-6xl flex-col bg-[rgb(7_9_11/0.93)] outline-none! 2xl:left-[25.25rem]"
+      className="glass absolute inset-x-0 bottom-4 top-14 z-20 mx-auto flex w-[min(88rem,calc(100%-2rem))] flex-col bg-[rgb(7_9_11/0.95)] text-sm outline-none!"
     >
-      <header className="flex shrink-0 items-start gap-3 border-b border-white/10 p-3">
+      <header className="flex shrink-0 items-start gap-3 border-b border-white/10 px-5 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-amber-200">{title}</h2>
           {subject && (
-            <p className="line-clamp-2 text-sm text-gray-100" title={hint}>
+            <p className="line-clamp-2 text-base text-gray-100" title={hint}>
               {subject}
             </p>
           )}
@@ -50,11 +50,13 @@ function Trouble({ children }: { children: string }) {
 const DRAFT = () => `abcc-order-${currentPlace()}`;
 
 /** Where the operator writes what they want. `onGiven` hears the last mission there was before, or null when there is no plan to wait for. */
-export function OrderBox({ onGiven, onClose }: { onGiven: (last: number | null) => void; onClose: () => void }) {
+export function OrderForm({ eager, onGiven }: { /** Put the cursor in it */ eager: boolean; onGiven: (last: number | null) => void }) {
   const { busy, trouble, press } = useOrder();
   const { missions } = useCampaign();
   // closed by mistake, it is still there
   const [text, setText] = useState(() => sessionStorage.getItem(DRAFT()) ?? '');
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => void (eager && field.current?.focus()), [eager]);
   const write = (words: string) => {
     setText(words);
     sessionStorage.setItem(DRAFT(), words);
@@ -63,40 +65,41 @@ export function OrderBox({ onGiven, onClose }: { onGiven: (last: number | null) 
     const last = Math.max(0, ...missions.keys());
     if (busy || !text.trim() || !(await press({ order: 'give', text, plan }))) return;
     sessionStorage.removeItem(DRAFT());
+    setText('');
     onGiven(plan ? last : null);
   };
   return (
-    <Panel label="New order" title="What do you want done?" onClose={onClose}>
-      <form
-        className="flex min-h-0 flex-1 flex-col gap-3 p-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void give(true);
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void give(true);
+      }}
+    >
+      <h2 className="text-base text-amber-100">What do you want done?</h2>
+      <textarea
+        ref={field}
+        aria-label="Your order"
+        value={text}
+        rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
+        onChange={(e) => write(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void give(true);
         }}
-      >
-        <textarea
-          autoFocus
-          aria-label="Your order"
-          value={text}
-          onChange={(e) => write(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void give(true);
-          }}
-          placeholder={'In your own words. For example:\n\nAdd a page that shows the five newest scores, and a button that clears them.'}
-          className="min-h-40 flex-1 resize-none rounded-sm border border-white/20 bg-black/60 p-3 font-sans text-base text-gray-100 placeholder:text-gray-500"
-        />
-        <p className="text-gray-400">The CTO reads your repository, asks if something is unclear, and shows you the tasks before anybody starts. For something small you don&apos;t need a plan.</p>
-        <div className="flex flex-wrap gap-2">
-          <Button strong disabled={busy || !text.trim()} onClick={() => void give(true)}>
-            Make a plan
-          </Button>
-          <Button disabled={busy || !text.trim()} onClick={() => void give(false)}>
-            Do it right away
-          </Button>
-        </div>
-        <Trouble>{trouble}</Trouble>
-      </form>
-    </Panel>
+        placeholder="In your own words. For example: Add a page that shows the five newest scores, and a button that clears them."
+        className="block w-full resize-none rounded-sm border border-white/20 bg-black/60 p-3 font-sans text-base text-gray-100 placeholder:text-gray-400"
+      />
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Button strong disabled={busy || !text.trim()} onClick={() => void give(true)}>
+          Make a plan
+        </Button>
+        <Button disabled={busy || !text.trim()} onClick={() => void give(false)}>
+          Do it right away
+        </Button>
+        <span className="text-xs text-gray-400">A plan is for larger work: you see the tasks before anybody starts.</span>
+      </div>
+      <Trouble>{trouble}</Trouble>
+    </form>
   );
 }
 

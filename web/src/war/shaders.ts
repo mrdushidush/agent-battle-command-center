@@ -6,7 +6,7 @@
  * colour and brightness live. The hologram is real 3D, drawn with the same
  * camera that rendered the room.
  */
-import { DEPTH, PLACE_COUNT } from './mountain';
+import { DEPTH, LAND_EDGE } from './mountain';
 
 export const SCREEN_VERTEX = `#version 300 es
 void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0,1);}`;
@@ -43,16 +43,19 @@ float wave(vec2 l){float s=0.;for(int i=0;i<3;i++){float d=length(l-WV[i].xy)-WV
 float beam(vec3 w){return (.86+.14*sin(w.z*230.-T*5.))*(.94+.06*hash(vec2(floor(T*24.),floor(w.z*60.))));}
 `;
 
+/** Whose ground it is: taken, lost, hit, built up. See territory.ts */
+const GROUND = `uniform sampler2D MAP;vec4 ground(vec2 l){return texture(MAP,l/vec2(${(2 * LAND_EDGE).toFixed(3)},${(2 * DEPTH * LAND_EDGE).toFixed(4)})+.5);}`;
+
 export const LAND_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 r;layout(location=3)in vec4 b;
-uniform vec4 ST[${PLACE_COUNT}];out vec3 l,w,N;out vec2 rd;out vec3 tr;out vec2 bake;out float foot,nd;
-void main(){l=p;w=world(p);N=turned(n);rd=r.xy;nd=r.w;bake=b.xy;vec4 s=mix(ST[int(r.z)],ST[int(b.z)],.5*smoothstep(.022,.0,b.w-r.w));float k=smoothstep(.20,.045,r.w);tr=vec3(s.x*k,s.y*k,s.z*smoothstep(.13,.02,r.w));foot=s.w*smoothstep(.14,.03,r.w);gl_Position=place(w);}`;
+layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec2 r;layout(location=3)in vec3 b;
+out vec3 l,w,N;out vec2 rd,bake;out float nd;
+void main(){l=p;w=world(p);N=turned(n);rd=r;nd=b.z;bake=b.xy;gl_Position=place(w);}`;
 
 export const LAND_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 l,w,N;in vec2 rd;in vec3 tr;in vec2 bake;in float foot,nd;uniform float SW;uniform vec2 RO;
+in vec3 l,w,N;in vec2 rd,bake;in float nd;uniform float SW;uniform vec2 RO;${GROUND}
 vec3 toLand(vec3 q){return vec3(RO.x*q.x+RO.y*q.y,-RO.y*q.x+RO.x*q.y,q.z);}
 float line(float x,float f){return 1.-smoothstep(.42,1.15,abs(fract(x-.5)-.5)/max(f,1e-4));}
-void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v));
+void main(){vec4 own=ground(l.xy);vec3 tq=clamp(own.rgb,0.,2.);float foot=own.a,k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v));
   float sea=1.-smoothstep(-.010,-.002,l.z),river=(1.-sea)*smoothstep(.007,.002,l.z);
   float z=l.z/.0055,fz=fwidth(z),c1=line(z,fz)*smoothstep(.9,.35,fz),z4=z/4.,c5=line(z4,fwidth(z4))*smoothstep(.85,.3,fwidth(z4));
   float gx=l.x*16.,gy=l.y*16.,grid=max(line(gx,fwidth(gx)),line(gy,fwidth(gy)));
@@ -64,42 +67,58 @@ void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(toLand(N)),v
   float d=abs(rd.x),fd=fwidth(rd.x),core=1.-smoothstep(0.,max(.0048,fd*2.6),d),halo=exp(-d*d/max(1e-6,(.012+fd)*(.012+fd))),real=smoothstep(.014,.007,fd),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9))*real,on=smoothstep(.016,.009,d)*real;core*=real;halo*=real;
   float flow=.5+.5*sin(l.x*70.+l.y*40.+sin(l.y*90.)*1.5-T*1.6);
   vec3 c=col*e+vec3(.10,.50,.95)*(sea*(grid*.16+.045)+river*(.075+.05*flow));c*=1.-.42*on*(1.-sea);c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*1.35+halo*.34)+vec3(1.,.86,.48)*dash*.40);
-  c+=col*foot*(.16+.28*tq.z)*(1.-sea);
-  float edge=smoothstep(.02,.18,length(fwidth(tq.xy))+fwidth(tq.z));c+=col*edge*.22*(1.-sea);
-  float sw=fract(rd.y*.22-SW/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.06+.22*c1);c+=vec3(1.,.85,.6)*tq.z*.10+col*wave(l.xy)*(.40+.7*c1);
+  c+=col*foot*(.035+.06*smoothstep(.030,.062,nd)+.10*tq.z)*(1.-sea);
+  float sw=fract(rd.y*.22-SW/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.06+.22*c1);c+=vec3(1.,.85,.6)*tq.z*.04+col*wave(l.xy)*(.40+.7*c1);
   float hd=length(l.xy-HV.xy);c+=vec3(1.,.9,.6)*HV.w*(smoothstep(.005+fd,.0,abs(hd-HV.z))*1.2+.10*step(hd,HV.z));
   c+=AMBER*rim(w)*.9;O=safe(vec4(c*k*beam(w),k*mix(.88,.72,max(sea,river))));}`;
 
-export const FORT_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 q;layout(location=3)in vec2 i;
-uniform vec4 ST[${PLACE_COUNT}],TK;uniform float TZ;uniform float BZ[${PLACE_COUNT}];
-out vec3 w,N;out vec4 st;out float up;flat out float kind;flat out vec4 s;
-void main(){vec3 l=p,m=n;s=TK.w>0.?vec4(1.,0.,0.,1.):ST[int(i.x)];if(TK.w>0.){float c=cos(TK.z),d=sin(TK.z);mat2 r=mat2(c,d,-d,c);l=vec3(r*p.xy*TK.w+TK.xy,p.z*TK.w+TZ);m.xy=r*n.xy;}
-  up=TK.w>0.?0.:l.z-BZ[int(i.x)];
-  w=world(l);N=turned(m);st=q;kind=i.y;gl_Position=place(w);
-  if(TK.w<=0.&&s.w*1.02<fract(q.z*7.13+q.w*3.7+i.x*.37)*.8)gl_Position=vec4(2.,2.,2.,1.);}`;
+/** Machines and bases: models from Blender with their soft shadows, drawn as a hologram */
+export const UNIT_VERTEX = `${HOLO_VERTEX}
+layout(location=0)in vec4 p;layout(location=1)in vec2 t;layout(location=2)in vec4 n;layout(location=3)in vec4 e;
+uniform vec4 AT;  // place on the land, size
+uniform vec4 TU;  // turn of the whole (cos, sin), turn of the moving part (cos, sin)
+uniform vec4 PV;  // the line the moving part turns around, size of the numbers, nose down
+out vec3 w,N,E;out vec2 uv;out float up;flat out float kind,chance,face;
+void main(){vec3 q=p.xyz*PV.z,m=n.xyz;kind=floor(n.w*127.+.5);
+  if(kind>3.5){kind-=4.;mat2 r=mat2(TU.z,TU.w,-TU.w,TU.z);q.xy=r*(q.xy-PV.xy)+PV.xy;m.xy=r*m.xy;}
+  up=q.z;q.z-=q.x*PV.w;m.x+=m.z*PV.w;mat2 r=mat2(TU.x,TU.y,-TU.y,TU.x);q.xy=r*q.xy;m.xy=r*m.xy;
+  w=world(AT.xyz+q*AT.w);N=turned(m);E=e.xyz*PV.z;uv=t;chance=e.w;face=p.w*PV.z;gl_Position=place(w);}`;
 
-export const FORT_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 w,N;in vec4 st;in float up;flat in float kind;flat in vec4 s;uniform vec4 TC;
-void main(){float k=cut(w);vec3 n=normalize(N),v=normalize(EYE-w);float nv=abs(dot(n,v)),fr=pow(max(0.,1.-nv),2.4),lit=max(0.,dot(n,normalize(vec3(-.78,-.52,.26)))),tank=TC.w;
-  float a=min(st.x,1.-st.x)*st.z,b=min(st.y,1.-st.y)*st.w,fa=fwidth(st.x)*st.z,fb=fwidth(st.y)*st.w;if(kind>2.5)a=9.;
-  float ln=max(smoothstep(fa*1.7,fa*.4,a),smoothstep(fb*1.7,fb*.4,b)),tight=smoothstep(.0,3.,min(st.z/max(fa,1e-6),st.w/max(fb,1e-6)));
-  float outer=smoothstep(.05,.22,min(st.z,st.w));ln*=mix(.22,1.,tight)*mix(.28,1.,outer);
-  vec3 col=mix(mix(vec3(1.,.50,.11),MINT,s.x),PINK,s.y);col=mix(col,TC.rgb*.8,tank);
-  float roof=smoothstep(.55,.92,n.z),taken=step(.45,s.x),lost=step(.45,s.y);
-  float e=tank>.5?.055+.17*lit+.26*fr:.018+.07*lit+.16*fr+.10*roof;if(kind>1.5&&kind<2.5)e+=.7;
-  if(tank<.5&&kind<.5&&n.z<.6){
-    vec2 g=vec2(st.x*st.z,st.y*st.w)/.026*vec2(12.,10.),f=fwidth(g);float far=smoothstep(.75,.28,max(f.x,f.y));vec2 c=fract(g);
-    float win=step(.32,c.x)*step(c.x,.68)*step(.30,c.y)*step(c.y,.70);
-    float rise=taken>.5?step(up,s.x*.30):lost>.5?step(s.y*.30,up):step(.40,hash(floor(g)+s.w));
-    float warm=win*rise;e+=mix(.02,warm*(taken>.5?1.25:.85),far)*step(.0015,a)*step(.0015,b);
-    float gate=step(up,.045)*step(.35,st.y)*smoothstep(.55,.15,abs(st.x-.5));e+=gate*.55;
-  }
-  e+=s.z*(.25+.45*fr);if(lost>.5)e*=.45;
-  vec3 edge=mix(col,vec3(1.,.86,.62),mix(.22,.25,tank));
-  vec3 c=col*e+edge*ln*mix(1.25,1.1,tank);c+=vec3(1.,.92,.8)*s.z*(.18+.40*ln);
-  if(tank<.5&&taken>.5)c=mix(c,MINT*e+vec3(.7,1.,.85)*ln, .35*step(up,s.x*.30));
-  c*=k*beam(w);O=safe(vec4(c,k*(tank>.5?.88:.96)));}`;
+export const UNIT_FRAGMENT = `${HOLO_FRAGMENT}
+in vec3 w,N,E;in vec2 uv;in float up;flat in float kind,chance,face;
+uniform sampler2D AO;
+uniform vec4 ST;  // taken, lost, hit, how much of it stands
+uniform vec4 TC;  // colour of a squad, 1 = a machine
+uniform float TOP;// height of the model
+void main(){float k=cut(w),tank=TC.w,stands=ST.w*TOP*1.03;if(tank<.5&&ST.w<1.&&up>stands)discard;
+  vec3 n=normalize(N),v=normalize(EYE-w);if(dot(n,v)<0.)n=-n;
+  float ao=texture(AO,uv).r,nv=dot(n,v),fr=pow(1.-nv,3.),key=max(0.,dot(n,normalize(vec3(-.66,-.50,.56)))),sky=.5+.5*n.z;
+  float spec=pow(max(0.,dot(n,normalize(normalize(vec3(-.66,-.50,.56))+v))),24.);
+  vec3 f=max(fwidth(E),1e-6),d=E/f;float px=max(f.x,max(f.y,f.z));
+  float ln=smoothstep(1.45,.35,min(d.x,min(d.y,d.z)))*smoothstep(1.,4.5,face/max(px,1e-5));
+  float front=tank>.5?0.:step(up,ST.x*TOP*1.04),lost=ST.y;
+  vec3 col=tank>.5?TC.rgb:mix(mix(vec3(1.,.47,.10),MINT,front),PINK,lost);
+  float e=ao*(.020+mix(.52,.34,tank)*key+.075*sky+.22*spec)+.12*fr*(.3+.7*ao);
+  if(kind>.5&&kind<1.5)e*=.34;
+  vec3 c=mix(col,vec3(1.,.93,.84)*dot(col,vec3(.4)),.30)*e*1.15;
+  vec3 edge=mix(col,vec3(1.,.90,.72),.34);c+=edge*ln*(.16+.44*ao)*(kind>.5&&kind<1.5?.45:1.);
+  if(kind>1.5&&kind<2.5)c=mix(mix(vec3(1.,.62,.22),vec3(.55,1.,.80),front),col,tank*.55)*(1.15+.35*sin(T*2.+chance*40.))*(1.-.85*lost);
+  if(kind>2.5){float on=step(.22,chance)*(.75+.25*step(.02,fract(chance*57.+T*.05)));on*=lost>.5?step(.86,chance)*step(.5,hash(vec2(floor(T*7.),chance))):1.;
+    c=mix(mix(vec3(1.,.74,.36),vec3(.62,1.,.84),front),col*1.3,tank*.7)*(.05+1.05*on);}
+  if(lost>.01)c*=mix(1.,.55,lost);
+  c+=mix(vec3(1.,.92,.8),col,.4)*ST.z*(.05+.16*ao+.35*ln+.3*fr);
+  if(tank<.5&&ST.w<1.)c+=col*2.2*smoothstep(.07,.0,stands-up);
+  if(tank<.5&&ST.x>.01&&ST.x<.99)c+=vec3(.7,1.,.85)*1.6*smoothstep(.09,.0,abs(up-ST.x*TOP*1.04));
+  c*=k*beam(w);O=safe(vec4(c,k));}`;
+
+/** A wood: small cones, lit like the land they stand on */
+export const TREE_CORNERS = 18;
+export const TREE_VERTEX = `${HOLO_VERTEX}
+layout(location=0)in vec4 a;${GROUND}out vec3 w,N;out float up;flat out vec3 tr;
+void main(){int q=gl_VertexID/3,c=gl_VertexID%3;float b=(float(q)+(c==1?1.:0.))/6.*6.2831853+a.x*90.,m=(float(q)+.5)/6.*6.2831853+a.x*90.;up=c==2?1.:0.;
+  vec3 l=a.xyz+vec3(cos(b),sin(b),0.)*(1.-up)*a.w*.42+vec3(0.,0.,up*a.w*1.25);tr=ground(a.xy).rgb;N=turned(normalize(vec3(cos(m),sin(m),.35)));w=world(l);gl_Position=place(w);}`;
+export const TREE_FRAGMENT = `${HOLO_FRAGMENT}
+in vec3 w,N;in float up;flat in vec3 tr;void main(){float k=cut(w);vec3 n=normalize(N),col=mix(mix(vec3(1.,.42,.07),MINT,min(1.,tr.x)),PINK,min(1.,tr.y));float key=max(0.,dot(n,normalize(vec3(-.66,-.50,.56))));O=safe(vec4(col*(.012+.15*key+.02*up)*(.25+.75*up)*k*beam(w),k));}`;
 
 /** The shots: letters of the code, flying in a bow */
 export const SHOT_VERTEX = `${HOLO_VERTEX}

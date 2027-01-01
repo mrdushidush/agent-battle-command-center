@@ -1,8 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Battle, TANK_SCALE } from '../src/war/battle';
 import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
 import { buildContours } from '../src/war/contours';
-import { DEPTH, FORT_STRIDE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, buildForts, buildLand, buildTank, fortSize, road, slotLevel, spots } from '../src/war/mountain';
+import { CORNER_BYTES, MODELS } from '../src/war/models';
+import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from '../src/war/territory';
+import { DEPTH, LAND_EDGE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, TREE_STRIDE, buildLand, buildTrees, fortSize, heightAt, road, slotLevel, spots } from '../src/war/mountain';
+import { CREWS, baseModel } from '../src/war/units';
 import { clockText } from '../src/war/wallScreen';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
@@ -52,7 +57,6 @@ describe('the land', () => {
     expect(contours.minor.length).toBeGreaterThan(contours.major.length);
     expect(contours.major.length % 4).toBe(0);
     expect(allFinite(contours.minor)).toBe(true);
-    expect(allFinite(buildTank())).toBe(true);
   });
 
   it('gives every fortress flat ground of its own, and nothing in front of it', () => {
@@ -65,23 +69,49 @@ describe('the land', () => {
         const [ahead, side] = [-y, Math.abs(x)]; // the camera stands at -y
         if (Math.hypot(x, y) < size) {
           under++;
-          if (vertices[i + 8] !== slot || Math.abs(z) > 0.02) throw new Error(`slot ${slot} stands on the ground of ${vertices[i + 8]}, ${z} off`);
+          if (Math.abs(vertices[i + 10] - Math.hypot(x, y)) > 1e-5 || Math.abs(z) > 0.02) throw new Error(`slot ${slot} stands on the ground of another, ${z} off`);
         } else if (ahead > 0.04 && side < size && z > ahead * 0.38 + 0.012) throw new Error(`something ${z} high stands ${ahead} in front of slot ${slot}`);
       }
       expect(under).toBeGreaterThan(20);
     });
   });
 
-  it('builds each fortress on its own slot, for every level', () => {
-    for (let level = 1; level <= 10; level++) {
-      const mesh = buildForts(new Map([[7, level]]));
-      expect(allFinite(mesh)).toBe(true);
-      const reach = fortSize(level, 7) * 2;
-      for (let i = 0; i < mesh.length; i += FORT_STRIDE) {
-        expect(Math.hypot(mesh[i] - spots[7].x, mesh[i + 1] - spots[7].y)).toBeLessThan(reach);
-        expect(mesh[i + 10]).toBe(7);
-      }
+  it('has a model for every level and every member of the crew, and all corners of them', () => {
+    const corners = inflateSync(readFileSync(new URL('../public/room/models.bin', import.meta.url)));
+    let next = 0;
+    for (const m of Object.values(MODELS)) {
+      expect(m.first).toBe(next);
+      expect(m.count % 3).toBe(0);
+      next += m.count;
     }
+    expect(corners.length).toBe(next * CORNER_BYTES);
+    for (let level = 1; level <= 10; level++) expect(baseModel(level).reach).toBeLessThan(1.34); // or it stands in its neighbour
+    for (const crew of Object.values(CREWS)) expect(MODELS[crew.model].count).toBeGreaterThan(1000);
+  });
+
+  it('plants woods on dry ground, and not in a base', () => {
+    const trees = buildTrees();
+    expect(trees.length / TREE_STRIDE).toBeGreaterThan(800);
+    for (let i = 0; i < trees.length; i += TREE_STRIDE) {
+      const [x, y] = trees.subarray(i, i + TREE_STRIDE);
+      if (heightAt(x, y) < 0 || spots.some((s, slot) => Math.hypot(x - s.x, y - s.y) < 1.4 * fortSize(s.level, slot))) throw new Error(`a tree stands at ${x}, ${y}`);
+    }
+  });
+
+  it('colours the ground of every base in its own colour, and nothing twice', () => {
+    const territory = new Territory();
+    const state = new Float32Array(PLACE_COUNT * 4);
+    spots.forEach((_, i) => state.set([i % 2, 1 - (i % 2), 0, 1], i * 4));
+    expect(territory.paint(state)).toBe(true);
+    expect(territory.paint(state)).toBe(false);
+    spots.forEach((s, i) => {
+      const column = Math.floor(((s.x + LAND_EDGE) / (2 * LAND_EDGE)) * FIELD_WIDTH);
+      const row = Math.floor(((s.y + DEPTH * LAND_EDGE) / (2 * DEPTH * LAND_EDGE)) * FIELD_HEIGHT);
+      const [taken, lost] = territory.pixels.subarray((row * FIELD_WIDTH + column) * 4);
+      expect(i % 2 ? taken : lost).toBeGreaterThan(0.95);
+      expect(i % 2 ? lost : taken).toBeLessThan(0.05);
+    });
+    expect(Math.max(...territory.pixels)).toBeLessThanOrEqual(1.0001);
   });
 });
 

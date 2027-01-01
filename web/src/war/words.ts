@@ -1,6 +1,6 @@
 /**
  * The words of the battle, and the same in plain words. The switch is for the
- * words only: the mountain and the voices stay as they are.
+ * words only: the land and the voices stay as they are.
  */
 const BATTLE = {
   waiting: 'Waiting',
@@ -11,12 +11,13 @@ const BATTLE = {
   help: 'Needs you',
   taken: 'Taken',
   lost: 'Lost',
+  stopped: 'Stopped',
   won: 'Won',
   base: 'at the base',
   all: 'All targets',
-  none: 'No targets on the mountain',
-  first: 'Give an order and its fortress goes up here.',
-  overview: 'Whole mountain',
+  none: 'No targets yet',
+  first: 'Give an order and its bases go up here.',
+  overview: 'Show the whole land',
 };
 
 const PLAIN: typeof BATTLE = {
@@ -31,7 +32,7 @@ const PLAIN: typeof BATTLE = {
   all: 'All tasks',
   none: 'No tasks yet',
   first: 'Give an order and its tasks show up here.',
-  overview: 'All tasks',
+  overview: 'Show all tasks',
 };
 
 let now = BATTLE;
