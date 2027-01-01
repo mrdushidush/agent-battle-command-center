@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { type TaskView, isReady, toCome } from '../log/campaign';
 import { CHECK, testCount } from '../log/feed';
 import { askResult } from '../log/follow';
@@ -186,7 +186,7 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
 }
 
 /** What the crew changed, what the checks said, and what is to happen with it */
-export function ResultPanel({ task, reviewer, onClose, onNext }: { task: TaskView; /** Who could review it, if anybody is set */ reviewer: string | null; onClose: () => void; onNext: (() => void) | undefined }) {
+export function ResultPanel({ task, hint, reviewer, onClose, onNext }: { task: TaskView; hint: ReactNode; /** Who could review it, if anybody is set */ reviewer: string | null; onClose: () => void; onNext: (() => void) | undefined }) {
   const [result, setResult] = useState<Result | string | null>(null);
   const { tasks, missions, status } = useCampaign();
   const mission = missions.get(task.mission) ?? task.title;
@@ -215,6 +215,7 @@ export function ResultPanel({ task, reviewer, onClose, onNext }: { task: TaskVie
       hint={task.prompt}
       onClose={onClose}
     >
+      {hint && <div className="shrink-0 p-3 pb-0">{hint}</div>}
       {typeof result === 'object' && result && (
         <div className="shrink-0 space-y-3 border-b border-white/10 p-3">
           {parts.length > 0 && (

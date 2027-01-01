@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { type TaskView, isOver, isRunning, results } from '../log/campaign';
 import { feedOf, useCampaign, watch } from '../log/store';
 import { taskPhase } from '../war/board';
@@ -74,7 +74,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
 }
 
 /** A command that nobody knows waits for a yes or a no */
-export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
+export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; hint: ReactNode }) {
   const { busy, trouble, press } = useOrder();
   const [stopping, setStopping] = useState(false);
   if (!task.asks || !mine) return null;
@@ -87,6 +87,7 @@ export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
         For: {task.title}
       </p>
       <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-white/15 bg-black/60 p-3 text-base text-gray-100">{command}</pre>
+      {hint}
       <p className="text-gray-400">It is not one of the commands that only read, build or test. The task waits until you answer.</p>
       <div className="flex gap-2">
         <Button strong disabled={busy} onClick={() => answer(true)}>

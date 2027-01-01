@@ -137,10 +137,11 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
 }
 
 /** The quiet moment: what do you want done, and what waits for you */
-export function Desk({ waiting, byHand, onGiven, onAll }: { waiting: Waiting; /** The operator asked for it, so the cursor goes there */ byHand: boolean; onGiven: (last: number | null) => void; onAll: () => void }) {
+export function Desk({ hint, waiting, byHand, onGiven, onAll }: { hint: ReactNode; waiting: Waiting; /** The operator asked for it, so the cursor goes there */ byHand: boolean; onGiven: (last: number | null) => void; onAll: () => void }) {
   const card = 'glass bg-[rgb(7_9_11/0.88)]';
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 top-[34%] z-10 [@media(max-aspect-ratio:2/1)]:top-[41%] mx-auto flex w-[min(60rem,calc(100%-2rem))] flex-col justify-start gap-3 *:pointer-events-auto">
+      {hint}
       <section aria-label="New order" className={`${card} shrink-0 p-5`}>
         <OrderForm eager={byHand} onGiven={onGiven} />
       </section>

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { isRunning, latest, results } from './log/campaign';
+import { isReady, isRunning, latest, results } from './log/campaign';
 import { saying } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
 import { BarButton, Drop, Now } from './ui/Bar';
 import { Desk, WaitsForYou, forYou } from './ui/Desk';
 import { Feed, Question } from './ui/Feed';
+import { useHints } from './ui/Hints';
 import { ModelPanel, modelState, useModels } from './ui/Models';
 import { OrderPanel } from './ui/Order';
 import { ProjectPanel, useChecks } from './ui/Project';
@@ -51,6 +52,7 @@ export function App() {
   const [sound, toggleSound] = useKept('abcc-sound', true);
   const [plain, togglePlain] = useKept('abcc-plain', false);
   speakPlain(plain);
+  const hints = useHints();
   const [selected, setSelected] = useState<number | null>(null);
 
   useEffect(() => connect(), []);
@@ -257,13 +259,17 @@ export function App() {
               <Switch on={plain} onClick={togglePlain}>
                 Plain words
               </Switch>
+              <Switch on={hints.on} onClick={hints.toggle}>
+                Hints for the start
+              </Switch>
             </div>
           )}
         </Drop>
       )}
 
       {!quiet && shown && (
-        <div className={`pointer-events-none absolute bottom-4 left-4 z-10 flex w-[min(26rem,calc(100%-2rem))] flex-col justify-end *:pointer-events-auto ${replaying ? 'top-[30%]' : 'top-[36%]'}`}>
+        <div className={`pointer-events-none absolute bottom-4 left-4 z-10 flex w-[min(26rem,calc(100%-2rem))] flex-col justify-end gap-2 *:pointer-events-auto ${replaying ? 'top-[30%]' : 'top-[36%]'}`}>
+          {running && !replaying && hints.hint('battle')}
           <Feed
             task={shown}
             other={running && running.id !== shown.id ? running : undefined}
@@ -279,11 +285,11 @@ export function App() {
         </div>
       )}
 
-      {desk && <Desk waiting={waiting} byHand={ordering === 'new'} onGiven={(last) => setOrdering(last === null ? null : { after: last })} onAll={() => setHanging('tasks')} />}
-      {asked && <Question key={asked.asks?.seq} task={asked} mine />}
+      {desk && <Desk hint={hints.hint('order')} waiting={waiting} byHand={ordering === 'new'} onGiven={(last) => setOrdering(last === null ? null : { after: last })} onAll={() => setHanging('tasks')} />}
+      {asked && <Question key={asked.asks?.seq} task={asked} mine hint={hints.hint('question')} />}
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
       {!asked && order && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
-      {!asked && read && !replaying && <ResultPanel key={read.id} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => open(nextReady.id))} />}
+      {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => open(nextReady.id))} />}
       {replaying && <ReplayBar />}
     </main>
   );

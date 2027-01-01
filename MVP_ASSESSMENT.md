@@ -53,6 +53,7 @@ All major changes are written down here, the newest version first.
   - **One main thing at a time.** Nobody works: the order box and what waits for the operator, over the whole land. The crew works: the land, the code and the feed. A command waits: only that question. A result, a plan or the statistics: only that, and the rest is dark. Everything else hangs under one slim bar, closed. The bar says in one line what happens now.
   - **Every level has its own base,** from a watchtower to a citadel, and every member of the crew its own machines. They are modelled in Blender by a script (15 models, 79,000 triangles, 4.6 MB with their shadows) and drawn live. The road was found by a search for the one that leaves every base the most room.
   - **A stopped task is not a lost one.** It has no base, and the wall doesn't count it. Before, the wall said "3 lost" where the page said none.
+  - **Four hints for somebody new,** each at the moment when it helps: the first order, the first battle, the first command that waits, the first result. They can be closed one by one or all at once, and switched on again under More.
   - **The crew asks in plain words.** "The structural rung refused this change" is now "The change cannot be used as it is."
 - **Gone with step 10:** the TypeScript API, the Python agents, Postgres, Redis, the 2D map, cards, isometric view, three.js, the CTO chat, and the old benchmark scripts.
 

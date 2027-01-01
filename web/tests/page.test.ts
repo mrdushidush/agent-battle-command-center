@@ -3,6 +3,7 @@ import type { OrderView, TaskView } from '../src/log/campaign';
 import type { Status } from '../src/log/events';
 import { saying } from '../src/log/moment';
 import { firstSentence, forYou } from '../src/ui/Desk';
+import { seenHints } from '../src/ui/Hints';
 
 const status = (now: Partial<Status> = {}) => ({ running: false, loading: null, reviewing: [], ...now }) as unknown as Status;
 const task = (now: Partial<TaskView>) => ({ id: 1, state: 'engaged', phase: 'change', wrote: '', asks: null, startedAt: 5, ...now }) as TaskView;
@@ -41,4 +42,9 @@ it('shortens a question to its first sentence', () => {
   expect(firstSentence('Which file is it? a.rs or b.rs')).toBe('Which file is it?');
   expect(firstSentence('v1.2 is old\nreally')).toBe('v1.2 is old');
   expect(firstSentence('')).toBe('');
+});
+
+it('remembers only hints that there are', () => {
+  expect(seenHints(null)).toEqual([]);
+  expect(seenHints('battle gone order')).toEqual(['order', 'battle']);
 });
