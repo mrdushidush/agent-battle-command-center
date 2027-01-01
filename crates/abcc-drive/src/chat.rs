@@ -32,7 +32,7 @@ use abcc_engine::head::Head;
 use abcc_engine::provider::{Body, Delta, Message};
 use abcc_engine::turn::{Journal, PhaseEnded, TurnLoop};
 
-use crate::{Driver, Landed, Opened, Result, StoreJournal, brief};
+use crate::{Driver, Landed, Opened, Result, StoreJournal, Worked, brief};
 
 /// What the operator said at the prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +98,7 @@ impl Driver<'_> {
         deltas: &dyn Fn(&Delta),
     ) -> Result<Landed> {
         let row = self.row(task)?;
+        self.ordered = self.order_of(&row)?;
         let onto_slot = match row.state {
             TaskState::Holding { .. } => Command::Resume { unit },
             _ => Command::Deploy { unit },
@@ -121,7 +122,9 @@ impl Driver<'_> {
 
         let mut last: Option<PhaseEnded> = None;
         if body.is_empty() {
-            let brief = self.secrets.scrub(brief::chat(&row));
+            let brief = self
+                .secrets
+                .scrub(brief::chat(&row, self.ordered.as_deref()));
             *body = Body::opening(brief.text.as_str());
             self.store.append(Event::BriefRecorded {
                 attempt,
@@ -164,7 +167,7 @@ impl Driver<'_> {
                         operator.note("nothing to check yet: no turn has finished");
                         continue;
                     };
-                    return self.land(&row, attempt, opened, &ended, None, &mut control);
+                    return self.land(&row, attempt, opened, Worked::Coder(&ended), &mut control);
                 }
                 Said::Quit => {
                     let report = last
@@ -178,7 +181,7 @@ impl Driver<'_> {
                         },
                         report,
                     };
-                    return self.land(&row, attempt, opened, &paused, None, &mut control);
+                    return self.land(&row, attempt, opened, Worked::Coder(&paused), &mut control);
                 }
             }
         }

@@ -76,6 +76,16 @@ impl Order {
         }
     }
 
+    /// Whether the plan that the operator agreed to has a task with this text.
+    #[must_use]
+    pub fn planned(&self, prompt: &str) -> bool {
+        let last = self.said.iter().rev().find_map(|said| match said {
+            Said::Planned { tasks, .. } => Some(tasks),
+            _ => None,
+        });
+        last.is_some_and(|tasks| tasks.iter().any(|t| t.prompt == prompt))
+    }
+
     /// Everything the operator said about it: the order, and their answers with
     /// what they were asked.
     #[must_use]

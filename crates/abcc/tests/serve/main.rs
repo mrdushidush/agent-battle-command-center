@@ -264,8 +264,10 @@ fn planned(asked: &Value) -> Value {
         let question = json!({"question": "Which one?", "suggestions": ["this", "that"]});
         return json!({"questions": [question], "summary": "", "tasks": []});
     }
-    let task =
-        |n: i32| json!({"title": format!("part {n}"), "what": format!("do {n}"), "level": n});
+    let task = |n: i32| {
+        let part = json!({"file": "notes.txt", "name": format!("do {n}"), "gives": ""});
+        json!({"title": format!("part {n}"), "parts": [part], "level": n})
+    };
     json!({"questions": [], "summary": "Three parts.", "tasks": [task(1), task(2), task(3)]})
 }
 
@@ -1398,8 +1400,12 @@ fn an_order_is_planned_and_the_operator_agrees_to_it() {
     let page = Page::open(&base);
     let empty = json!({"order": "give", "text": " ", "plan": true});
     assert_eq!(page.press(&empty).0, 409);
-    page.do_press(&json!({"order": "give", "text": "ASK ME, then do it", "plan": true}));
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
+    let text = format!("ASK ME, then do it with {key}");
+    page.do_press(&json!({"order": "give", "text": text, "plan": true}));
     hears(&page, "plan_asked");
+    let log = format!("{:?}", page.events());
+    assert!(log.contains("ASK ME") && !log.contains(&key), "{log}");
     let mission = ordered(&page);
     let id = mission.born().get();
     let (status, why) = page.press(&json!({"order": "begin", "mission": id}));
@@ -1414,8 +1420,13 @@ fn an_order_is_planned_and_the_operator_agrees_to_it() {
     let rows = page.log().tasks().expect("tasks");
     let titles = rows.iter().map(|r| (r.title.as_str(), r.prompt.as_str()));
     assert_eq!(
-        titles.collect::<Vec<_>>(),
-        [("part 1", "do 1"), ("part 3", "do 3")]
+        titles
+            .map(|(title, prompt)| (title, prompt.lines().nth(2)))
+            .collect::<Vec<_>>(),
+        [
+            ("part 1", Some("- notes.txt: do 1")),
+            ("part 3", Some("- notes.txt: do 3"))
+        ]
     );
     assert_eq!(page.log().before(tasks[1]).expect("before"), Some(tasks[0]));
     assert!(

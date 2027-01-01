@@ -42,12 +42,18 @@ const ROUNDS: u32 = 16;
 /// `notes` is first in both, as in QA's form: the CTO answers without thinking
 /// before it, so it thinks in the first field there is. Without this one, that
 /// was the middle of the coder's task.
+///
+/// A task is lists and not a text, because a text invites a recipe, and told not to
+/// write one the champion still did: two of three plans for dividing money had
+/// steps that lose cents. These lists have no place for steps.
+///
+/// Each part says of what kind it is, for [`joined`].
 const FIRST: Schema = Schema {
     name: "plan_or_questions",
     json: r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["notes", "questions", "summary", "tasks"],
+  "required": ["notes", "questions", "they_will_get", "tasks"],
   "properties": {
     "notes": { "type": "string" },
     "questions": {
@@ -63,17 +69,33 @@ const FIRST: Schema = Schema {
         }
       }
     },
-    "summary": { "type": "string" },
+    "they_will_get": { "type": "string" },
     "tasks": {
       "type": "array",
       "maxItems": 8,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["title", "what", "level"],
+        "required": ["title", "parts", "must_hold", "examples", "level"],
         "properties": {
           "title": { "type": "string" },
-          "what": { "type": "string" },
+          "parts": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file", "kind", "name", "gives"],
+              "properties": {
+                "file": { "type": "string" },
+                "kind": { "type": "string", "enum": ["code", "tests", "declaration", "other"] },
+                "name": { "type": "string" },
+                "gives": { "type": "string" }
+              }
+            }
+          },
+          "must_hold": { "type": "array", "maxItems": 12, "items": { "type": "string" } },
+          "examples": { "type": "array", "maxItems": 12, "items": { "type": "string" } },
           "level": { "type": "integer" }
         }
       }
@@ -87,20 +109,36 @@ const SECOND: Schema = Schema {
     json: r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["notes", "summary", "tasks"],
+  "required": ["notes", "they_will_get", "tasks"],
   "properties": {
     "notes": { "type": "string" },
-    "summary": { "type": "string" },
+    "they_will_get": { "type": "string" },
     "tasks": {
       "type": "array",
       "maxItems": 8,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["title", "what", "level"],
+        "required": ["title", "parts", "must_hold", "examples", "level"],
         "properties": {
           "title": { "type": "string" },
-          "what": { "type": "string" },
+          "parts": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file", "kind", "name", "gives"],
+              "properties": {
+                "file": { "type": "string" },
+                "kind": { "type": "string", "enum": ["code", "tests", "declaration", "other"] },
+                "name": { "type": "string" },
+                "gives": { "type": "string" }
+              }
+            }
+          },
+          "must_hold": { "type": "array", "maxItems": 12, "items": { "type": "string" } },
+          "examples": { "type": "array", "maxItems": 12, "items": { "type": "string" } },
           "level": { "type": "integer" }
         }
       }
@@ -122,7 +160,7 @@ pub struct Planner<'a> {
 
 #[derive(Deserialize)]
 struct Answer {
-    #[serde(default)]
+    #[serde(default, alias = "they_will_get")]
     summary: String,
     #[serde(default)]
     questions: Vec<Asked>,
@@ -140,9 +178,96 @@ struct Asked {
 #[derive(Deserialize)]
 struct Task {
     title: String,
-    what: String,
+    #[serde(default)]
+    parts: Vec<Part>,
+    #[serde(default)]
+    must_hold: Vec<String>,
+    #[serde(default)]
+    examples: Vec<String>,
     #[serde(default)]
     level: i64,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    #[serde(default)]
+    file: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    gives: String,
+}
+
+impl Task {
+    fn belongs_to_another(&self) -> bool {
+        let small = |part: &Part| matches!(part.kind.as_str(), "tests" | "declaration");
+        !self.parts.is_empty() && self.parts.iter().all(small)
+    }
+
+    fn take_in(&mut self, other: Task) {
+        self.parts.extend(other.parts);
+        self.must_hold.extend(other.must_hold);
+        self.examples.extend(other.examples);
+        self.level = self.level.max(other.level);
+    }
+
+    /// What the coder reads.
+    fn prompt(&self) -> String {
+        let parts = self.parts.iter().map(|part| {
+            let fields = [&part.file, &part.name, &part.gives].map(|s| line(s));
+            let fields = fields.into_iter().filter(|s| !s.is_empty());
+            fields.collect::<Vec<_>>().join(": ")
+        });
+        let all = |lines: &[String]| lines.iter().map(|s| line(s)).collect::<Vec<_>>();
+        let mut text = String::new();
+        for (head, lines) in [
+            ("What will be there:", parts.collect()),
+            ("What has to be true of it:", all(&self.must_hold)),
+            ("Examples:", all(&self.examples)),
+        ] {
+            let lines: Vec<String> = lines.into_iter().filter(|s| !s.is_empty()).collect();
+            if !lines.is_empty() {
+                let _ = write!(text, "{head}\n\n- {}\n\n", lines.join("\n- "));
+            }
+        }
+        text.push_str("Write tests for all of this, where the project keeps its tests.");
+        text
+    }
+}
+
+/// The tests of something and the line that declares or exports it are no tasks of
+/// their own: nobody can accept them alone, and the coder of the task before has
+/// done them already, so that this one has nothing to change. The champion planned
+/// them anyway, for one order of five.
+fn joined(tasks: Vec<Task>) -> Vec<Task> {
+    let mut all: Vec<Task> = Vec::new();
+    let mut early: Vec<Task> = Vec::new();
+    for task in tasks {
+        if task.belongs_to_another() {
+            match all.last_mut() {
+                Some(before) => before.take_in(task),
+                None => early.push(task),
+            }
+        } else {
+            all.push(task);
+        }
+    }
+    // Nothing but tests was ordered, or a declaration came first.
+    let mut early = early.into_iter();
+    if all.is_empty() {
+        all.extend(early.next());
+    }
+    if let Some(first) = all.first_mut() {
+        early.for_each(|task| first.take_in(task));
+    }
+    all
+}
+
+/// A text on one line.
+fn line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl Planner<'_> {
@@ -308,7 +433,6 @@ enum Read {
 fn read(text: &str, may_ask: bool) -> std::result::Result<Read, String> {
     let answer: Answer = serde_json::from_str(text.trim())
         .map_err(|e| format!("The plan came in a form that can't be read: {e}."))?;
-    let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let questions: Vec<Question> = answer
         .questions
         .into_iter()
@@ -322,14 +446,13 @@ fn read(text: &str, may_ask: bool) -> std::result::Result<Read, String> {
     if may_ask && !questions.is_empty() {
         return Ok(Read::Questions(questions));
     }
-    let tasks: Vec<Planned> = answer
-        .tasks
+    let tasks: Vec<Planned> = joined(answer.tasks)
         .into_iter()
         .filter(|t| !t.title.trim().is_empty())
         .take(MOST_TASKS)
         .map(|t| Planned {
             title: line(&t.title),
-            prompt: t.what.trim().to_owned(),
+            prompt: t.prompt(),
             level: u8::try_from(t.level.clamp(1, 10)).unwrap_or(1),
         })
         .collect();
@@ -412,21 +535,29 @@ fn planning(order: &Order, found: &str) -> String {
         "\n## What is wanted from you now\n\n\
          `notes` is yours, and nobody reads it. If something is still open, settle it there, in \
          a few lines.\n\n\
-         Then split the order into tasks, in the order in which they are done. Use as few as it \
-         takes, and one is fine. Each task:\n\n\
+         Then write the order down as tasks, in the order in which they are done. As few as it \
+         takes, and one is fine: a task is something that the operator can accept or refuse on \
+         its own. New code, its tests, and the lines in other files that declare it or use it \
+         are one task. Each task:\n\n\
          - `title`: one short line that says what will be there afterwards.\n\
-         - `what`: everything the coder has to know. It sees this text, the order and the \
-           repository, but not the other tasks. Name the files, the functions, how they \
-           behave, also in the odd cases, and the tests to write. Say what goes in and what has \
-           to come out, with examples. Do not say how to calculate it, and give no steps: the \
-           coder has more time to think than you, and finds the way. By now you have made up \
-           your mind: no other way that you thought of, and no \"maybe\", \"actually\" or \"I \
-           will assume\".\n\
+         - `parts`: the places that change. For each the `file`; the `kind`, which is `tests` for \
+           anything that only tests, `declaration` for a line that only makes something known \
+           (`mod`, `export`, `import`, a name in a list), `code` for what does the work, and \
+           `other` for the rest; the `name` of the function or whatever it is there, with what \
+           goes in and what comes out; and in `gives` one sentence about what somebody gets from \
+           it. Not how it works. The coder sees this, the order and the repository, but not the \
+           other tasks.\n\
+         - `must_hold`: one sentence each that is true of the finished work and can be checked, \
+           also for the odd cases. \"A name of nothing but spaces is refused\" is one. \"First trim \
+           the name, then look at its length\" is not: that is a step, and how it is done is the \
+           coder's to find out. They have more time to think than you.\n\
+         - `examples`: what goes in and what comes out, with real values that you have checked \
+           against the order. Leave out an example that you are not sure of.\n\
          - `level`: how hard it is, from 1 (a line or two) to 10 (few people could do it).\n\n\
-         `summary` is for the operator, who reads it before anybody starts and then says yes or \
-         no. Nothing of it exists yet, so write what they will get, not what was done: one or two \
-         plain sentences, and whatever you decided that the order left open. They may not be a \
-         programmer.\n",
+         `they_will_get` is for the operator, who reads it before anybody starts and then says yes \
+         or no. Nothing of it exists yet, and nobody has begun: one or two plain sentences that \
+         start with \"You will get\", and whatever you decided that the order left open. They may \
+         not be a programmer.\n",
     );
     text.push_str(if may_ask(order) {
         "\n`questions` is empty almost always. Ask only if the answer changes what gets built and \

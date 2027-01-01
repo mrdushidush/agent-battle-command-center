@@ -114,9 +114,10 @@ the task at one of three words:
 | `ABORT` | it failed and another attempt would too | `abcc reject t42 --note "<why>"` |
 
 🚨 **`MISSION ACCOMPLISHED` is a measurement, never the model's opinion.** It
-means the gate ran `cargo check`, the test suite, `cargo fmt --check` and
-`cargo clippy -- -D warnings` over the before/after pair and all of them exited
-0. What the model said about its own work is a `Claim` and cannot reach that
+means the gate ran the project's checks over the before/after pair and all of them
+exited 0. For Rust that is `cargo check`, the test suite, `cargo fmt --check` and
+`cargo clippy -- -D warnings`. For Python, JavaScript and TypeScript it is what the
+project has, and `abcc checks` shows it. What the model said about its own work is a `Claim` and cannot reach that
 word.
 
 ### land

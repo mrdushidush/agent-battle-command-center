@@ -30,7 +30,9 @@
 //!    lands `Accomplished` too, because the ladder reads the tree and the
 //!    ending reads the conversation. The second limb of that ruling — *and
 //!    updated* — needs no code: `Rung::Structural` refuses an unchanged tree
-//!    and runs first, so `Green` already means the tree moved.
+//!    and runs first, so `Green` already means the tree moved. What does need
+//!    code is *who* moved it: an attempt whose coder never had a turn stands on
+//!    the work of the one before it, and that is not done by being still green.
 //! 2. **A failure before `AttemptStarted` leaves the task `Deployed`, and that is
 //!    the design rather than a leak.** `Deployed`'s contract *is* "a slot is held
 //!    and no attempt has started"; it is reaped on the spin-up bound and
@@ -423,7 +425,11 @@ impl<'a> Driver<'a> {
             PhaseEnded::Stopped { .. } | PhaseEnded::Unmeasured { .. } => None,
         };
 
-        self.land(&row, attempt, opened, &localize, change.as_ref(), control)
+        let worked = match &change {
+            Some(coder) => Worked::Both(&localize, coder),
+            None => Worked::Scout(&localize),
+        };
+        self.land(&row, attempt, opened, worked, control)
     }
 
     // -- the pieces --------------------------------------------------------
@@ -438,7 +444,8 @@ impl<'a> Driver<'a> {
     }
 
     /// What the operator said before there was a task: the order this task came
-    /// out of, if it says more than the task does.
+    /// out of, if it says more than the task does. A task that somebody added
+    /// under the same mission by hand came out of no order.
     fn order_of(&self, row: &TaskRow) -> Result<Option<String>> {
         let mission = row.mission;
         let mut since = mission.born();
@@ -457,9 +464,7 @@ impl<'a> Driver<'a> {
             }
         }
         let order = orders(&log).into_iter().find(|o| o.mission == mission);
-        Ok(order
-            .map(|order| order.words())
-            .filter(|words| !row.prompt.contains(words.as_str())))
+        Ok(order.filter(|o| o.planned(&row.prompt)).map(|o| o.words()))
     }
 
     /// Keep what an attempt left on the disk when the program ended under it.
@@ -921,12 +926,11 @@ impl<'a> Driver<'a> {
         row: &TaskRow,
         attempt: AttemptId,
         opened: Opened,
-        localize: &PhaseEnded,
-        change: Option<&PhaseEnded>,
+        worked: Worked<'_>,
         control: &mut ControlPoint,
     ) -> Result<Landed> {
         let task = row.id;
-        let last = change.unwrap_or(localize);
+        let last = worked.last();
 
         // Rule 4: the verb is acknowledged before anything acts on it.
         if let PhaseEnded::Stopped { stop, .. } = last {
@@ -1046,7 +1050,7 @@ impl<'a> Driver<'a> {
             // What it buys is that the tree a person will never be asked about
             // has been read by something.
             (Some(measured), Some(closing), PhaseEnded::Unmeasured { .. })
-                if green && change.is_some() =>
+                if green && worked.coded() =>
             {
                 self.judge(row, attempt, &opened, closing, measured, control)?
             }
@@ -1070,7 +1074,7 @@ impl<'a> Driver<'a> {
         let spent = self.attempts_so_far(task)?;
         let ending = ending(
             last,
-            change.is_some(),
+            worked.coded(),
             attempt,
             kept.as_ref(),
             gate.as_ref(),
@@ -1121,8 +1125,8 @@ impl<'a> Driver<'a> {
             attempt,
             outcome: ending.outcome,
             state,
-            localize: localize.report().clone(),
-            change: change.map(|c| c.report().clone()),
+            localize: worked.first().report().clone(),
+            change: worked.after_the_scout().map(|c| c.report().clone()),
             kept: kept.map(|k| k.sha.to_string()),
             gate,
             next: ending.next,
@@ -1368,6 +1372,40 @@ struct Call<'a> {
     /// `None` for an artifact that is prose, [`judge::REVIEW`] for one with a
     /// declared shape. See [`Driver::phase`].
     schema: Option<Schema>,
+}
+
+/// Who had a turn in an attempt before it came to its end.
+#[derive(Clone, Copy)]
+enum Worked<'a> {
+    /// The scout came to nothing, so nobody started on the change.
+    Scout(&'a PhaseEnded),
+    /// The scout, and the coder after it.
+    Both(&'a PhaseEnded, &'a PhaseEnded),
+    /// The coder alone, in a chat with the operator.
+    Coder(&'a PhaseEnded),
+}
+
+impl<'a> Worked<'a> {
+    fn first(self) -> &'a PhaseEnded {
+        let (Worked::Scout(one) | Worked::Both(one, _) | Worked::Coder(one)) = self;
+        one
+    }
+
+    fn last(self) -> &'a PhaseEnded {
+        let (Worked::Scout(one) | Worked::Both(_, one) | Worked::Coder(one)) = self;
+        one
+    }
+
+    fn after_the_scout(self) -> Option<&'a PhaseEnded> {
+        match self {
+            Worked::Both(_, coder) => Some(coder),
+            Worked::Scout(_) | Worked::Coder(_) => None,
+        }
+    }
+
+    fn coded(self) -> bool {
+        !matches!(self, Worked::Scout(_))
+    }
 }
 
 /// The settings of a unit that reads and reports: it doesn't think first, unless

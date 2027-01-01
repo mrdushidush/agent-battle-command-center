@@ -380,7 +380,7 @@ impl Runner {
                 "The CTO is still at work on that plan.".to_owned(),
             ));
         }
-        let text = text.trim().to_owned();
+        let text = ops::said(text.trim());
         if text.is_empty() && !failed {
             return Err(AppError::Refused(
                 "Say what should be different.".to_owned(),

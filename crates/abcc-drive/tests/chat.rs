@@ -244,6 +244,41 @@ fn a_chat_works_from_the_brief_and_done_lands_a_green_tree() {
     assert!(body.messages()[0].content.contains("add a function two()"));
 }
 
+/// A chat has no scout, so its one unit is the coder. It ran out of room in the
+/// middle of a sentence, the operator said `/done`, and the checks pass.
+#[test]
+fn a_chat_that_was_cut_off_over_a_green_tree_is_done() {
+    let s = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let provider = Scripted::new(vec![
+        writes(),
+        Script::truncated_at_cap(abcc_engine::Head::Builders.budget()),
+        Script::says(REVIEWED),
+    ]);
+    let mut operator = Typist {
+        says: VecDeque::from([Said::Done]),
+        ..Typist::default()
+    };
+    let landed = chat(
+        &s,
+        &mut store,
+        task,
+        Cause::Fresh,
+        &mut Body::new(),
+        &provider,
+        &mut operator,
+        PASSING,
+    );
+    assert_eq!(operator.turns, vec!["unmeasured"]);
+    assert!(
+        matches!(landed.state, TaskState::Accomplished { .. }),
+        "{:?}",
+        landed.state
+    );
+    assert!(landed.judge.is_some(), "QA did not read it");
+}
+
 /// What the operator types reaches the model as a user message and the log as
 /// `OperatorSaid`, and the conversation keeps everything before it.
 #[test]

@@ -4,6 +4,7 @@
 //! test, and the pretend Claude a server on this computer, so nothing leaves it.
 
 use std::fmt::Write as _;
+use std::net::Shutdown;
 use std::sync::mpsc::{self, Receiver};
 
 use super::*;
@@ -370,6 +371,11 @@ fn claude(answer: &'static [(&'static str, &'static str)]) -> (String, Receiver<
                 let _ = write!(all, "event: {name}\ndata: {data}\n\n");
             }
             let _ = socket.write_all(all.as_bytes());
+            // Closed while something is still unread, Windows takes back the
+            // answer as well. So: say that this is all, and hear the client out.
+            let _ = socket.shutdown(Shutdown::Write);
+            let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = reader.read_to_end(&mut Vec::new());
         }
     });
     (base, asked)

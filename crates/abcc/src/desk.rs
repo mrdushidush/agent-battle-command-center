@@ -100,6 +100,7 @@ impl Desk {
     /// worker is **not** poked, because a verb that is not on the log did not
     /// happen.
     pub fn request(&mut self, control: Control) -> Result<Delivered, StoreError> {
+        let control = spoken(control);
         self.log.append(Event::ControlRequested {
             task: self.task,
             control: control.clone(),
@@ -414,6 +415,16 @@ fn task_ref(raw: &str) -> Option<TaskId> {
         .map(|n| TaskId::at(Seq::new(n)))
 }
 
+/// The operator's words, without the keys that were in them.
+fn spoken(control: Control) -> Control {
+    match control {
+        Control::Redirect { prompt } => Control::Redirect {
+            prompt: crate::ops::said(&prompt),
+        },
+        other => other,
+    }
+}
+
 /// The console edge for a sortie: the log, the slot, and the stand-down.
 ///
 /// It holds no task, deliberately — the operator names one on every line. What
@@ -454,6 +465,7 @@ impl FleetDesk {
     /// [`StoreError`] if the log would not take the row — in which case nothing
     /// is sent, because a verb that is not on the log did not happen.
     pub fn request(&mut self, task: TaskId, control: Control) -> Result<Delivered, StoreError> {
+        let control = spoken(control);
         self.log.append(Event::ControlRequested {
             task,
             control: control.clone(),

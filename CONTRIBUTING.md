@@ -24,8 +24,8 @@ How pull requests get reviewed:
 - **You keep the merge.** If a pull request needs a fix, I ask you for it or push
   it to your branch; I never rewrite your pull request as my own.
 
-CI must pass, and it runs the same checks you can run locally, on Linux and on
-Windows. None of them needs a model or a GPU:
+CI must pass, and it runs the same checks you can run locally. The linter, the tests
+and the build run on Linux and on Windows, the rest on Linux. None of them needs a model or a GPU:
 
 ```
 cargo fmt --all --check

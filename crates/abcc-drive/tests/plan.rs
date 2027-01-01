@@ -17,8 +17,9 @@ use abcc_store::Store;
 use abcc_vcs::Repo;
 
 const PLAN: &str = r#"{"questions": [], "summary": "Two  parts.", "tasks": [
-    {"title": "Add two", "what": "fn two() in src/lib.rs", "level": 2},
-    {"title": "Add three", "what": "fn three(), which calls two()", "level": 40}]}"#;
+    {"title": "Add two", "parts": [{"file": "src/lib.rs", "kind": "code", "name": "two() -> u32", "gives": "The  number."}],
+     "must_hold": ["It is even.", " "], "examples": ["two() gives 2"], "level": 2},
+    {"title": "Add three", "parts": [{"file": "src/lib.rs", "name": "three()", "gives": ""}], "level": 40}]}"#;
 const QUESTIONS: &str = r#"{"questions": [{"question": "Which colour?", "suggestions": ["red", "blue"]}],
     "summary": "", "tasks": []}"#;
 
@@ -130,6 +131,13 @@ fn an_order_becomes_tasks_that_wait_for_a_yes() {
         brief.collect::<Vec<_>>(),
         [("Add two", 2), ("Add three", 10)]
     );
+    assert_eq!(
+        tasks[0].prompt,
+        "What will be there:\n\n- src/lib.rs: two() -> u32: The number.\n\n\
+         What has to be true of it:\n\n- It is even.\n\nExamples:\n\n- two() gives 2\n\n\
+         Write tests for all of this, where the project keeps its tests."
+    );
+    assert!(tasks[1].prompt.contains("- src/lib.rs: three()\n"));
     assert!(matches!(&order.said[..], [Said::Planned { summary, .. }] if summary == "Two parts."));
     // Nothing is on the board, and nothing was touched.
     assert!(desk.store.tasks().expect("tasks").is_empty());
@@ -140,6 +148,35 @@ fn an_order_becomes_tasks_that_wait_for_a_yes() {
     let all = format!("{seen:?}");
     assert!(!all.contains("hunter2"), "{all}");
     assert!(told(&seen[2]).contains("src/lib.rs has one()"));
+}
+
+/// The champion made three tasks of one function: the code, the tests, the export.
+#[test]
+fn tests_and_declarations_are_no_tasks_of_their_own() {
+    let plan = |kinds: &[&str]| {
+        let mut desk = desk();
+        let task = |(n, kind): (usize, &&str)| {
+            format!(
+                r#"{{"title": "{kind}", "level": {n}, "must_hold": ["rule {n}"],
+                    "parts": [{{"file": "src/lib.rs", "kind": "{kind}", "name": "part {n}", "gives": ""}}]}}"#
+            )
+        };
+        let tasks: Vec<String> = kinds.iter().enumerate().map(task).collect();
+        let plan = format!(r#"{{"summary": "", "tasks": [{}]}}"#, tasks.join(","));
+        desk.plan(vec![Script::says("a lib"), Script::says(&plan)], None);
+        let order = desk.order();
+        let tasks = order.proposed().expect("a plan");
+        let told: String = tasks.iter().map(|t| t.prompt.as_str()).collect();
+        for n in 0..kinds.len() {
+            assert!(told.contains(&format!("part {n}")) && told.contains(&format!("rule {n}")));
+        }
+        let titles = tasks.iter().map(|t| format!("{} {}", t.title, t.level));
+        titles.collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(plan(&["code", "tests", "declaration"]), "code 2");
+    assert_eq!(plan(&["declaration", "code", "other"]), "code 1, other 2");
+    assert_eq!(plan(&["tests", "tests"]), "tests 1");
+    assert_eq!(plan(&["code", "code"]), "code 1, code 1");
 }
 
 #[test]

@@ -2878,55 +2878,64 @@ fn a_correction_that_never_reached_the_coder_is_not_done() {
 }
 
 /// The CTO writes the task, and can write down a way that doesn't give what was
-/// ordered. So the crew sees the operator's own words beside it.
+/// ordered. So the crew sees the operator's own words beside it. A task that
+/// somebody adds under the same mission later has nothing to do with the order.
 #[test]
 fn the_crew_sees_what_the_operator_ordered() {
-    let order = "Split an amount so that no cent gets lost.";
-    for (prompt, shown) in [(PROMPT, true), (order, false)] {
-        let subject = subject();
-        let mut store = Store::in_memory().expect("store");
-        let born = store
-            .append(Event::MissionCreated {
-                title: "money".into(),
-            })
-            .expect("mission");
-        let mission = MissionId::at(born.seq);
-        let question = abcc_core::order::Question {
-            text: "Who gets the odd cent?".into(),
-            suggestions: vec![],
-        };
-        for event in [
-            Event::OrderGiven {
-                mission,
-                text: order.into(),
-            },
-            Event::PlanAsked {
-                mission,
-                questions: vec![question],
-            },
-            // Somebody else's work in between is not part of it.
-            Event::Note {
-                text: "elsewhere".into(),
-            },
-            Event::PlanReplied {
-                mission,
-                text: "The first one.".into(),
-            },
-        ] {
-            store.append(event).expect("append");
-        }
-        let prompt = if shown {
-            prompt.to_owned()
-        } else {
-            format!(
-                "{order}\n\nThey were asked: Who gets the odd cent?\n\nThey said: The first one."
-            )
-        };
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let born = store
+        .append(Event::MissionCreated {
+            title: "money".into(),
+        })
+        .expect("mission");
+    let mission = MissionId::at(born.seq);
+    let question = abcc_core::order::Question {
+        text: "Who gets the odd cent?".into(),
+        suggestions: vec![],
+    };
+    let planned = abcc_core::order::Planned {
+        title: "split_amount".into(),
+        prompt: PROMPT.into(),
+        level: 3,
+    };
+    for event in [
+        Event::OrderGiven {
+            mission,
+            text: "Split an amount so that no cent gets lost.".into(),
+        },
+        Event::PlanAsked {
+            mission,
+            questions: vec![question],
+        },
+        // Somebody else's work in between is not part of it.
+        Event::Note {
+            text: "elsewhere".into(),
+        },
+        Event::PlanReplied {
+            mission,
+            text: "The first one.".into(),
+        },
+        Event::PlanMade {
+            mission,
+            summary: String::new(),
+            tasks: vec![planned],
+        },
+        Event::OrderClosed {
+            mission,
+            begun: true,
+        },
+    ] {
+        store.append(event).expect("append");
+    }
+
+    for (prompt, shown) in [(PROMPT, true), ("Write a word about installing it", false)] {
+        let before = briefs_on_the_log(&store).len();
         let created = store
             .append(Event::TaskCreated {
                 mission,
-                title: "split_amount".into(),
-                prompt,
+                title: "a task".into(),
+                prompt: prompt.into(),
             })
             .expect("task");
         let mut scripts = changing();
@@ -2934,16 +2943,17 @@ fn the_crew_sees_what_the_operator_ordered() {
         let task = TaskId::at(created.seq);
         driven(&subject, &mut store, task, scripts, Some(PASSING));
 
-        let told = briefs_on_the_log(&store);
+        let told = briefs_on_the_log(&store).split_off(before);
         assert_eq!(told.len(), 3, "scout, coder and QA");
         for brief in &told {
-            assert_eq!(
-                brief.contains("in their own words"),
-                shown,
-                "a task that says it all needs no second copy: {brief}"
-            );
-            assert!(brief.contains("no cent gets lost"));
-            assert!(brief.contains("Who gets the odd cent?\n\nThey said: The first one."));
+            assert!(brief.contains(prompt));
+            for words in [
+                "in their own words",
+                "no cent gets lost",
+                "Who gets the odd cent?\n\nThey said: The first one.",
+            ] {
+                assert_eq!(brief.contains(words), shown, "{words}: {brief}");
+            }
         }
     }
 }

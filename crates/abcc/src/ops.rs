@@ -156,18 +156,20 @@ pub(crate) fn new_task(
     // The title is what the board shows and the brief opens with, so it is worth
     // something even when nobody typed one: the first line of the prompt is what
     // the operator would have written anyway.
-    let title = title.map_or_else(|| first_line(prompt), str::to_owned);
+    let prompt = said(prompt);
+    let title = title.map_or_else(|| first_line(&prompt), said);
     let created = store.append(Event::TaskCreated {
         mission,
         title: title.clone(),
-        prompt: prompt.to_owned(),
+        prompt,
     })?;
     Ok((TaskId::at(created.seq), title))
 }
 
 /// A mission of its own for something the operator ordered.
 pub(crate) fn new_order(store: &mut Store, text: &str) -> Result<MissionId, AppError> {
-    let (title, text) = (first_line(text), text.to_owned());
+    let text = said(text);
+    let title = first_line(&text);
     store.together(|log| {
         let mission = MissionId::at(log.append(Event::MissionCreated { title })?.seq);
         log.append(Event::OrderGiven { mission, text })?;
@@ -493,6 +495,12 @@ pub(crate) fn secrets() -> Secrets {
         Some(key) => Secrets::default().with_literal(key),
         None => Secrets::default(),
     }
+}
+
+/// What the operator typed, as it goes on the log: without the keys in it. The
+/// model would not get them either.
+pub(crate) fn said(text: &str) -> String {
+    secrets().scrub(text).text.into_string()
 }
 
 pub(crate) fn fingerprint_for(explicit: Option<&str>) -> Option<String> {

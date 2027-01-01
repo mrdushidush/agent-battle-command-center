@@ -216,12 +216,12 @@ does not address this task*, and nobody has one.
 
 ### Row 8 — egress — *partly shipped, admitted 2026-09-11*
 
-**No tool in the set reaches the network**, and that is worth stating exactly. The nine tools are
-`read_file`, `list_files`, `search`, `write_file`, `apply_patch`, `bash`, `run_tests`, `diagnostics`
-and `git`. There is no `web_fetch`, and the donor's SSRF guard has nothing here to guard — which is
+**No tool in the set reaches the network**, and that is worth stating exactly. The ten tools are
+`read_file`, `list_files`, `search`, `edit_file`, `write_file`, `apply_patch`, `bash`, `run_tests`,
+`diagnostics` and `git`. There is no `web_fetch`, and the donor's SSRF guard has nothing here to guard — which is
 just as well, because an SSRF guard is not an exfiltration control.
 
-⚠ **But `bash` is a shell and `git` pushes.** Three of the nine spawn children, and a child with
+⚠ **But `bash` is a shell and `git` pushes.** Four of the ten spawn children, and a child with
 `PATH` can reach `curl`. So egress is closed for every role capped below `Tier::Exec` — the Planner,
 Recon and the Judge — and **open for Builders**, which is the role that needs to run tests.
 

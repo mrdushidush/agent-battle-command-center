@@ -99,9 +99,9 @@ fn ordered(words: Option<&str>) -> String {
         format!(
             "\n## What the operator ordered, in their own words\n\n{words}\n\n\
              The task above is one part of that, written by somebody who did not try it out. Do \
-             only this part. But if it tells you a way that does not give what the operator asked \
-             for, or that does not fit its own examples, the operator's words and the examples \
-             count: do it right, and say where you went another way.\n"
+             only this part. But where a step or an example in it does not give what the operator \
+             asked for, the operator's words count: do it right, and say where you went another \
+             way.\n"
         )
     })
 }
@@ -197,13 +197,15 @@ fn reviewed(points: Option<&str>) -> String {
 /// construction): there is no Recon hand-off, so nothing is read twice across
 /// phases.
 #[must_use]
-pub fn chat(row: &TaskRow) -> String {
+pub fn chat(row: &TaskRow, order: Option<&str>) -> String {
     format!(
-        "## The task\n\n{}\n\n{}\n\n## How this works\n\n\
+        "## The task\n\n{}\n\n{}\n{}\n## How this works\n\n\
          This is a conversation with the operator, in a worktree of their repository. \
          Do the work with your tools. When it is done, or you need the operator, say so \
          in a few lines and stop asking for tools; they will answer.\n",
-        row.title, row.prompt
+        row.title,
+        row.prompt,
+        ordered(order)
     )
 }
 
