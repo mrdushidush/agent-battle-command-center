@@ -155,8 +155,8 @@ On the page of `abcc serve`, at the bottom right:
   plain list of events is at `/log`. **Start** flies the waiting tasks, and each
   task has **Pause**, **Continue**, **Redirect** and **Stop**. A command that
   `abcc` doesn't know waits for your yes. Ctrl+C in the terminal ends the page
-  and the run it started. `abcc task "…" --level 7` puts a task
-  higher up the mountain; the number changes nothing else.
+  and the run it started. `abcc task "…" --level 7` gives a task
+  a larger base on the land; the number changes nothing else.
 
 ## Before the first run of the day
 

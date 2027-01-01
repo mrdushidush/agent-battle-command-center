@@ -6,7 +6,7 @@
  * colour and brightness live. The hologram is real 3D, drawn with the same
  * camera that rendered the room.
  */
-import { DEPTH, LAND_EDGE } from './mountain';
+import { DEPTH, LAND_EDGE } from './land';
 
 export const SCREEN_VERTEX = `#version 300 es
 void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0,1);}`;

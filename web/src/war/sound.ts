@@ -38,7 +38,7 @@ export class WarSound {
     return this.context;
   }
 
-  /** near: the camera is on it. Fights elsewhere on the mountain are quieter. */
+  /** near: the camera is on it. Fights elsewhere on the land are quieter. */
   play(kind: BattleEvent['kind'], near: boolean) {
     const a = this.wake();
     if (!a) return;

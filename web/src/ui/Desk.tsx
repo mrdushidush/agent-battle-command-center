@@ -97,6 +97,9 @@ export function WaitsForYou({ tasks, orders, missions, status, model, unchecked,
   );
 }
 
+/** The rest of it stands in the feed, next to the buttons */
+export const firstSentence = (text: string) => /^.*?[.?!:](?=\s|$)/.exec(text)?.[0].replace(/:$/, '.') ?? text.split('\n')[0];
+
 /** How many results the desk names */
 const MOST = 5;
 
@@ -117,7 +120,7 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
             <span className="min-w-0 flex-1 truncate" title={t.title}>
               {t.title}
             </span>
-            <span className="max-w-[45%] shrink-0 truncate text-amber-200">{t.question ?? 'needs your answer'}</span>
+            <span className="max-w-[45%] shrink-0 truncate text-amber-200">{firstSentence(t.question) || 'needs your answer'}</span>
           </Row>
         ))}
         {newest.slice(0, MOST - open.length).map((t, i) => (
@@ -137,7 +140,7 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
 export function Desk({ waiting, byHand, onGiven, onAll }: { waiting: Waiting; /** The operator asked for it, so the cursor goes there */ byHand: boolean; onGiven: (last: number | null) => void; onAll: () => void }) {
   const card = 'glass bg-[rgb(7_9_11/0.88)]';
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 top-[34%] z-10 mx-auto flex w-[min(60rem,calc(100%-2rem))] flex-col justify-start gap-3 *:pointer-events-auto">
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 top-[34%] z-10 [@media(max-aspect-ratio:2/1)]:top-[41%] mx-auto flex w-[min(60rem,calc(100%-2rem))] flex-col justify-start gap-3 *:pointer-events-auto">
       <section aria-label="New order" className={`${card} shrink-0 p-5`}>
         <OrderForm eager={byHand} onGiven={onGiven} />
       </section>

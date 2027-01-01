@@ -4,7 +4,7 @@
  */
 import {
   DEPTH, LAND_EDGE, PEAK, type Vec3, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
-} from './mountain';
+} from './land';
 import { type SquadKind, type WarAgent, type WarTask, assignSlots, isActive } from './board';
 import { CREWS } from './units';
 

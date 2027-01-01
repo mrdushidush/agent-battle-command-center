@@ -28,8 +28,13 @@ export function Drop({ side, onClose, children }: { side: 'left' | 'right'; onCl
       const to = e.target as Element;
       if (!box.current?.contains(to) && !to.closest('header[data-bar]')) onClose();
     };
+    const leave = (e: KeyboardEvent) => void (e.key === 'Escape' && onClose());
     document.addEventListener('pointerdown', away);
-    return () => document.removeEventListener('pointerdown', away);
+    document.addEventListener('keydown', leave);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', leave);
+    };
   }, [onClose]);
   return (
     <div ref={box} className={`absolute top-12 z-30 flex max-h-[calc(100%-4rem)] w-[min(26rem,calc(100%-1.5rem))] flex-col *:bg-[rgb(7_9_11/0.95)] ${side === 'left' ? 'left-3' : 'right-3'}`}>
@@ -39,14 +44,16 @@ export function Drop({ side, onClose, children }: { side: 'left' | 'right'; onCl
 }
 
 /** The one line that says what happens */
-export function Now({ of: { who, text, tone, since } }: { of: Saying }) {
+export function Now({ of: { who, text, tone, since }, onLook }: { of: Saying; /** There is something to look at */ onLook: (() => void) | undefined }) {
   const now = useNow(since !== null);
   const agent = CREW.find((a) => a.kind === who);
   return (
-    <p role="status" className={`min-w-0 truncate text-center text-sm ${tone === 'ask' ? 'text-amber-300' : 'text-gray-100'}`}>
-      {agent && <span style={{ color: SQUAD_CSS[agent.id] }}>{agent.name} </span>}
-      {text}
-      {since !== null && <span className="ml-3 tabular-nums text-gray-400">{clockText((now - since) / 1000)}</span>}
-    </p>
+    <div role="status" className={`min-w-0 text-center text-sm ${tone === 'ask' ? 'text-amber-300' : 'text-gray-100'}`}>
+      <button type="button" disabled={!onLook} onClick={onLook} className="max-w-full truncate enabled:cursor-pointer enabled:hover:text-white">
+        {agent && <span style={{ color: SQUAD_CSS[agent.id] }}>{agent.name} </span>}
+        {text}
+        {since !== null && <span aria-hidden="true" className="ml-3 tabular-nums text-gray-400">{clockText((now - since) / 1000)}</span>}
+      </button>
+    </div>
   );
 }

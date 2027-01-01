@@ -1,7 +1,7 @@
 /** Which model everybody and everything has. The models themselves come from Blender, see models.ts */
 import type { SquadKind } from './board';
 import { type Model, MODELS, type ModelName } from './models';
-import { MAX_LEVEL, clamp } from './mountain';
+import { MAX_LEVEL, clamp } from './land';
 
 export interface Crew {
   model: ModelName;

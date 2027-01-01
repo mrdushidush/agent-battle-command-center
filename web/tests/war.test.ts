@@ -6,7 +6,7 @@ import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
 import { buildContours } from '../src/war/contours';
 import { CORNER_BYTES, MODELS } from '../src/war/models';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from '../src/war/territory';
-import { DEPTH, LAND_EDGE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, TREE_STRIDE, buildLand, buildTrees, fortSize, heightAt, road, slotLevel, spots } from '../src/war/mountain';
+import { DEPTH, LAND_EDGE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, TREE_STRIDE, buildLand, buildTrees, fortSize, heightAt, road, slotLevel, spots } from '../src/war/land';
 import { CREWS, baseModel } from '../src/war/units';
 import { clockText } from '../src/war/wallScreen';
 

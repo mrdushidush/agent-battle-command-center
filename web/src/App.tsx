@@ -148,7 +148,7 @@ export function App() {
   }, [calm]);
 
   return (
-    <main className="relative h-full font-mono text-sm text-gray-300">
+    <main className="relative h-full font-mono text-sm text-gray-300" onKeyDown={(e) => e.key === 'Escape' && ordering === 'new' && setOrdering(null)}>
       <WarRoom volume={sound ? 0.5 : 0} quiet={quiet || replaying} onSelect={setSelected} />
       {quiet && <div aria-hidden="true" className={`absolute inset-0 ${desk ? 'bg-black/30' : 'bg-black/70'}`} onPointerDown={() => (large || ordering === 'new') && close()} />}
 
@@ -167,7 +167,18 @@ export function App() {
             {bad}
           </p>
         ) : live ? (
-          <Now of={saying({ running, planning, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })} />
+          <Now
+            of={saying({ running, planning, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
+            onLook={
+              running || planning
+                ? () => {
+                    close();
+                    if (running) look(running.id);
+                    else if (planning) turnTo(planning.id);
+                  }
+                : undefined
+            }
+          />
         ) : (
           <p role="status">Reading the log…</p>
         )}

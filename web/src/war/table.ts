@@ -7,7 +7,7 @@ import { type Written, isOver, isRunning } from '../log/campaign';
 import { Battle } from './battle';
 import { CREW, selectTasks } from './board';
 import { type Contours, buildContours } from './contours';
-import { type LandMesh, buildLand, buildTrees } from './mountain';
+import { type LandMesh, buildLand, buildTrees } from './land';
 
 export const battle = new Battle();
 // for the scripts that take pictures of the room while somebody works on it
@@ -66,7 +66,7 @@ export interface Terrain {
 }
 let terrain: Promise<Terrain> | null = null;
 
-/** The mountain, worked out once in the background */
+/** The land, worked out once in the background */
 export function loadTerrain(): Promise<Terrain> {
   const here = (): Terrain => {
     const land = buildLand();
@@ -74,7 +74,7 @@ export function loadTerrain(): Promise<Terrain> {
   };
   return (terrain ??= new Promise((resolve) => {
     if (typeof Worker === 'undefined') return resolve(here());
-    const worker = new Worker(new URL('./mountain.worker.ts', import.meta.url), { type: 'module' });
+    const worker = new Worker(new URL('./land.worker.ts', import.meta.url), { type: 'module' });
     const done = (t: Terrain) => {
       worker.terminate();
       resolve(t);

@@ -3,7 +3,7 @@
  * Pure functions: the same input always gives the same board.
  */
 import { type TaskView, isOver, isRunning, isWon } from '../log/campaign';
-import { MAX_LEVEL, PEAK, PLACE_COUNT, SLOT_COUNT, slotLevel } from './mountain';
+import { MAX_LEVEL, PEAK, PLACE_COUNT, SLOT_COUNT, slotLevel } from './land';
 
 /** What is happening to a task, as the war room shows it */
 export type Phase = 'waiting' | 'moving' | 'fighting' | 'testing' | 'paused' | 'help' | 'taken' | 'lost' | 'stopped';

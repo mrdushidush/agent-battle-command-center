@@ -489,7 +489,10 @@ fn an_answer_over_an_unchanged_tree_is_refused_by_the_free_rung() {
 
     let asked = question(&store);
     assert!(asked.contains(&kept), "the question: {asked}");
-    assert!(asked.contains("structural"), "the question: {asked}");
+    assert!(
+        asked.contains("cannot be used as it is"),
+        "the question: {asked}"
+    );
 }
 
 /// A profile in the tree and a change on disk: every declared rung measured,
@@ -536,7 +539,7 @@ fn a_change_a_rung_refuses_is_refused_and_the_question_carries_the_evidence() {
     assert!(matches!(landed.state, TaskState::AwaitingOrders { .. }));
 
     let asked = question(&store);
-    assert!(asked.contains("acceptance"), "{asked}");
+    assert!(asked.contains("The tests do not pass"), "{asked}");
     assert!(asked.contains("FAILED"), "{asked}");
 }
 
@@ -571,7 +574,7 @@ fn a_change_with_no_checker_is_uncertain_and_names_what_was_missing() {
     assert!(matches!(recorded[1], Outcome::Unmeasured { .. }));
 
     let asked = question(&store);
-    assert!(asked.contains("acceptance"), "{asked}");
+    assert!(asked.contains("the tests: "), "{asked}");
     assert!(asked.contains(&kept), "{asked}");
 }
 
@@ -1499,12 +1502,12 @@ fn a_retryable_ending_with_no_attempt_in_hand_asks_a_person_and_names_the_budget
 
     let asked = question(&store);
     assert!(
-        asked.contains("1 attempts") || asked.contains("attempts"),
-        "the question does not say how many attempts were bought: {asked}"
+        asked.contains("The crew tried once") || asked.contains(" times and has nothing"),
+        "the question does not say how often it was tried: {asked}"
     );
     assert!(
-        asked.contains("budget"),
-        "the question does not say a budget ran out: {asked}"
+        asked.contains("does not try again by itself"),
+        "the question does not say that this was all: {asked}"
     );
     // The work is still kept, and the operator is told where.
     assert!(landed.kept.is_some());

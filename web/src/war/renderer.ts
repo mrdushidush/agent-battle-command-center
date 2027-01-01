@@ -6,8 +6,8 @@
 import { type Battle, type Frame, MACHINE, SHOT_COLOURS, SHOT_STRIDE } from './battle';
 import { CORNER_BYTES, MODELS, type Model } from './models';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from './territory';
-import { DEPTH, type LandMesh, PLACE_COUNT, TREE_STRIDE, type Vec3, clamp, fortSize, heightAt, road, spots } from './mountain';
-import { ALL_ROOMS } from './rooms';
+import { DEPTH, type LandMesh, PLACE_COUNT, TREE_STRIDE, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
+import { ROOMS } from './rooms';
 import * as S from './shaders';
 import { CREWS, baseModel, fortHeight, hasGuns } from './units';
 import { WALL_HEIGHT, WALL_LOW, WALL_WIDTH } from './wallScreen';
@@ -28,8 +28,6 @@ export interface Room {
   /** How the camera of the battle frames a target here */
   frame: Frame;
 }
-const DESIGN = new URLSearchParams(globalThis.location?.search ?? '').get('room') === 'b' ? 'b' : 'a';
-const ROOMS = ALL_ROOMS[DESIGN];
 /** How high the light over the table goes */
 const TOP = 0.95;
 const MAX_SHOTS = 1024;
@@ -301,7 +299,7 @@ export class WarRoomRenderer {
     if (!this.rooms.has(format)) {
       const pictures = await Promise.all(
         ['base', 'holo', 'mask'].map(async (name) => {
-          const url = `/room/${DESIGN}-${format}-${name}.webp`;
+          const url = `/room/${format}-${name}.webp`;
           const answer = await fetch(url);
           if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
           // the numbers in the picture are light, so nobody may correct its colours

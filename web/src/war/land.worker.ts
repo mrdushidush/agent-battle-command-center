@@ -1,5 +1,5 @@
 import { buildContours } from './contours';
-import { buildLand, buildTrees } from './mountain';
+import { buildLand, buildTrees } from './land';
 
 // The land is about 240,000 corners. Working it out here keeps the page smooth.
 const land = buildLand();

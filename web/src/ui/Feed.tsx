@@ -76,6 +76,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
 /** A command that nobody knows waits for a yes or a no */
 export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
   const { busy, trouble, press } = useOrder();
+  const [stopping, setStopping] = useState(false);
   if (!task.asks || !mine) return null;
   const { seq, command } = task.asks;
   const answer = (allowed: boolean) => void press({ order: 'answer', asked: seq, allowed });
@@ -94,6 +95,17 @@ export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
         <Button disabled={busy} onClick={() => answer(false)}>
           Refuse
         </Button>
+        <span className="ml-auto" />
+        {stopping ? (
+          <>
+            <Button disabled={busy} onClick={() => void press({ order: 'stop', task: task.id })}>
+              Yes, stop the task
+            </Button>
+            <Button onClick={() => setStopping(false)}>Let it go on</Button>
+          </>
+        ) : (
+          <Button onClick={() => setStopping(true)}>Stop the task</Button>
+        )}
       </div>
       {trouble && <p className="text-rose-300">{trouble}</p>}
     </section>

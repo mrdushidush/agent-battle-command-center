@@ -1,4 +1,4 @@
-import { LAND_STRIDE, type LandMesh, ROAD_LENGTH, road } from './mountain';
+import { LAND_STRIDE, type LandMesh, ROAD_LENGTH, road } from './land';
 
 /** Lines of equal height, seen from above. Four numbers per piece: x, y, x, y */
 export interface Contours {

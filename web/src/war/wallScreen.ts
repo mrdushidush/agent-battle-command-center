@@ -4,7 +4,7 @@
  */
 import type { Phase, WarTask } from './board';
 import type { Script } from './battle';
-import { MAX_LEVEL, clamp } from './mountain';
+import { MAX_LEVEL, clamp } from './land';
 import { word } from './words';
 
 export const WALL_WIDTH = 2048;

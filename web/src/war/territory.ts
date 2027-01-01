@@ -3,7 +3,7 @@
  * lies around it, and where two meet the colours run into each other. The
  * shaders look it up, so a border is as soft on a large screen as on a small one.
  */
-import { DEPTH, LAND_EDGE, PLACE_COUNT, spots } from './mountain';
+import { DEPTH, LAND_EDGE, PLACE_COUNT, spots } from './land';
 
 export const FIELD_WIDTH = 192;
 export const FIELD_HEIGHT = 98;

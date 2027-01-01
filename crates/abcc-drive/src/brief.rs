@@ -271,6 +271,16 @@ pub fn change(row: &TaskRow, found: &str, words: &Words<'_>) -> String {
     )
 }
 
+/// A rung, as somebody would say it who has never read this code.
+fn called(rung: &str) -> &str {
+    match rung {
+        "acceptance" => "the tests",
+        "structural" => "the look at the change itself",
+        "veto" => "the look for tricks",
+        other => other,
+    }
+}
+
 /// The question the operator is left with when the ladder could not see enough
 /// to say either way.
 ///
@@ -286,35 +296,32 @@ pub fn change(row: &TaskRow, found: &str, words: &Words<'_>) -> String {
 /// the operator reads one paragraph either way.
 #[must_use]
 pub fn unverified(artifact: &str, missing: &[(String, Why)]) -> String {
-    if missing.is_empty() {
-        return format!(
-            "Builders finished and no rung was asked about it. The change is \
-             snapshotted at {artifact}, so the work is unverified rather than \
-             accepted. Read it and say what should happen to the task."
-        );
-    }
     let listed = missing
         .iter()
-        .map(|(rung, why)| format!("  {rung}: {why}"))
+        .map(|(rung, why)| format!("  {}: {why}", called(rung)))
         .collect::<Vec<_>>()
         .join("\n");
+    let listed = if listed.is_empty() {
+        " ".to_owned()
+    } else {
+        format!(" This is what was missing:\n\n{listed}\n\n")
+    };
     format!(
-        "Builders finished and the gate could not measure all of it. The change is \
-         snapshotted at {artifact}. What was missing:\n\n{listed}\n\nNothing here \
-         says the work is wrong and nothing says it is right. Read it and say what \
-         should happen to the task."
+        "The crew is done, but nothing could test all of the work, so nobody knows if it is \
+         right.{listed}Read the change and decide. It is kept at {artifact}."
     )
 }
 
 /// The question the operator is left with when a deterministic rung refused.
 ///
 /// 🚨 **A refusal an operator cannot read is a refusal nobody can fix** (F505).
-/// So it names the rung, quotes the evidence the host actually watched, and names
+/// So it says in plain words which check it was, quotes the evidence the host
+/// actually watched, and names
 /// the snapshot that evidence is about — because a measurement is stamped with
 /// the sha it was taken at, and an operator reading a different tree is the
 /// failure mode ADR-0009 §6 exists for.
 ///
-/// ⚠ It says *cannot land* rather than *is wrong*, and the distinction is real
+/// ⚠ It says *cannot be used as it is* rather than *is wrong*, and the distinction is real
 /// rather than diplomatic: on F512's runs 10 and 23 the champion's work compiles,
 /// prints `abcc 0.1.0` and passes every test, and it is refused for a function
 /// **one line** over this repository's own limit. The rung is right and the work
@@ -334,11 +341,15 @@ pub fn refused(rung: &str, detail: &str, artifact: &str, before: bool) -> String
     } else {
         ""
     };
+    let what = match rung {
+        "acceptance" => "The tests do not pass.",
+        "structural" => "The change cannot be used as it is.",
+        "veto" => "The change looks like it gets around the tests.",
+        _ => "A check said no.",
+    };
     format!(
-        "The {rung} rung refused this change, so it cannot land unattended. The \
-         change is snapshotted at {artifact}, and this is what the check said:\n\n\
-         {detail}\n\n{before}Another attempt could fix it, you could fix it by hand, or you \
-         could take responsibility for it as it is. Say which."
+        "{what} The check says:\n\n{detail}\n\n{before}Tell the crew what to do differently, \
+         take it over yourself, or end the task. The work so far is kept at {artifact}."
     )
 }
 
@@ -362,10 +373,9 @@ pub fn refused(rung: &str, detail: &str, artifact: &str, before: bool) -> String
 #[must_use]
 pub fn overflowed(window: u32, prompt_tokens: u32) -> String {
     format!(
-        "The conversation filled the server's {window}-token window — the prompt alone came \
-         to {prompt_tokens} tokens — and this turn produced nothing to measure. Nothing here \
-         failed: the same attempt runs unchanged against a server holding a larger window. \
-         Load one and retry, or say what should happen to the task."
+        "This task got too long for the model. The model can hold {window} tokens at once, and \
+         this needed {prompt_tokens}. Nothing is broken: give the model a larger context window \
+         and let the crew go on, or end the task."
     )
 }
 
@@ -382,11 +392,14 @@ pub fn overflowed(window: u32, prompt_tokens: u32) -> String {
 /// did not happen, and the attempts it names carry theirs on the log.
 #[must_use]
 pub fn exhausted(spent: u32, why: &Why) -> String {
+    let times = if spent == 1 {
+        "once".to_owned()
+    } else {
+        format!("{spent} times")
+    };
     format!(
-        "This task has had {spent} attempts, which is the whole budget, and the \
-         last one ended without producing anything to measure: {why}.\n\n\
-         A third attempt is worth buying only where the outcome history says this \
-         population is not bimodal, and that is your call rather than the fleet's. \
-         You could say go again, take the work over, or stop here. Say which."
+        "The crew tried {times} and has nothing that can be tested: {why}.\n\n\
+         It does not try again by itself. Tell it what to do differently, take it over \
+         yourself, or end the task."
     )
 }

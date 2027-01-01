@@ -3,7 +3,7 @@ import { type TaskView, editedCode, writtenFile, isReady, isRunning, newCampaign
 import type { Event, Logged } from '../src/log/events';
 import { reader } from '../src/log/follow';
 import { type Phase, selectTasks, taskPhase, warTask, workerOf } from '../src/war/board';
-import { PLACE_COUNT } from '../src/war/mountain';
+import { PLACE_COUNT } from '../src/war/land';
 import realRun from './real-run.json';
 
 const run = realRun as unknown as Logged[];

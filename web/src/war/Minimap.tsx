@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { Contours } from './contours';
 import { roadLine } from './contours';
 import { type Phase, isActive } from './board';
-import { DEPTH, spots } from './mountain';
+import { DEPTH, spots } from './land';
 import { battle, connectBattle, isModelBusy, loadTerrain, stepBattle } from './table';
 import { phaseLook } from './wallScreen';
 
