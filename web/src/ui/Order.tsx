@@ -8,8 +8,15 @@ import { Prose } from './Prose';
 import { Speech, Story } from './Story';
 import { Words } from './Words';
 
-/** The large panel in the middle. The rest of the page is dark while it is open. */
-export function Panel({ label, title, subject, hint, onClose, children }: { label: string; title: ReactNode; subject?: string; hint?: string; onClose: () => void; children: ReactNode }) {
+/** To read a lot; to read a little and decide; beside the land, in the place of the feed */
+const FORM = {
+  large: 'absolute inset-x-0 bottom-4 top-14 z-20 mx-auto w-[min(88rem,calc(100%-2rem))] bg-[rgb(7_9_11/0.95)]',
+  small: 'absolute inset-x-0 top-[12%] z-20 mx-auto max-h-[calc(88%-1rem)] w-[min(60rem,calc(100%-2rem))] bg-[rgb(7_9_11/0.95)]',
+  beside: 'min-h-0 flex-1 bg-[rgb(7_9_11/0.82)]',
+};
+
+/** The panel that it is about now. The rest of the page is dark while one is open in the middle. */
+export function Panel({ label, title, subject, hint, form = 'large', onClose, children }: { label: string; title: ReactNode; subject?: string; hint?: string; form?: keyof typeof FORM; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLElement>(null);
   useEffect(() => {
     // a field that wants the cursor has it by now
@@ -21,7 +28,7 @@ export function Panel({ label, title, subject, hint, onClose, children }: { labe
       tabIndex={-1}
       aria-label={label}
       onKeyDown={(e) => e.key === 'Escape' && onClose()}
-      className="glass absolute inset-x-0 bottom-4 top-14 z-20 mx-auto flex w-[min(88rem,calc(100%-2rem))] flex-col bg-[rgb(7_9_11/0.95)] text-sm outline-none!"
+      className={`glass flex flex-col text-sm outline-none! ${FORM[form]}`}
     >
       <header className="flex shrink-0 items-start gap-3 border-b border-white/10 px-5 py-3">
         <div className="min-w-0 flex-1">
@@ -252,13 +259,13 @@ const TITLE: Record<OrderView['state'], string> = {
 };
 
 /** An order from the first words to the tasks: what the CTO does, asks and proposes */
-export function OrderPanel({ order, onClose }: { order: OrderView; onClose: () => void }) {
+export function OrderPanel({ order, beside, onClose }: { order: OrderView; /** The CTO is at it: the land stays in sight */ beside?: boolean; onClose: () => void }) {
   const { status } = useCampaign();
   const { busy, trouble, press } = useOrder();
   // a plan that a closed program left in the middle is made again by the next run
   const busyNow = order.state === 'planning' && status.running;
   return (
-    <Panel label="Order" title={TITLE[busyNow || order.state !== 'planning' ? order.state : 'waiting']} subject={order.text} hint={order.text} onClose={onClose}>
+    <Panel label="Order" title={TITLE[busyNow || order.state !== 'planning' ? order.state : 'waiting']} subject={order.text} hint={order.text} form={beside ? 'beside' : 'small'} onClose={onClose}>
       {order.state === 'asks' ? (
         <Questions order={order} />
       ) : order.state === 'planned' ? (

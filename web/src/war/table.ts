@@ -35,7 +35,8 @@ export function connectBattle(): () => void {
   if (users++ === 0) {
     let seen: Snapshot['tasks'] | null = null;
     const feed = () => {
-      const { tasks, live } = current();
+      const { tasks, orders, live, status, replaying } = current();
+      battle.planning = (status.running || replaying) && orders.some((o) => o.state === 'planning');
       // The past goes up in one piece. Shown bit by bit, every old battle would
       // be fought again each time the page is opened.
       if (!live || tasks === seen) return;

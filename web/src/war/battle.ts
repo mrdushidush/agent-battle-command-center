@@ -79,6 +79,8 @@ export class Battle {
   focus = -1;
   hovered = -1;
   calm = false;
+  /** The CTO makes a plan: its helicopters look at the whole land */
+  planning = false;
   onEvent: ((e: BattleEvent) => void) | null = null;
 
   /** The place every task ever had. In a replay some are gone for a while, and they come back to it. */
@@ -283,12 +285,14 @@ export class Battle {
 
   private drive(q: Squad, dt: number) {
     q.idle = q.slot < 0 ? q.idle + dt : 0;
-    if (q.slot < 0 && q.idle > 8) q.to = q.home;
+    const looks = this.planning && q.kind === 'cto' && q.slot < 0;
+    if (looks) q.to = ROAD_LENGTH * (0.5 - 0.46 * Math.cos(this.clock * 0.22));
+    else if (q.slot < 0 && q.idle > 8) q.to = q.home;
     q.v = follow(q.v, clamp((q.to - q.s) * 2.4, -3.2, 3.2), 9, dt);
     q.s = clamp(q.s + q.v * Math.min(dt, 0.1), 0, ROAD_LENGTH);
     const enemy = q.slot >= 0 && Math.abs(q.to - q.s) < 0.12 ? spots[q.slot] : null;
     const crew = CREWS[q.kind];
-    q.air = follow(q.air, crew.air && (q.slot >= 0 || Math.abs(q.to - q.s) > 0.02) ? 1 : 0, 1.6, dt);
+    q.air = follow(q.air, crew.air && (looks || q.slot >= 0 || Math.abs(q.to - q.s) > 0.02) ? 1 : 0, 1.6, dt);
     q.tanks.forEach((tank, j) => {
       const s = q.s - ((j >> 1) * 0.05 + (j === 4 ? 0.004 : 0)) * TANK_SCALE;
       const side = j === 4 ? 0 : (j % 2 ? 0.017 : -0.017) * TANK_SCALE * (1 + q.air);

@@ -124,7 +124,8 @@ function report(text: string): { text: string; more: string } {
 
 /** The question is written for a log. What stopped the work is in it, and that is what matters here. */
 function asked(question: string): string {
-  const said = question.split('what the check said:')[1]?.trim().split('\n')[0];
+  // the first is how older logs say it
+  const said = question.split(/what the check said:|The check says:/)[1]?.trim().split('\n')[0];
   return said ? `It stopped and needs your answer. The check said: ${said}` : report(question).text;
 }
 

@@ -619,22 +619,33 @@ export class WarRoomRenderer {
       gl.uniform1f(p.u('PX'), Math.max(1, t.h / 520));
       gl.drawArrays(gl.POINTS, 0, S.DUST_COUNT);
     }
-    // smoke over a lost fortress, and over one whose shield the work has worn down
+    // smoke over a lost base and over one whose shield wears down, and the fire in which one falls
     p = use(smoke);
     gl.uniform1f(p.u('PX'), Math.max(1.5, t.h / 380));
+    const cloud = (slot: number, level: number, wide: number, colour: Vec3, soft: 0 | 1) => {
+      const at = spots[slot];
+      const u = fortSize(level, slot);
+      gl.uniform4f(p.u('AT'), at.x, at.y, at.z + u * 0.3, u * wide);
+      gl.uniform3fv(p.u('SC'), colour);
+      gl.uniform1f(p.u('SF'), soft);
+      gl.drawArrays(gl.POINTS, 0, S.SMOKE_COUNT);
+    };
     for (const [slot, task] of battle.tasks) {
       const shield = battle.shields.get(slot);
-      const lost = task.phase === 'lost';
-      if (!lost && !(shield && shield.k < 0.55 && shield.to < 0.7)) continue;
-      const at = spots[slot];
-      const u = fortSize(task.level, slot);
-      gl.uniform4f(p.u('AT'), at.x, at.y, at.z + u * 0.4, u * 1.6);
-      gl.uniform3fv(p.u('SC'), lost ? [0.55, 0.22, 0.18] : [0.35, 0.28, 0.24]);
-      gl.drawArrays(gl.POINTS, 0, S.SMOKE_COUNT);
+      const worn = shield && !shield.bad && shield.to > 0 ? clamp((0.92 - shield.k) * 1.6) : 0;
+      if (task.phase === 'lost') cloud(slot, task.level, 1.6, [0.55, 0.22, 0.18], 1);
+      else if (worn > 0) cloud(slot, task.level, 1.2, [0.42 * worn, 0.27 * worn, 0.16 * worn], 1);
+    }
+    for (const r of battle.rays) {
+      const level = battle.tasks.get(r.slot)?.level;
+      const heat = clamp((2.6 - r.t) / 2.2) * clamp(r.t * 9);
+      if (level === undefined || heat <= 0) continue;
+      cloud(r.slot, level, 1.5, [3.4 * heat, 1.25 * heat, 0.3 * heat], 1);
+      cloud(r.slot, level, 2.3, [5 * heat, 2.6 * heat, 0.9 * heat], 0);
     }
     p = use(shot);
     gl.uniform1f(p.u('NOW'), clock);
-    gl.uniform1f(p.u('SZ'), 0.4 * Math.min(1.2, cam.zoom / 2.1));
+    gl.uniform1f(p.u('SZ'), 0.5 * Math.min(1.2, cam.zoom / 2.1));
     gl.uniform1f(p.u('ASP'), aspect);
     gl.uniform3fv(p.u('SC'), SQUAD_COLOURS.flat());
     this.bind(0, this.glyphs);

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { type TaskView, isOver, isRunning, results } from '../log/campaign';
 import { feedOf, useCampaign, watch } from '../log/store';
 import { taskPhase } from '../war/board';
@@ -76,12 +76,15 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
 /** A command that nobody knows waits for a yes or a no */
 export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; hint: ReactNode }) {
   const { busy, trouble, press } = useOrder();
-  const [stopping, setStopping] = useState(false);
+  const [other, setOther] = useState<'stop' | 'redirect' | null>(null);
+  const box = useRef<HTMLElement>(null);
+  // on the card and not on a button: nobody should allow it with a key they were just about to press
+  useEffect(() => box.current?.focus(), []);
   if (!task.asks || !mine) return null;
   const { seq, command } = task.asks;
   const answer = (allowed: boolean) => void press({ order: 'answer', asked: seq, allowed });
   return (
-    <section role="alertdialog" aria-label="A command needs your answer" className="glass absolute inset-x-0 top-[34%] z-20 mx-auto max-h-[62%] w-[min(50rem,calc(100%-2rem))] space-y-3 overflow-y-auto border-amber-300/60! bg-[rgb(7_9_11/0.95)] p-6 text-sm">
+    <section ref={box} tabIndex={-1} role="alertdialog" aria-label="A command needs your answer" className="glass absolute inset-x-0 top-[34%] z-20 mx-auto max-h-[62%] w-[min(50rem,calc(100%-2rem))] space-y-3 overflow-y-auto border-amber-300/60! bg-[rgb(7_9_11/0.95)] p-6 text-sm outline-none!">
       <h2 className="text-lg text-amber-200">The crew wants to run a command</h2>
       <p className="truncate text-gray-300" title={task.title}>
         For: {task.title}
@@ -89,26 +92,37 @@ export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; 
       <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-white/15 bg-black/60 p-3 text-base text-gray-100">{command}</pre>
       {hint}
       <p className="text-gray-400">It is not one of the commands that only read, build or test. The task waits until you answer.</p>
-      <div className="flex gap-2">
-        <Button strong disabled={busy} onClick={() => answer(true)}>
-          Allow
-        </Button>
-        <Button disabled={busy} onClick={() => answer(false)}>
-          Refuse
-        </Button>
-        <span className="ml-auto" />
-        {stopping ? (
-          <>
-            <Button disabled={busy} onClick={() => void press({ order: 'stop', task: task.id })}>
-              Yes, stop the task
-            </Button>
-            <Button onClick={() => setStopping(false)}>Let it go on</Button>
-          </>
-        ) : (
-          <Button onClick={() => setStopping(true)}>Stop the task</Button>
-        )}
-      </div>
-      {trouble && <p className="text-rose-300">{trouble}</p>}
+      {other === 'redirect' ? (
+        <Words
+          label="What should it do instead? The command does not run, and the crew goes on with your words."
+          busy={busy}
+          trouble={trouble}
+          onCancel={() => setOther(null)}
+          onSend={(prompt) => void press({ order: 'redirect', task: task.id, prompt })}
+        />
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button strong disabled={busy} onClick={() => answer(true)}>
+            Allow
+          </Button>
+          <Button disabled={busy} onClick={() => answer(false)}>
+            Refuse
+          </Button>
+          <Button onClick={() => setOther('redirect')}>Do something else</Button>
+          <span className="ml-auto" />
+          {other === 'stop' ? (
+            <>
+              <Button disabled={busy} onClick={() => void press({ order: 'stop', task: task.id })}>
+                Yes, stop the task
+              </Button>
+              <Button onClick={() => setOther(null)}>Let it go on</Button>
+            </>
+          ) : (
+            <Button onClick={() => setOther('stop')}>Stop the task</Button>
+          )}
+        </div>
+      )}
+      {trouble && other !== 'redirect' && <p className="text-rose-300">{trouble}</p>}
     </section>
   );
 }

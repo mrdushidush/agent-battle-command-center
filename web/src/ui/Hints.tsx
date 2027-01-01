@@ -18,6 +18,8 @@ export const seenHints = (kept: string | null): readonly HintName[] => ALL.filte
 /** The hints nobody has closed yet. They are remembered on this computer. */
 export function useHints() {
   const [seen, setSeen] = useState(() => seenHints(localStorage.getItem(KEY)));
+  /** Closed by hand, or not needed any more */
+  const done = (of: HintName) => setSeen((s) => (s.includes(of) ? s : [...s, of]));
   useEffect(() => localStorage.setItem(KEY, seen.join(' ')), [seen]);
   const hint = (of: HintName): ReactNode => {
     if (seen.includes(of)) return null;
@@ -27,11 +29,11 @@ export function useHints() {
         <h3 className="text-sky-200">{title}</h3>
         <p>{text}</p>
         <div className="mt-2 flex gap-2 font-mono text-xs">
-          <Button onClick={() => setSeen((s) => [...s, of])}>Got it</Button>
+          <Button onClick={() => done(of)}>Got it</Button>
           {seen.length < ALL.length - 1 && <Button onClick={() => setSeen(ALL)}>No more hints</Button>}
         </div>
       </aside>
     );
   };
-  return { hint, on: seen.length < ALL.length, toggle: () => setSeen((s) => (s.length < ALL.length ? ALL : [])) };
+  return { hint, done, on: seen.length < ALL.length, toggle: () => setSeen((s) => (s.length < ALL.length ? ALL : [])) };
 }

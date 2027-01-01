@@ -291,9 +291,8 @@ fn called(rung: &str) -> &str {
 /// dispatcher is gated on the word `passed`, which an all-red run does not
 /// contain, so eight real run-endings become three records.
 ///
-/// ⚠ An empty `missing` is the case where no rung was asked at all. It is a
-/// different sentence, and it is chosen here rather than at the call site because
-/// the operator reads one paragraph either way.
+/// ⚠ An empty `missing` is the case where no rung was asked at all. Then there is
+/// no list, and the rest of the paragraph is true as it stands.
 #[must_use]
 pub fn unverified(artifact: &str, missing: &[(String, Why)]) -> String {
     let listed = missing
@@ -382,8 +381,8 @@ pub fn overflowed(window: u32, prompt_tokens: u32) -> String {
 /// The question the operator is left with when the fleet has spent its budget on
 /// a task and the last attempt still produced an absence.
 ///
-/// 🚨 **The two attempts are named, and so is the fact that they are the whole
-/// budget** (ADR-0010, F373: the second attempt buys 6.4–21.1 points and the
+/// 🚨 **It says how often the crew tried, and that it does not try again by
+/// itself** (ADR-0010, F373: the second attempt buys 6.4–21.1 points and the
 /// third buys 0.7–6.7, so the third is a per-population decision rather than a
 /// default). An operator who is not told a budget ran out reads this as the
 /// system giving up arbitrarily, which is the reading F393 says v1 earns.

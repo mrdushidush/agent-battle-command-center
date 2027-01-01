@@ -104,6 +104,7 @@ export function App() {
     look(id);
     close();
     setReading(id);
+    hints.done('battle');
   };
   const turnTo = (id: 'new' | number) => {
     close();
@@ -118,7 +119,9 @@ export function App() {
 
   // ---------- which one thing it is about
   const asked = running?.asks && status.running && !replaying ? running : undefined;
-  const large = !replaying && (read ?? order ?? (counting ? 'statistics' : null));
+  // while the CTO plans there is something to watch, and nothing to decide
+  const beside = !replaying && !running && status.running && order?.state === 'planning' ? order : undefined;
+  const large = !replaying && (read ?? (beside ? null : order) ?? (counting ? 'statistics' : null));
   // the feed follows the run, unless somebody picked a task
   const shown = tasks.find((t) => t.id === selected) ?? running ?? (replaying ? latest(tasks, feedOf) : undefined);
   const busy = !!shown || status.running || replaying;
@@ -152,7 +155,7 @@ export function App() {
   return (
     <main className="relative h-full font-mono text-sm text-gray-300" onKeyDown={(e) => e.key === 'Escape' && ordering === 'new' && setOrdering(null)}>
       <WarRoom volume={sound ? 0.5 : 0} quiet={quiet || replaying} onSelect={setSelected} />
-      {quiet && <div aria-hidden="true" className={`absolute inset-0 ${desk ? 'bg-black/30' : 'bg-black/70'}`} onPointerDown={() => (large || ordering === 'new') && close()} />}
+      {quiet && <div aria-hidden="true" className={`absolute inset-0 ${desk ? 'bg-black/30' : large && large === order ? 'bg-black/50' : 'bg-black/70'}`} onPointerDown={() => (large || ordering === 'new') && close()} />}
 
       <header data-bar="" hidden={replaying} className="absolute inset-x-0 top-0 z-30 grid h-11 grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-4 border-b border-white/10 bg-[rgb(7_9_11/0.88)] [&[hidden]]:hidden">
         <div className="flex h-full min-w-0 items-center">
@@ -185,7 +188,7 @@ export function App() {
           <p role="status">Reading the log…</p>
         )}
         <div className="flex h-full min-w-0 items-center justify-end">
-          {connected && busy && (
+          {connected && busy && !asked && (
             <button type="button" onClick={() => turnTo('new')} className="mr-2 shrink-0 cursor-pointer rounded-sm border border-amber-300/70 bg-amber-300/20 px-3 py-1 text-amber-100 hover:bg-amber-300/35">
               Give an order
             </button>
@@ -267,16 +270,19 @@ export function App() {
         </Drop>
       )}
 
-      {!quiet && shown && (
+      {!quiet && (beside ?? shown) && (
         <div className={`pointer-events-none absolute bottom-4 left-4 z-10 flex w-[min(26rem,calc(100%-2rem))] flex-col justify-end gap-2 *:pointer-events-auto ${replaying ? 'top-[30%]' : 'top-[36%]'}`}>
           {running && !replaying && hints.hint('battle')}
-          <Feed
-            task={shown}
-            other={running && running.id !== shown.id ? running : undefined}
-            onOther={() => running && look(running.id)}
-            onResult={() => open(shown.id)}
-            onClose={selected !== null && !replaying ? () => look(running?.id ?? null) : undefined}
-          />
+          {beside && <OrderPanel key={beside.id} order={beside} beside onClose={() => setOrdering(null)} />}
+          {!beside && shown && (
+            <Feed
+              task={shown}
+              other={running && running.id !== shown.id ? running : undefined}
+              onOther={() => running && look(running.id)}
+              onResult={() => open(shown.id)}
+              onClose={selected !== null && !replaying ? () => look(running?.id ?? null) : undefined}
+            />
+          )}
         </div>
       )}
       {!quiet && map && (
@@ -285,10 +291,13 @@ export function App() {
         </div>
       )}
 
-      {desk && <Desk hint={hints.hint('order')} waiting={waiting} byHand={ordering === 'new'} onGiven={(last) => setOrdering(last === null ? null : { after: last })} onAll={() => setHanging('tasks')} />}
+      {desk && <Desk hint={hints.hint('order')} waiting={waiting} byHand={ordering === 'new'} onGiven={(last) => {
+            hints.done('order');
+            setOrdering(last === null ? null : { after: last });
+          }} onAll={() => setHanging('tasks')} />}
       {asked && <Question key={asked.asks?.seq} task={asked} mine hint={hints.hint('question')} />}
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
-      {!asked && order && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
+      {!asked && order && !beside && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
       {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => open(nextReady.id))} />}
       {replaying && <ReplayBar />}
     </main>
