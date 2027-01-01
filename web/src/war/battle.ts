@@ -108,7 +108,8 @@ export class Battle {
     Object.assign(this, { rays: [], waves: [], coming: [], started: false });
     this.cuts++;
     this.shots.length = 0;
-    this.light.alarm = 0;
+    Object.assign(this.light, { alarm: 0, hit: 0 });
+    this.ripple = { slot: -1, t: 9 };
     for (const squad of this.squads.values()) Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99 });
   }
 
@@ -133,6 +134,10 @@ export class Battle {
       else if (done && !same) this.mark(slot, t.phase === 'taken'); // was already over when we first saw it
       else if (!done && (fresh || !same)) this.mark(slot, null);
     }
+    // a replay goes back to before a task was there: then its place is empty again
+    this.places.forEach((p, slot) => {
+      if (!next.has(slot)) Object.assign(p, { taken: 0, lost: 0, hit: 0, up: 0, toTaken: 0, toLost: 0 });
+    });
     for (const slot of this.shields.keys()) if (!next.has(slot)) this.shields.delete(slot);
     for (const id of this.scripts.keys()) if (!slots.has(id)) this.scripts.delete(id);
     this.slots = slots;

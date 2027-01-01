@@ -8,6 +8,7 @@ import { Battle } from './battle';
 import { CREW, selectTasks } from './board';
 import { type Contours, buildContours } from './contours';
 import { type LandMesh, buildLand, buildTrees } from './land';
+import { type Scatter, buildScatter } from './scatter';
 
 export const battle = new Battle();
 // for the scripts that take pictures of the room while somebody works on it
@@ -64,6 +65,7 @@ export interface Terrain {
   land: LandMesh;
   contours: Contours;
   trees: Float32Array;
+  things: Scatter;
 }
 let terrain: Promise<Terrain> | null = null;
 
@@ -71,7 +73,8 @@ let terrain: Promise<Terrain> | null = null;
 export function loadTerrain(): Promise<Terrain> {
   const here = (): Terrain => {
     const land = buildLand();
-    return { land, contours: buildContours(land), trees: buildTrees() };
+    const trees = buildTrees();
+    return { land, contours: buildContours(land), trees, things: buildScatter(land, trees) };
   };
   return (terrain ??= new Promise((resolve) => {
     if (typeof Worker === 'undefined') return resolve(here());

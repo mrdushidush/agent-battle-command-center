@@ -4,9 +4,12 @@
  * comes from a canvas.
  */
 import { type Battle, type Frame, MACHINE, SHOT_COLOURS, SHOT_STRIDE } from './battle';
-import { CORNER_BYTES, MODELS, type Model } from './models';
+import { CORNER_BYTES, MODELS, type Model, type ModelName, SKINS, SKIN_SIZE } from './models';
+import { Effects, MAX_SPRITES, SPRITE_STRIDE } from './effects';
+import { type Scatter, THING_STRIDE } from './scatter';
+import * as F from './surface';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from './territory';
-import { LAND_EDGE, DEPTH, type LandMesh, PLACE_COUNT, TREE_STRIDE, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
+import { LAND_EDGE, DEPTH, type LandMesh, PLACE_COUNT, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
 import { ROOMS } from './rooms';
 import * as S from './shaders';
 import { CREWS, baseModel, fortHeight, hasGuns } from './units';
@@ -33,8 +36,7 @@ const TOP = 2.6;
 /** How high the beam over a taken base goes */
 const BEAM = 0.95;
 const MAX_SHOTS = 1024;
-/** The picture that the key light sees, and the one with the tracks of the machines */
-const SHADOW = 2048;
+/** The picture with the tracks of the machines and the burnt places */
 const TRACKS: [number, number] = [2048, 1024];
 
 /** One machine or base as it stands at this moment */
@@ -59,14 +61,19 @@ export interface Quality {
   pixels: number;
   /** Samples per pixel for the hologram's edges */
   samples: number;
+  /** The picture that the key lamp sees */
+  shadow: number;
 }
 export const QUALITY: Record<'full' | 'saver', Quality> = {
-  full: { pixels: 5.2e6, samples: 4 },
-  saver: { pixels: 5.2e6, samples: 2 },
+  full: { pixels: 8.4e6, samples: 8, shadow: 4096 },
+  // a local model works on the same card: it comes first
+  saver: { pixels: 5.2e6, samples: 2, shadow: 2048 },
 };
 
 interface Program { program: WebGLProgram; u: (name: string) => WebGLUniformLocation | null }
-interface Target { frame: WebGLFramebuffer; texture: WebGLTexture | null; buffers: WebGLRenderbuffer[]; w: number; h: number }
+interface Target { frame: WebGLFramebuffer; texture: WebGLTexture | null; /** Its depth, when others have to read it */ depth: WebGLTexture | null; buffers: WebGLRenderbuffer[]; w: number; h: number }
+/** Many of the same thing on the land */
+interface Things { model: Model; name: ModelName; array: WebGLVertexArrayObject; buffer: WebGLBuffer; all: Float32Array; shown: Float32Array; count: number }
 interface Mesh { array: WebGLVertexArrayObject; buffer: WebGLBuffer; index: WebGLBuffer | null; count: number }
 type Rect = [number, number, number, number];
 
@@ -101,22 +108,28 @@ const SEA = heightAt(0.3, -0.5);
 
 export class WarRoomRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'land' | 'unit' | 'tree' | 'shot' | 'dome' | 'ray' | 'dust' | 'smoke' | 'trail' | 'rut' | 'spot' | 'unitShadow' | 'treeShadow' | 'room' | 'down' | 'up' | 'post', Program>;
+  private readonly programs: Record<'land' | 'unit' | 'thing' | 'shot' | 'dome' | 'ray' | 'dust' | 'film' | 'spark' | 'trail' | 'rut' | 'scorch' | 'unitShadow' | 'thingShadow' | 'open' | 'shade' | 'room' | 'down' | 'up' | 'post', Program>;
   private readonly rooms = new Map<Format, WebGLTexture[]>();
   private readonly none: WebGLVertexArrayObject;
   private readonly shots: Mesh;
   private readonly glyphs: WebGLTexture;
   private readonly wall: WebGLTexture;
   private landMesh: Mesh | null = null;
-  private trees: Mesh | null = null;
-  /** All models in one list of corners, and the picture with their soft shadows */
-  private units: { array: WebGLVertexArrayObject; shade: WebGLTexture } | null = null;
-  private readonly shadow: { frame: WebGLFramebuffer; texture: WebGLTexture };
+  private scatter: Scatter | null = null;
+  private things: Things[] = [];
+  /** All models in one list of corners, and the pictures of all surfaces: colour and normal of the models and of the ground, and the films of fire */
+  private units: { array: WebGLVertexArrayObject; corners: WebGLBuffer; skins: WebGLTexture[]; grounds: WebGLTexture[]; films: WebGLTexture } | null = null;
+  private readonly effects = new Effects();
+  private readonly sprites: Mesh;
+  private shadow: { frame: WebGLFramebuffer; texture: WebGLTexture; size: number } | null = null;
   private readonly tracks: { frame: WebGLFramebuffer; texture: WebGLTexture };
   /** Where each machine was when its last piece of track was drawn */
   private readonly trail = new WeakMap<object, [number, number]>();
   private fading = 0;
+  private faded = 0;
   private cuts = 0;
+  /** Letters that have all arrived long ago */
+  private readonly landed = new Float32Array(MAX_SHOTS * SHOT_STRIDE);
   private lightBox: Rect = [0, 0, 1, 1];
   private nextShot = 0;
   private stat = new Float32Array(PLACE_COUNT * 4);
@@ -124,7 +137,7 @@ export class WarRoomRenderer {
   private readonly ground: WebGLTexture;
   private format: Format = 'd';
   private targets: Target[] = [];
-  private holo: { drawn: Target; smooth: Target; mirror: Target } | null = null;
+  private holo: { drawn: Target; smooth: Target; open: Target; done: Target; mirror: Target } | null = null;
   private box: Rect = [0, 0, 1, 1];
   private view: Rect = [0, 0, 1, 1];
   private width = 0;
@@ -144,43 +157,38 @@ export class WarRoomRenderer {
     this.gl = gl;
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     this.programs = {
-      land: this.program(S.LAND_VERTEX, S.LAND_FRAGMENT),
-      unit: this.program(S.UNIT_VERTEX, S.UNIT_FRAGMENT),
-      tree: this.program(S.TREE_VERTEX, S.TREE_FRAGMENT),
+      land: this.program(F.LAND_VERTEX, F.LAND_FRAGMENT),
+      unit: this.program(F.UNIT_VERTEX, F.UNIT_FRAGMENT),
+      thing: this.program(F.THING_VERTEX, F.UNIT_FRAGMENT),
       shot: this.program(S.SHOT_VERTEX, S.SHOT_FRAGMENT),
       dome: this.program(S.DOME_VERTEX, S.DOME_FRAGMENT),
       ray: this.program(S.RAY_VERTEX, S.RAY_FRAGMENT),
       dust: this.program(S.DUST_VERTEX, S.DUST_FRAGMENT),
-      smoke: this.program(S.SMOKE_VERTEX, S.SMOKE_FRAGMENT),
+      film: this.program(S.FILM_VERTEX, S.FILM_FRAGMENT),
+      spark: this.program(S.SPARK_VERTEX, S.SPARK_FRAGMENT),
       trail: this.program(S.TRAIL_VERTEX, S.TRAIL_FRAGMENT),
       rut: this.program(S.RUT_VERTEX, S.RUT_FRAGMENT),
-      spot: this.program(S.SPOT_VERTEX, S.SPOT_FRAGMENT),
-      unitShadow: this.program(S.UNIT_SHADOW_VERTEX, S.SHADOW_FRAGMENT),
-      treeShadow: this.program(S.TREE_SHADOW_VERTEX, S.SHADOW_FRAGMENT),
+      scorch: this.program(S.SCORCH_VERTEX, S.SCORCH_FRAGMENT),
+      unitShadow: this.program(F.UNIT_SHADOW_VERTEX, S.SHADOW_FRAGMENT),
+      thingShadow: this.program(F.THING_SHADOW_VERTEX, S.SHADOW_FRAGMENT),
+      open: this.program(S.SCREEN_VERTEX, S.OPEN_FRAGMENT),
+      shade: this.program(S.SCREEN_VERTEX, S.SHADE_FRAGMENT),
       room: this.program(S.SCREEN_VERTEX, S.ROOM_FRAGMENT),
       down: this.program(S.SCREEN_VERTEX, S.DOWN_FRAGMENT),
       up: this.program(S.SCREEN_VERTEX, S.UP_FRAGMENT),
       post: this.program(S.SCREEN_VERTEX, S.POST_FRAGMENT),
     };
     this.none = gl.createVertexArray();
-    const empty = new Float32Array(MAX_SHOTS * SHOT_STRIDE);
     for (let i = 0; i < MAX_SHOTS; i++) {
-      empty[i * SHOT_STRIDE + 3] = -99;
-      empty[i * SHOT_STRIDE + 7] = 1;
+      this.landed[i * SHOT_STRIDE + 3] = -99;
+      this.landed[i * SHOT_STRIDE + 7] = 1;
     }
-    this.shots = this.mesh(empty, [4, 4, 4], undefined, true);
+    this.shots = this.mesh(this.landed, [4, 4, 4], undefined, true);
     this.glyphs = this.canvasTexture(drawGlyphs());
     this.ground = this.texture();
-    const shadow = this.texture();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW, SHADOW, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-    this.shadow = { texture: shadow, frame: gl.createFramebuffer() };
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow.frame);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadow, 0);
-    gl.drawBuffers([gl.NONE]);
-    gl.readBuffer(gl.NONE);
+    this.sprites = this.mesh(new Float32Array(MAX_SPRITES * SPRITE_STRIDE), [4, 4, 4], undefined, true);
     const tracks = this.texture();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, ...TRACKS, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, ...TRACKS, 0, gl.RG, gl.UNSIGNED_BYTE, null);
     this.tracks = { texture: tracks, frame: gl.createFramebuffer() };
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.tracks.frame);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tracks, 0);
@@ -235,6 +243,45 @@ export class WarRoomRenderer {
     return t;
   }
 
+  /** Several pictures of the same size in one texture. They come in one by one, as soon as each is read */
+  private async pictures(urls: string[], size: number, format: number, repeat: boolean) {
+    const gl = this.gl;
+    const t = gl.createTexture();
+    const bind = () => {
+      gl.activeTexture(gl.TEXTURE15);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    };
+    bind();
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.round(Math.log2(size)) + 1, format, size, size, urls.length);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    for (const way of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, way, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+    const slanted = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (slanted) gl.texParameterf(gl.TEXTURE_2D_ARRAY, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    await Promise.all(
+      urls.map(async (url, layer) => {
+        const answer = await fetch(url);
+        if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
+        const picture = await createImageBitmap(await answer.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+        if (!this.gone) {
+          bind();
+          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+        }
+        picture.close();
+      }),
+    );
+    if (!this.gone) {
+      bind();
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    }
+    return t;
+  }
+
+  private bindArray(unit: number, texture: WebGLTexture) {
+    this.gl.activeTexture(this.gl.TEXTURE0 + unit);
+    this.gl.bindTexture(this.gl.TEXTURE_2D_ARRAY, texture);
+  }
+
   private canvasTexture(canvas: HTMLCanvasElement) {
     const gl = this.gl;
     const t = this.texture();
@@ -269,15 +316,15 @@ export class WarRoomRenderer {
     return { array, buffer, index, count: indices ? indices.length : data.length / stride };
   }
 
-  private target(w: number, h: number, options: { samples?: number; depth?: boolean } = {}): Target {
+  private target(w: number, h: number, options: { samples?: number; depth?: boolean | 'read'; format?: number } = {}): Target {
     const gl = this.gl;
-    const { samples = 0, depth = false } = options;
+    const { samples = 0, depth = false, format = gl.RGBA16F } = options;
     const frame = gl.createFramebuffer();
     const buffers: WebGLRenderbuffer[] = [];
     let texture: WebGLTexture | null = null;
     if (!samples) {
       texture = this.texture();
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
     const store = (format: number, place: number) => {
@@ -290,52 +337,88 @@ export class WarRoomRenderer {
     };
     if (texture) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     else store(gl.RGBA16F, gl.COLOR_ATTACHMENT0);
-    if (depth) store(gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT);
-    return { frame, texture, buffers, w, h };
+    let read: WebGLTexture | null = null;
+    if (depth === 'read') {
+      read = this.texture();
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, w, h);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, read, 0);
+    } else if (depth) store(gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT);
+    return { frame, texture, depth: read, buffers, w, h };
   }
 
   private drop(t: Target) {
     this.gl.deleteFramebuffer(t.frame);
     this.gl.deleteTexture(t.texture);
+    this.gl.deleteTexture(t.depth);
     for (const b of t.buffers) this.gl.deleteRenderbuffer(b);
   }
 
   // ---------- loading
-  setLand(land: LandMesh, trees: Float32Array) {
+  setLand(land: LandMesh, things: Scatter) {
     if (this.gone) return;
     this.landMesh ??= this.mesh(land.vertices, [3, 3, 2, 3], land.indices);
-    this.trees ??= this.mesh(trees, [TREE_STRIDE], undefined, true);
+    this.scatter = things;
+    this.plant();
   }
 
-  /** Loads the machines and the bases */
-  async loadModels() {
-    const get = async (url: string) => {
-      const answer = await fetch(url);
-      if (!answer.ok || !answer.body) throw new Error(`${url}: ${answer.status}`);
-      return answer;
-    };
-    const [corners, shade] = await Promise.all([
-      get('/room/models.bin').then((a) => new Response(a.body!.pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()),
-      get('/room/models.webp').then(async (a) => createImageBitmap(await a.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })),
-    ]);
-    if (this.gone) return shade.close();
+  /** Puts the things on the land, as soon as both are here */
+  private plant() {
+    if (!this.scatter || !this.units || this.things.length) return;
+    const gl = this.gl;
+    for (const [name, all] of Object.entries(this.scatter) as [ModelName, Float32Array][]) {
+      const buffer = gl.createBuffer();
+      const array = this.corners(this.units.corners);
+      gl.bindVertexArray(array);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, all.byteLength, gl.DYNAMIC_DRAW);
+      for (const i of [0, 1]) {
+        gl.enableVertexAttribArray(4 + i);
+        gl.vertexAttribPointer(4 + i, 4, gl.FLOAT, false, THING_STRIDE * 4, i * 16);
+        gl.vertexAttribDivisor(4 + i, 1);
+      }
+      gl.bindVertexArray(null);
+      this.things.push({ name, model: MODELS[name], array, buffer, all, shown: new Float32Array(all.length), count: 0 });
+    }
+  }
+
+  private corners(buffer: WebGLBuffer) {
     const gl = this.gl;
     const array = gl.createVertexArray();
     gl.bindVertexArray(array);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     const parts = [[4, gl.SHORT, 0], [2, gl.UNSIGNED_SHORT, 8], [4, gl.BYTE, 12], [4, gl.UNSIGNED_SHORT, 16]] as const;
     parts.forEach(([n, type, offset], i) => {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i, n, type, true, CORNER_BYTES, offset);
     });
     gl.bindVertexArray(null);
-    const picture = this.texture();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, shade);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    shade.close();
-    this.units = { array, shade: picture };
+    return array;
+  }
+
+  /** Loads the machines, the bases, the ground and the films of fire */
+  async loadModels() {
+    const gl = this.gl;
+    const list = (n: number, name: (i: number) => string) => Array.from({ length: n }, (_, i) => `/room/${name(i)}.avif`);
+    const two = (i: number) => String(i).padStart(2, '0');
+    const [data, ...pictures] = await Promise.all([
+      fetch('/room/models.bin').then((a) => {
+        if (!a.ok || !a.body) throw new Error(`models.bin: ${a.status}`);
+        return new Response(a.body.pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+      }),
+      this.pictures(list(SKINS, (i) => `skin-${two(i)}-c`), SKIN_SIZE, gl.SRGB8_ALPHA8, false),
+      this.pictures(list(SKINS, (i) => `skin-${two(i)}-n`), SKIN_SIZE, gl.RGBA8, false),
+      this.pictures(list(F.GROUNDS.length, (i) => `ground-${i}-c`), 1024, gl.SRGB8_ALPHA8, true),
+      this.pictures(list(F.GROUNDS.length, (i) => `ground-${i}-n`), 1024, gl.RGBA8, true),
+      this.pictures(list(4, (i) => `film-${i}`), 2048, gl.RGBA8, false),
+    ]);
+    if (this.gone) return;
+    const corners = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    this.units = { array: this.corners(corners), corners, skins: pictures.slice(0, 2), grounds: pictures.slice(2, 4), films: pictures[4] };
+    this.plant();
   }
 
   /** Loads the pictures of the room for a format; the old one stays until they are here */
@@ -379,6 +462,7 @@ export class WarRoomRenderer {
     const scale = Math.min(dpr, Math.sqrt(quality.pixels / Math.max(1, cssWidth * cssHeight)));
     const w = Math.max(16, Math.round(cssWidth * scale));
     const h = Math.max(16, Math.round(cssHeight * scale));
+    this.useShadow(quality.shadow);
     if (w === this.width && h === this.height && quality.samples === this.samples) return;
     this.width = this.canvas.width = w;
     this.height = this.canvas.height = h;
@@ -417,9 +501,30 @@ export class WarRoomRenderer {
     if (this.holo) Object.values(this.holo).forEach((t) => this.drop(t));
     this.holo = {
       drawn: this.target(bw, bh, { samples: this.samples, depth: true }),
-      smooth: this.target(bw, bh),
+      smooth: this.target(bw, bh, { depth: 'read' }),
+      open: this.target(Math.max(4, bw >> 1), Math.max(4, bh >> 1), { format: this.gl.RGBA8 }),
+      done: this.target(bw, bh),
       mirror: this.target(Math.max(4, bw >> 1), Math.max(4, bh >> 1), { depth: true }),
     };
+  }
+
+  /** The picture that the key lamp sees, in the size that this quality asks for */
+  private useShadow(size: number) {
+    if (this.shadow?.size === size) return;
+    const gl = this.gl;
+    if (this.shadow) {
+      gl.deleteTexture(this.shadow.texture);
+      gl.deleteFramebuffer(this.shadow.frame);
+    }
+    const texture = this.texture();
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    const frame = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, texture, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    this.shadow = { frame, texture, size };
   }
 
   // ---------- from the land to the panel and back
@@ -509,6 +614,12 @@ export class WarRoomRenderer {
   draw(battle: Battle, dt: number, wallBrightness: number) {
     const gl = this.gl;
     if (this.gone || !this.ready || !this.holo || gl.isContextLost()) return;
+    this.effects.update(battle, dt);
+    if (this.cuts !== battle.cuts) {
+      // another moment: the letters in the air belong to the old one
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.shots.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.landed);
+    }
     if (battle.shots.length) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.shots.buffer);
       const fresh = new Float32Array(battle.shots.slice(-MAX_SHOTS * SHOT_STRIDE));
@@ -526,13 +637,18 @@ export class WarRoomRenderer {
 
     const placed = this.placed(battle);
     this.drawTracks(battle, dt);
+    this.show(battle);
     this.drawShadow(battle, placed);
-    this.drawHologram(battle, placed, this.holo.mirror, 1);
-    this.drawHologram(battle, placed, this.holo.drawn, 0);
-    const { drawn, smooth, mirror } = this.holo;
+    const { drawn, smooth, open, done, mirror } = this.holo;
+    this.solid(battle, placed, mirror, 1);
+    this.shine(battle, mirror, 1);
+    this.solid(battle, placed, drawn, 0);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawn.frame);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, smooth.frame);
-    gl.blitFramebuffer(0, 0, drawn.w, drawn.h, 0, 0, drawn.w, drawn.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    for (const what of [gl.COLOR_BUFFER_BIT, gl.DEPTH_BUFFER_BIT]) gl.blitFramebuffer(0, 0, drawn.w, drawn.h, 0, 0, drawn.w, drawn.h, what, gl.NEAREST);
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+    this.darken(battle, smooth, open, done);
+    this.shine(battle, done, 0);
     this.bind(15, mirror.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -590,20 +706,58 @@ export class WarRoomRenderer {
     gl.drawArrays(gl.TRIANGLES, m.first, m.count);
   }
 
+  /** Which of the many things are on the table right now */
+  private show(battle: Battle) {
+    const gl = this.gl;
+    const { x, y, zoom } = battle.camera;
+    const near = zoom / this.frame.overview;
+    for (const t of this.things) {
+      // from far away nobody sees the grass
+      const all = t.name === 'grass' && near < 1.35 ? 0 : t.name === 'bush' && near < 1.15 ? 0 : t.all.length;
+      let n = 0;
+      for (let i = 0; i < all; i += THING_STRIDE) {
+        if (Math.hypot((t.all[i] - x) * zoom, ((t.all[i + 1] - y) * zoom) / DEPTH) > 1.13) continue;
+        for (let k = 0; k < THING_STRIDE; k++) t.shown[n + k] = t.all[i + k];
+        n += THING_STRIDE;
+      }
+      t.count = n / THING_STRIDE;
+      if (!n) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, t.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, t.shown, 0, n);
+    }
+  }
+
+  /** Draws them. A wood seen from far away needs fewer needles */
+  /** `plain`: with the simple trees, where nobody can tell them apart */
+  private drawThings(p: Program, battle: Battle, plain: boolean, skip: (name: ModelName) => boolean) {
+    const gl = this.gl;
+    const far = plain || battle.camera.zoom / this.frame.overview < 1.45;
+    for (const t of this.things) {
+      if (!t.count || skip(t.name)) continue;
+      const m: Model = far && t.name.startsWith('pine') ? MODELS.far1 : t.model;
+      gl.uniform4f(p.u('PV'), 0, 0, m.scale, 0);
+      gl.uniform1f(p.u('LY'), m.layer);
+      gl.uniform1f(p.u('TOP'), m.height);
+      gl.bindVertexArray(t.array);
+      gl.drawArraysInstanced(gl.TRIANGLES, m.first, m.count, t.count);
+    }
+  }
+
   /** What the key light sees of the part of the land that is on the table: whoever is not in this picture stands in a shadow */
   private drawShadow(battle: Battle, placed: Placed[]) {
     const gl = this.gl;
-    const { unitShadow, treeShadow } = this.programs;
+    const { unitShadow, thingShadow } = this.programs;
     const { camera: cam } = battle;
+    const { frame, size } = this.shadow!;
     const at: Vec3 = [cam.x, cam.y, cam.z];
     const along = (v: readonly number[]) => v[0] * at[0] + v[1] * at[1] + v[2] * at[2];
     const w = 0.86 / cam.zoom;
     const h = 0.56 / cam.zoom + 0.1;
     // in whole dots, or the edges of the shadows would crawl when the camera moves
-    const whole = (x: number, half: number) => Math.round((x * SHADOW) / (2 * half)) * ((2 * half) / SHADOW);
+    const whole = (x: number, half: number) => Math.round((x * size) / (2 * half)) * ((2 * half) / size);
     this.lightBox = [whole(along(S.KEY_RIGHT), w), whole(along(S.KEY_UP), h), w, h];
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow.frame);
-    gl.viewport(0, 0, SHADOW, SHADOW);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.viewport(0, 0, size, size);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
@@ -611,11 +765,10 @@ export class WarRoomRenderer {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.5, 2);
-    gl.useProgram(treeShadow.program);
-    gl.uniform4f(treeShadow.u('LB'), ...this.lightBox);
-    gl.uniform1f(treeShadow.u('T'), battle.clock % 600);
-    gl.bindVertexArray(this.trees!.array);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, S.TREE_CORNERS, this.trees!.count);
+    gl.useProgram(thingShadow.program);
+    gl.uniform4f(thingShadow.u('LB'), ...this.lightBox);
+    gl.uniform1f(thingShadow.u('T'), battle.clock % 600);
+    this.drawThings(thingShadow, battle, this.samples <= 2, (name) => name === 'grass');
     gl.useProgram(unitShadow.program);
     gl.uniform4f(unitShadow.u('LB'), ...this.lightBox);
     gl.bindVertexArray(this.units!.array);
@@ -626,7 +779,7 @@ export class WarRoomRenderer {
     gl.disable(gl.POLYGON_OFFSET_FILL);
   }
 
-  /** Machines leave tracks where they drive, and after a minute and a half the tracks are gone */
+  /** Machines leave tracks where they drive, and after a minute and a half the tracks are gone. Burnt places stay three times as long */
   private drawTracks(battle: Battle, dt: number) {
     const gl = this.gl;
     const p = this.programs.rut;
@@ -646,14 +799,15 @@ export class WarRoomRenderer {
     this.fading += dt;
     if (this.fading > 0.35) {
       this.fading = 0;
+      this.faded++;
       gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
       gl.uniform4f(p.u('FT'), -LAND_EDGE, 0, LAND_EDGE, 0);
       gl.uniform1f(p.u('HALF'), LAND_EDGE);
-      gl.uniform1f(p.u('K'), 1 / 255);
+      gl.uniform2f(p.u('K'), 1 / 255, this.faded % 3 ? 0 : 1 / 255);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     gl.blendEquation(gl.MAX);
-    gl.uniform1f(p.u('K'), 0);
+    gl.uniform2f(p.u('K'), 0, 0);
     for (const squad of battle.squads.values()) {
       const size = this.machine(battle) * CREWS[squad.kind].size;
       for (const q of squad.tanks) {
@@ -668,16 +822,64 @@ export class WarRoomRenderer {
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
     }
+    const burnt = this.programs.scorch;
+    if (this.effects.scorches.length) gl.useProgram(burnt.program);
+    for (const s of this.effects.scorches) {
+      gl.uniform4f(burnt.u('AT'), s.x, s.y, s.size, s.k);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    this.effects.scorches.length = 0;
     gl.blendEquation(gl.FUNC_ADD);
     gl.disable(gl.BLEND);
   }
 
-  private drawHologram(battle: Battle, placed: Placed[], t: Target, mirror: 0 | 1) {
+  /** Makes a program draw into a picture of the hologram */
+  private use(p: Program, battle: Battle, t: Target, mirror: 0 | 1) {
     const gl = this.gl;
-    const { land, unit, tree, shot, dome, ray, dust, smoke, spot, trail } = this.programs;
     const { camera: cam, clock } = battle;
-    const aspect = t.w / t.h;
-    const { eye } = this.room;
+    const { eye, P } = this.room;
+    gl.useProgram(p.program);
+    gl.uniformMatrix4fv(p.u('P'), false, columns(P));
+    gl.uniform4f(p.u('V'), ...this.view);
+    gl.uniform4f(p.u('BX'), ...this.box);
+    gl.uniform4f(p.u('FO'), cam.x, cam.y, cam.z, cam.zoom);
+    gl.uniform2f(p.u('RO'), Math.cos(cam.turn), Math.sin(cam.turn));
+    gl.uniform4f(p.u('TB'), this.map, this.glass, this.glass + 0.012, this.glass + TOP);
+    gl.uniform1f(p.u('MIR'), mirror);
+    gl.uniform1f(p.u('T'), clock % 600);
+    gl.uniform3f(p.u('EYE'), eye[0], eye[1], mirror ? 2 * this.glass - eye[2] : eye[2]);
+    gl.uniform4fv(p.u('DZ'), this.distance(mirror ? 0 : 1 / t.w));
+    gl.uniform1i(p.u('DEP'), 7);
+    const hover = battle.tasks.has(battle.hovered) ? spots[battle.hovered] : null;
+    if (p.u('WV')) gl.uniform4fv(p.u('WV'), [0, 1, 2].flatMap((i) => (battle.waves[i] ? [battle.waves[i].x, battle.waves[i].y, battle.waves[i].r, battle.waves[i].k] : [0, 0, 9, 0])));
+    gl.uniform4f(p.u('HV'), hover?.x ?? 9, hover?.y ?? 9, hover ? fortSize(battle.tasks.get(battle.hovered)!.level, battle.hovered) * 2.1 : 0, hover ? 1 : 0);
+    return p;
+  }
+
+  /** The two numbers that make a distance out of a depth */
+  private distance(read: number): [number, number, number, number] {
+    const [far, near] = [this.room.P[2], this.room.P[3]];
+    const i = [0, 1, 2].reduce((a, b) => (Math.abs(near[b]) > Math.abs(near[a]) ? b : a));
+    const a = far[i] / near[i];
+    return [a, far[3] - a * near[3], read, 0];
+  }
+
+  private useLit(p: Program, battle: Battle, t: Target, mirror: 0 | 1) {
+    const gl = this.gl;
+    this.use(p, battle, t, mirror);
+    gl.uniform1i(p.u('SDW'), 1);
+    gl.uniform4f(p.u('LB'), ...this.lightBox);
+    gl.uniform1i(p.u('MAP'), 0);
+    gl.uniform4fv(p.u('PL'), this.effects.lights);
+    gl.uniform3fv(p.u('PC'), this.effects.lightColours);
+    gl.uniform1i(p.u('PN'), this.effects.lit);
+    return p;
+  }
+
+  /** Everything solid: the land, what stands on it, and who drives there */
+  private solid(battle: Battle, placed: Placed[], t: Target, mirror: 0 | 1) {
+    const gl = this.gl;
+    const { land, unit, thing } = this.programs;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.frame);
     gl.viewport(0, 0, t.w, t.h);
     gl.clearColor(0, 0, 0, 0);
@@ -686,89 +888,102 @@ export class WarRoomRenderer {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    const hover = battle.tasks.has(battle.hovered) ? spots[battle.hovered] : null;
-    const waves = [0, 1, 2].flatMap((i) => {
-      const w = battle.waves[i];
-      return w ? [w.x, w.y, w.r, w.k] : [0, 0, 9, 0];
-    });
-    const use = (p: Program) => {
-      gl.useProgram(p.program);
-      gl.uniformMatrix4fv(p.u('P'), false, columns(ROOMS[this.format].P));
-      gl.uniform4f(p.u('V'), ...this.view);
-      gl.uniform4f(p.u('BX'), ...this.box);
-      gl.uniform4f(p.u('FO'), cam.x, cam.y, cam.z, cam.zoom);
-      gl.uniform2f(p.u('RO'), Math.cos(cam.turn), Math.sin(cam.turn));
-      gl.uniform4f(p.u('TB'), this.map, this.glass, this.glass + 0.012, this.glass + TOP);
-      gl.uniform1f(p.u('MIR'), mirror);
-      gl.uniform1f(p.u('T'), clock % 600);
-      gl.uniform3f(p.u('EYE'), eye[0], eye[1], mirror ? 2 * this.glass - eye[2] : eye[2]);
-      gl.uniform4fv(p.u('WV'), waves);
-      gl.uniform4f(p.u('HV'), hover?.x ?? 9, hover?.y ?? 9, hover ? fortSize(battle.tasks.get(battle.hovered)!.level, battle.hovered) * 2.1 : 0, hover ? 1 : 0);
-      return p;
-    };
-
-    const useLit = (p: Program) => {
-      use(p);
-      gl.uniform1i(p.u('SDW'), 1);
-      gl.uniform4f(p.u('LB'), ...this.lightBox);
-      return p;
-    };
-    this.bind(1, this.shadow.texture);
-    this.bind(2, this.tracks.texture);
-
-    let p = useLit(land);
     this.bind(0, this.ground);
-    gl.uniform1i(p.u('TRK'), 2);
-    gl.uniform1i(p.u('MAP'), 0);
-    gl.uniform1f(p.u('SW'), (clock * 0.55) % (Math.PI * 2));
-    gl.bindVertexArray(this.landMesh!.array);
-    gl.drawElements(gl.TRIANGLES, this.landMesh!.count, gl.UNSIGNED_INT, 0);
+    this.bind(1, this.shadow!.texture);
+    this.bind(2, this.tracks.texture);
+    const { grounds, skins } = this.units!;
+    [...grounds, ...skins].forEach((a, i) => this.bindArray(3 + i, a));
+    this.bind(7, null);
 
-    // the ground gets darker under a machine, and a little under one that flies
-    p = use(spot);
-    // in front of the ground it lies on, but behind a hill that hides the machine
-    gl.depthMask(false);
-    gl.enable(gl.POLYGON_OFFSET_FILL);
-    gl.polygonOffset(-2, -600);
-    gl.enable(gl.BLEND);
-    gl.blendFuncSeparate(gl.ZERO, gl.SRC_COLOR, gl.ZERO, gl.ONE);
-    gl.bindVertexArray(this.none);
-    for (const squad of battle.squads.values()) {
-      gl.uniform1f(p.u('K'), 0.85 - 0.55 * squad.air);
-      const size = this.machine(battle) * CREWS[squad.kind].size;
-      for (const q of squad.tanks) {
-        gl.uniform4f(p.u('AT'), q.x, q.y, q.z - squad.air * CREWS[squad.kind].air, size);
-        gl.uniform4f(p.u('TU'), Math.cos(q.heading), Math.sin(q.heading), 0, 0);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      }
-    }
-    gl.disable(gl.BLEND);
-    gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.depthMask(true);
-
-    p = useLit(tree);
-    gl.uniform1i(p.u('MAP'), 0);
-    gl.bindVertexArray(this.trees!.array);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, S.TREE_CORNERS, this.trees!.count);
-
-    p = useLit(unit);
+    // what stands on the land first: then the ground behind it costs nothing
+    let p = this.useLit(unit, battle, t, mirror);
+    gl.uniform1i(p.u('SKC'), 5);
+    gl.uniform1i(p.u('SKN'), 6);
     gl.bindVertexArray(this.units!.array);
-    this.bind(0, this.units!.shade);
-    gl.uniform1i(p.u('AO'), 0);
     for (const one of placed) {
       if (one.slot < 0) gl.uniform4f(p.u('ST'), 0, 0, 0, 1);
       else gl.uniform4fv(p.u('ST'), this.stat, one.slot * 4, 4);
       gl.uniform4f(p.u('TC'), ...one.colour, one.slot < 0 ? 1 : 0);
       gl.uniform1f(p.u('TOP'), one.slot < 0 ? 1 : one.model.height);
+      gl.uniform1f(p.u('LY'), one.model.layer);
       this.put(p, one);
     }
+    p = this.useLit(thing, battle, t, mirror);
+    gl.uniform1i(p.u('SKC'), 5);
+    gl.uniform1i(p.u('SKN'), 6);
+    gl.uniform4f(p.u('ST'), 0, 0, 0, 1);
+    gl.uniform4f(p.u('TC'), 0, 0, 0, 2);
+    // the image in the glass is blurred; while the model needs the card it shows the bases and machines only
+    if (!mirror || this.samples > 2) this.drawThings(p, battle, mirror === 1, (name) => mirror === 1 && !name.startsWith('pine') && !name.startsWith('crystal'));
 
-    // from here on everything is light: it adds up
+    p = this.useLit(land, battle, t, mirror);
+    gl.uniform1i(p.u('TRK'), 2);
+    gl.uniform1i(p.u('GC'), 3);
+    gl.uniform1i(p.u('GN'), 4);
+    gl.uniform1f(p.u('SW'), (battle.clock * 0.55) % (Math.PI * 2));
+    gl.bindVertexArray(this.landMesh!.array);
+    gl.drawElements(gl.TRIANGLES, this.landMesh!.count, gl.UNSIGNED_INT, 0);
+  }
+
+  /** Corners and the feet of things are darker. What comes out is the picture that light and smoke are drawn on */
+  private darken(battle: Battle, from: Target, open: Target, to: Target) {
+    const gl = this.gl;
+    const { open: p, shade: q } = this.programs;
+    const { P, eye } = this.room;
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    this.bind(0, from.texture);
+    this.bind(7, from.depth);
+    const strong = this.samples > 2 ? 1 : 0;
+    if (strong) {
+      // from this part of the screen back to the room: what place() in the shaders does, the other way round
+      const [vx, vy, vw, vh] = this.view;
+      const [bx, by, bw, bh] = this.box;
+      const row = (r: readonly number[], k: number, o: number) => r.map((v, i) => v * k + P[3][i] * o);
+      const there = [row(P[0], 1 / (vw * bw), (((0.5 - vx) / vw - bx) / bw) * 2 - 1), row(P[1], 1 / (vh * bh), 1 - 2 * (((0.5 - vy) / vh - by) / bh)), [...P[2]], [...P[3]]];
+      gl.useProgram(p.program);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, open.frame);
+      gl.viewport(0, 0, open.w, open.h);
+      gl.uniform1i(p.u('DEP'), 7);
+      gl.uniformMatrix4fv(p.u('INV'), false, columns(invert(there)));
+      gl.uniform2f(p.u('R'), open.w, open.h);
+      gl.uniform3f(p.u('EYE'), ...eye);
+      gl.uniform1f(p.u('REACH'), 0.02 * battle.camera.zoom * this.map);
+      this.triangle();
+    }
+    gl.useProgram(q.program);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame);
+    gl.viewport(0, 0, to.w, to.h);
+    this.bind(1, open.texture);
+    gl.uniform1i(q.u('A'), 0);
+    gl.uniform1i(q.u('B1'), 1);
+    gl.uniform1i(q.u('DEP'), 7);
+    gl.uniform4fv(q.u('DZ'), this.distance(1));
+    gl.uniform2f(q.u('R'), to.w, to.h);
+    gl.uniform1f(q.u('K'), strong);
+    this.triangle();
+  }
+
+  /** Shields, fire, smoke, sparks and letters. Light adds up (its alpha is 0), smoke covers what is behind it */
+  private shine(battle: Battle, t: Target, mirror: 0 | 1) {
+    const gl = this.gl;
+    const { shot, dome, ray, dust, film, spark, trail } = this.programs;
+    const { camera: cam, clock } = battle;
+    const aspect = t.w / t.h;
+    const use = (p: Program) => this.use(p, battle, t, mirror);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.frame);
+    gl.viewport(0, 0, t.w, t.h);
+    // the picture has no depth of its own, its shaders look it up; the image in the glass has one
+    if (mirror) gl.enable(gl.DEPTH_TEST);
+    else {
+      gl.disable(gl.DEPTH_TEST);
+      this.bind(7, this.holo!.smooth.depth);
+    }
     gl.depthMask(false);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(this.none);
+    let p = dome;
     if (battle.shields.size) p = use(dome);
     for (const [slot, s] of battle.shields) {
       if (s.k < 0.01) continue;
@@ -796,31 +1011,6 @@ export class WarRoomRenderer {
       gl.uniform1f(p.u('PX'), Math.max(1, t.h / 520));
       gl.drawArrays(gl.POINTS, 0, S.DUST_COUNT);
     }
-    // smoke over a lost base and over one whose shield wears down, and the fire in which one falls
-    p = use(smoke);
-    gl.uniform1f(p.u('PX'), Math.max(1.5, t.h / 380));
-    const cloud = (slot: number, level: number, wide: number, colour: Vec3, soft: 0 | 1, speed = 1) => {
-      const at = spots[slot];
-      const u = fortSize(level, slot);
-      gl.uniform4f(p.u('AT'), at.x, at.y, at.z + u * (speed > 1 ? 0.1 : 0.3), u * wide);
-      gl.uniform3fv(p.u('SC'), colour);
-      gl.uniform2f(p.u('SF'), soft, speed);
-      gl.drawArrays(gl.POINTS, 0, S.SMOKE_COUNT);
-    };
-    for (const [slot, task] of battle.tasks) {
-      const shield = battle.shields.get(slot);
-      // one that is still going up is not worn
-      const worn = shield && !shield.bad && shield.to > 0 ? clamp((0.92 - Math.max(shield.k, shield.to)) * 1.6) : 0;
-      if (task.phase === 'lost') cloud(slot, task.level, 1.6, [0.55, 0.22, 0.18], 1);
-      else if (worn > 0) cloud(slot, task.level, 1.2, [0.42 * worn, 0.27 * worn, 0.16 * worn], 1);
-    }
-    for (const r of battle.rays) {
-      const level = battle.tasks.get(r.slot)?.level;
-      const heat = clamp((2.6 - r.t) / 2.2) * clamp(r.t * 9);
-      if (level === undefined || heat <= 0) continue;
-      cloud(r.slot, level, 1.5, [7 * heat, 3.4 * heat, 1.1 * heat], 1, 6);
-      cloud(r.slot, level, 2.3, [5 * heat, 2.6 * heat, 0.9 * heat], 0, 5);
-    }
     // dust and exhaust of whoever drives
     p = use(trail);
     gl.uniform1f(p.u('PX'), t.h / 2);
@@ -833,15 +1023,34 @@ export class WarRoomRenderer {
         gl.uniform4f(p.u('TU'), Math.cos(q.heading), Math.sin(q.heading), 0, 0);
         for (const hot of squad.air > 0.35 ? [1] : [0, 1]) {
           gl.uniform1f(p.u('HOT'), hot);
-          gl.uniform3f(p.u('SC'), ...(hot ? [0.5 * speed, 0.2 * speed, 0.05 * speed] : [0.085 * speed, 0.062 * speed, 0.04 * speed]) as Vec3);
+          gl.uniform3f(p.u('SC'), ...(hot ? [0.5 * speed, 0.2 * speed, 0.05 * speed] : [0.16 * speed, 0.125 * speed, 0.09 * speed]) as Vec3);
           gl.drawArrays(gl.POINTS, 0, S.TRAIL_COUNT);
         }
       }
     }
+    const { sprites, count, bursts } = this.effects;
+    if (count) {
+      p = use(film);
+      this.bindArray(8, this.units!.films);
+      gl.uniform1i(p.u('FILM'), 8);
+      gl.uniform1f(p.u('ASP'), aspect);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.sprites.buffer);
+      if (mirror) gl.bufferSubData(gl.ARRAY_BUFFER, 0, sprites, 0, count * SPRITE_STRIDE);
+      gl.bindVertexArray(this.sprites.array);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+      gl.bindVertexArray(this.none);
+    }
+    if (bursts.length) p = use(spark);
+    for (const b of bursts) {
+      gl.uniform4f(p.u('AT'), b.x, b.y, b.z, b.size);
+      gl.uniform3f(p.u('AG'), clock - b.at, b.long, b.chance);
+      gl.uniform1f(p.u('ASP'), aspect);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, S.SPARKS);
+    }
     p = use(shot);
     gl.uniform1f(p.u('NOW'), clock);
     // light adds up: many letters at once are drawn darker, or they would melt into one white spot
-    gl.uniform1f(p.u('DIM'), Math.max(0.3, Math.min(1, 17 / Math.max(1, battle.inFlight))));
+    gl.uniform1f(p.u('DIM'), Math.max(0.2, Math.min(0.85, 12 / Math.max(1, battle.inFlight))));
     gl.uniform1f(p.u('SZ'), 0.5 * Math.min(1.2, cam.zoom / 2.1));
     gl.uniform1f(p.u('ASP'), aspect);
     gl.uniform3fv(p.u('SC'), SQUAD_COLOURS.flat());
@@ -886,7 +1095,7 @@ export class WarRoomRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[0].frame);
     gl.viewport(0, 0, this.width, this.height);
     const pictures: [string, WebGLTexture | null][] = [
-      ['A', base], ['B', holo], ['MAP', mask], ['HOLO', this.holo!.smooth.texture], ['MIRR', this.holo!.mirror.texture], ['WALL', this.wall],
+      ['A', base], ['B', holo], ['MAP', mask], ['HOLO', this.holo!.done.texture], ['MIRR', this.holo!.mirror.texture], ['WALL', this.wall],
     ];
     pictures.forEach(([name, t], i) => {
       this.bind(i, t);

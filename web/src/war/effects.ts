@@ -1,0 +1,178 @@
+/**
+ * Fire, smoke, flashes and what they leave in the ground. All of it follows what the battle
+ * reports: a shot that leaves, a shot that arrives, a base that falls, one that is lost, a shield
+ * that wears down. Nothing burns for show. No WebGL here, so it can be tested.
+ */
+import { type Battle, SHOT_STRIDE } from './battle';
+import { type Vec3, clamp, fortSize, spots } from './land';
+import { LIGHTS } from './surface';
+
+/** 12 numbers per sprite: place (3), size, age (0 to 1), film, chance, heat, colour of the smoke (3), how thick */
+export const SPRITE_STRIDE = 12;
+export const MAX_SPRITES = 160;
+/** The films: a blast, and a fire with its column of smoke */
+export const FILM = { blast: 0, plume: 1 } as const;
+
+interface Puff { x: number; y: number; z: number; size: number; at: number; long: number; chance: number; heat: number; thick: number; light: number }
+/** Sparks that fly out of a blast */
+export interface Burst { x: number; y: number; z: number; size: number; at: number; long: number; chance: number }
+/** A burnt place on the ground */
+export interface Scorch { x: number; y: number; size: number; k: number }
+interface Flash { x: number; y: number; z: number; k: number; colour: Vec3 }
+
+const SMOKE: Vec3 = [0.13, 0.118, 0.108];
+const SOOT: Vec3 = [0.13, 0.115, 0.105];
+const FIRE: Vec3 = [1, 0.46, 0.13];
+/** Blasts at a shield in one second, and how many at a time: a fast writer fires 400 letters a second */
+const PER_SECOND = 13;
+const AT_ONCE = 30;
+
+export class Effects {
+  readonly sprites = new Float32Array(MAX_SPRITES * SPRITE_STRIDE);
+  count = 0;
+  readonly lights = new Float32Array(LIGHTS * 4);
+  readonly lightColours = new Float32Array(LIGHTS * 3);
+  lit = 0;
+  bursts: Burst[] = [];
+  /** New burnt places since the renderer last looked */
+  scorches: Scorch[] = [];
+  private puffs: Puff[] = [];
+  private flashes: Flash[] = [];
+  private seen = 0;
+  private cuts = -1;
+  private next = 0;
+  /** Bases whose fall has been shown up to this moment of it */
+  private readonly falls = new Map<number, number>();
+  private seed = 9;
+
+  private chance() {
+    this.seed = (this.seed * 16807) % 2147483647;
+    return this.seed / 2147483647;
+  }
+
+  private blast(at: number, x: number, y: number, z: number, size: number, light: number, sparks = true) {
+    const long = 1.1 + size * 26 + this.chance() * 0.35;
+    this.puffs.push({ x, y, z, size, at, long, chance: this.chance(), heat: 1, thick: 0.95, light });
+    if (sparks) this.bursts.push({ x, y, z, size, at, long: 0.75 + this.chance() * 0.35, chance: this.chance() });
+  }
+
+  /** One step. Call it before the renderer empties battle.shots: every new shot flashes */
+  update(battle: Battle, dt: number) {
+    const now = battle.clock;
+    if (this.cuts !== battle.cuts) {
+      // another moment of the story: nothing of this one goes on burning
+      this.cuts = battle.cuts;
+      this.puffs = [];
+      this.bursts = [];
+      this.flashes = [];
+      this.scorches = [];
+      this.falls.clear();
+      this.seen = now;
+    }
+
+    // shots that leave: a flash at the barrel
+    for (const f of this.flashes) f.k *= Math.exp(-dt * 17);
+    this.flashes = this.flashes.filter((f) => f.k > 0.04);
+    if (!battle.calm) {
+      for (let i = Math.max(0, battle.shots.length - SHOT_STRIDE * 6); i < battle.shots.length; i += SHOT_STRIDE) {
+        const [x, y, z] = battle.shots.slice(i, i + 3);
+        const near = this.flashes.find((f) => Math.hypot(f.x - x, f.y - y) < 0.02);
+        if (near) Object.assign(near, { x, y, z, k: 1 });
+        else this.flashes.push({ x, y, z, k: 1, colour: FIRE });
+      }
+    }
+
+    // shots that arrive: a small blast on the shield, and now and then a burnt place under it
+    let latest = this.seen;
+    for (const [slot, shield] of battle.shields) {
+      const spot = spots[slot];
+      const u = fortSize(battle.tasks.get(slot)?.level ?? spot.level, slot);
+      for (const hit of shield.hits) {
+        if (hit.at <= this.seen) continue;
+        latest = Math.max(latest, hit.at);
+        if (battle.calm || now < this.next || this.puffs.length >= AT_ONCE) continue;
+        this.next = now + (0.5 + this.chance()) / PER_SECOND;
+        const r = u * 1.78;
+        const high = Math.max(0.12, hit.dir[2] * (0.3 + this.chance() * 0.9));
+        const [x, y, z] = [spot.x + hit.dir[0] * r, spot.y + hit.dir[1] * r, spot.z + high * u];
+        const size = u * (0.34 + 0.34 * this.chance() ** 2);
+        this.blast(now, x, y, z, size, 0.7, this.chance() < 0.55);
+        if (high < 0.45) this.scorches.push({ x, y, size: size * 0.8, k: 0.35 + 0.3 * this.chance() });
+      }
+    }
+    this.seen = latest;
+
+    // a base that falls goes up in a chain of blasts, one that is lost burns
+    const falling = new Set<number>();
+    for (const ray of battle.rays) {
+      falling.add(ray.slot);
+      const spot = spots[ray.slot];
+      const u = fortSize(battle.tasks.get(ray.slot)?.level ?? spot.level, ray.slot);
+      const before = this.falls.get(ray.slot) ?? 0;
+      this.falls.set(ray.slot, ray.t);
+      if (battle.calm) continue;
+      const n = 11;
+      for (let i = 0; i < n; i++) {
+        const when = i === 0 ? 0.001 : 0.1 + (i / n) ** 1.25 * 1.9;
+        if (when <= before || when > ray.t) continue;
+        const a = i * 2.4 + ray.slot;
+        const far = i === 0 ? 0 : u * (0.35 + 0.75 * this.chance());
+        const size = u * (i === 0 ? 1.6 : 0.5 + 0.6 * this.chance());
+        const [x, y] = [spot.x + Math.cos(a) * far, spot.y + Math.sin(a) * far * 0.8];
+        this.blast(now, x, y, spot.z + u * (i === 0 ? 0.08 : 0.35 * this.chance()), size, i === 0 ? 3.6 : 1.4);
+        this.scorches.push({ x, y, size: size * 1.05, k: 0.75 });
+      }
+    }
+    for (const slot of this.falls.keys()) if (!falling.has(slot)) this.falls.delete(slot);
+
+    this.puffs = this.puffs.filter((p) => now - p.at < p.long);
+    this.bursts = this.bursts.filter((b) => now - b.at < b.long);
+    this.collect(battle);
+  }
+
+  private collect(battle: Battle) {
+    const now = battle.clock;
+    const list: number[][] = [];
+    const lamps: { x: number; y: number; z: number; r: number; k: number; colour: Vec3 }[] = [];
+    for (const p of this.puffs) {
+      const age = (now - p.at) / p.long;
+      list.push([p.x, p.y, p.z, p.size, age, FILM.blast, p.chance, p.heat, ...SMOKE, p.thick * clamp((1 - age) * 2.2)]);
+      const glow = clamp(1 - age * 3.4) * clamp((now - p.at) * 40);
+      if (glow > 0.02) lamps.push({ x: p.x, y: p.y, z: p.z + p.size * 0.6, r: 0.05 + p.size * 4.2, k: p.light * glow * 4.2, colour: FIRE });
+    }
+    /** A fire that goes on: two films, half a round apart, that take turns */
+    const plume = (slot: number, size: number, thick: number, heat: number, dx: number, dy: number, colour: Vec3) => {
+      const spot = spots[slot];
+      for (const half of [0, 0.5]) {
+        const age = (now * 0.24 + slot * 0.37 + dx * 31 + half) % 1;
+        list.push([spot.x + dx, spot.y + dy, spot.z + 0.002, size, age, FILM.plume, (slot * 0.618 + half) % 1, heat, ...colour, thick * (1 - Math.abs(age * 2 - 1)) ** 0.7]);
+      }
+      const flicker = battle.calm ? 1 : 0.8 + 0.2 * Math.sin(now * 11 + slot) * Math.sin(now * 7.3 + slot * 3);
+      if (heat > 0.05) lamps.push({ x: spot.x + dx, y: spot.y + dy, z: spot.z + size * 0.5, r: size * 4.5, k: heat * 2.6 * flicker, colour: FIRE });
+    };
+    for (const [slot, task] of battle.tasks) {
+      const u = fortSize(task.level, slot);
+      const shield = battle.shields.get(slot);
+      const gone = battle.places[slot].lost;
+      // one that is still going up is not worn. A worn one smokes, only a lost one is in flames
+      const worn = shield && !shield.bad && shield.to > 0 ? clamp((0.9 - Math.max(shield.k, shield.to)) * 1.7) : 0;
+      if (gone > 0.05) {
+        plume(slot, u * 1.35, gone, gone * 0.95, -u * 0.25, u * 0.1, SOOT);
+        plume(slot, u * 0.85, gone * 0.9, gone * 0.85, u * 0.45, -u * 0.35, SOOT);
+      } else if (worn > 0.02) plume(slot, u * (0.32 + 0.34 * worn), worn * 0.7, 0, u * 0.3, -u * 0.1, SOOT);
+    }
+    for (const f of this.flashes) lamps.push({ x: f.x, y: f.y, z: f.z, r: 0.085, k: f.k * 3.2, colour: f.colour });
+
+    // from the back to the front: smoke hides what is behind it
+    list.sort((a, b) => b[1] - a[1]);
+    this.count = Math.min(MAX_SPRITES, list.length);
+    for (let i = 0; i < this.count; i++) this.sprites.set(list[i], i * SPRITE_STRIDE);
+    lamps.sort((a, b) => b.k * b.r - a.k * a.r);
+    this.lit = Math.min(LIGHTS, lamps.length);
+    for (let i = 0; i < this.lit; i++) {
+      const { x, y, z, r, k, colour } = lamps[i];
+      this.lights.set([x, y, z, r], i * 4);
+      this.lightColours.set(colour.map((c) => c * k), i * 3);
+    }
+  }
+}

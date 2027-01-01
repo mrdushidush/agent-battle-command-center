@@ -214,10 +214,10 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
     canvas.addEventListener('webglcontextlost', lost);
 
     Promise.all([loadTerrain(), document.fonts?.load('600 40px "JetBrains Mono"'), document.fonts?.load('700 40px "Orbitron"')])
-      .then(([{ land, trees }]) => {
+      .then(([{ land, things }]) => {
         if (stopped) return;
         renderer = new WarRoomRenderer(canvas);
-        renderer.setLand(land, trees);
+        renderer.setLand(land, things);
         renderer.loadModels().catch(stop);
         if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall, quality: QUALITY } });
       })

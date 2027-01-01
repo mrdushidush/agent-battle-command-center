@@ -7,5 +7,7 @@
 *.wav binary
 *.mp3 binary
 *.webp binary
+*.avif binary
+*.bin binary
 *.woff2 binary
 *.gguf binary

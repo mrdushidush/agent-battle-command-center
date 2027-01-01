@@ -34,6 +34,7 @@ fn kind(name: &str) -> &'static str {
         Some("json") => "application/json",
         Some("svg") => "image/svg+xml",
         Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
         Some("png") => "image/png",
         Some("woff2") => "font/woff2",
         Some("mp3") => "audio/mpeg",

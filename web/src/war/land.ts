@@ -47,7 +47,7 @@ const rimGap = (x: number, y: number) => {
 // ---------- the land's height, before roads and pads
 const coastY = (x: number) =>
   -0.420 + 0.026 * Math.sin(x * 6.4) + 0.016 * Math.sin(x * 14.0 + 0.7) + 0.012 * Math.sin(x * 2.6 - 0.5);
-const riverY = (x: number) => -0.015 + 0.155 * Math.sin(x * 2.35) + 0.048 * Math.sin(x * 5.4 + 1.1);
+export const riverY = (x: number) => -0.015 + 0.155 * Math.sin(x * 2.35) + 0.048 * Math.sin(x * 5.4 + 1.1);
 
 const lattice = (() => {
   let seed = 11;
@@ -211,6 +211,9 @@ export interface LandMesh {
   /** `LAND_STRIDE` numbers per corner */
   vertices: Float32Array;
   indices: Uint32Array;
+  /** The corners lie in rows from front to back, each one as wide as the land is there */
+  columns: number;
+  rows: number;
 }
 
 /** The land goes on behind the rim of the table, so that the camera never runs off it */
@@ -384,7 +387,7 @@ export function buildLand(): LandMesh {
       }
     }
   }
-  return { vertices, indices };
+  return { vertices, indices, columns: COLS, rows: ROWS };
 }
 
 // ---------- trees
