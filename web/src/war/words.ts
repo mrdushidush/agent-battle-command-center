@@ -17,6 +17,10 @@ const BATTLE = {
   all: 'All targets',
   none: 'No targets yet',
   first: 'Give an order and its bases go up here.',
+  plans: 'The CTO makes a plan',
+  plan: 'The plan is ready',
+  asks: 'The CTO has a question',
+  soon: 'The bases go up here when you start it.',
   overview: 'Show the whole land',
 };
 
@@ -32,6 +36,7 @@ const PLAIN: typeof BATTLE = {
   all: 'All tasks',
   none: 'No tasks yet',
   first: 'Give an order and its tasks show up here.',
+  soon: 'The tasks show up here when you start it.',
   overview: 'Show all tasks',
 };
 

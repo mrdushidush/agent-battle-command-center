@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isReady, isRunning, latest, results } from './log/campaign';
-import { saying } from './log/moment';
+import { STAY, justEnded, saying, waitsForAnswer } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
 import { BarButton, Drop, Now } from './ui/Bar';
@@ -19,7 +19,7 @@ import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
 import { WarRoom } from './war/WarRoom';
 import { battle } from './war/table';
-import { speakPlain } from './war/words';
+import { speakPlain, word } from './war/words';
 
 /** What can hang under the bar, one at a time */
 type Hanging = 'project' | 'tasks' | 'model' | 'reviewer' | 'more';
@@ -72,6 +72,7 @@ export function App() {
     feedOf,
   );
   const planning = status.running || replaying ? orders.find((o) => o.state === 'planning') : undefined;
+  const open = waitsForAnswer(orders);
   useEffect(() => {
     if (replaying) document.title = 'Replay · ABCC';
     else document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
@@ -100,7 +101,7 @@ export function App() {
     setCounting(false);
     setHanging(null);
   };
-  const open = (id: number) => {
+  const openResult = (id: number) => {
     look(id);
     close();
     setReading(id);
@@ -122,8 +123,17 @@ export function App() {
   // while the CTO plans there is something to watch, and nothing to decide
   const beside = !replaying && !running && status.running && order?.state === 'planning' ? order : undefined;
   const large = !replaying && (read ?? (beside ? null : order) ?? (counting ? 'statistics' : null));
+  // the base has just fallen: nobody should have to look away from that
+  const [, again] = useState(0);
+  const ended = running || replaying ? undefined : justEnded(tasks, Date.now());
+  const until = ended?.finishedAt ?? null;
+  useEffect(() => {
+    if (until === null) return;
+    const timer = setTimeout(() => again((n) => n + 1), Math.max(0, until + STAY - Date.now()) + 20);
+    return () => clearTimeout(timer);
+  }, [until]);
   // the feed follows the run, unless somebody picked a task
-  const shown = tasks.find((t) => t.id === selected) ?? running ?? (replaying ? latest(tasks, feedOf) : undefined);
+  const shown = tasks.find((t) => t.id === selected) ?? running ?? ended ?? (replaying ? latest(tasks, feedOf) : undefined);
   const busy = !!shown || status.running || replaying;
   const desk = connected && !asked && !large && (ordering === 'new' || !busy);
   const quiet = !!asked || !!large || desk;
@@ -141,7 +151,7 @@ export function App() {
       close();
       look(id);
     },
-    onResult: open,
+    onResult: openResult,
     onOrder: turnTo,
     onChecks: () => setHanging('project'),
   };
@@ -173,13 +183,14 @@ export function App() {
           </p>
         ) : live ? (
           <Now
-            of={saying({ running, planning, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
+            of={saying({ running, planning, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
             onLook={
-              running || planning
+              running || planning || open
                 ? () => {
+                    const about = planning ?? open;
                     close();
                     if (running) look(running.id);
-                    else if (planning) turnTo(planning.id);
+                    else if (about) turnTo(about.id);
                   }
                 : undefined
             }
@@ -271,7 +282,7 @@ export function App() {
       )}
 
       {!quiet && (beside ?? shown) && (
-        <div className={`pointer-events-none absolute bottom-4 left-4 z-10 flex w-[min(26rem,calc(100%-2rem))] flex-col justify-end gap-2 *:pointer-events-auto ${replaying ? 'top-[30%]' : 'top-[36%]'}`}>
+        <div className="pointer-events-none absolute bottom-4 left-4 top-[36%] z-10 flex w-[min(26rem,calc(100%-2rem))] flex-col justify-end gap-2 *:pointer-events-auto">
           {running && !replaying && hints.hint('battle')}
           {beside && <OrderPanel key={beside.id} order={beside} beside onClose={() => setOrdering(null)} />}
           {!beside && shown && (
@@ -279,7 +290,7 @@ export function App() {
               task={shown}
               other={running && running.id !== shown.id ? running : undefined}
               onOther={() => running && look(running.id)}
-              onResult={() => open(shown.id)}
+              onResult={() => openResult(shown.id)}
               onClose={selected !== null && !replaying ? () => look(running?.id ?? null) : undefined}
             />
           )}
@@ -298,7 +309,7 @@ export function App() {
       {asked && <Question key={asked.asks?.seq} task={asked} mine hint={hints.hint('question')} />}
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
       {!asked && order && !beside && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
-      {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => open(nextReady.id))} />}
+      {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => openResult(nextReady.id))} />}
       {replaying && <ReplayBar />}
     </main>
   );

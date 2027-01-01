@@ -32,6 +32,8 @@ export interface WallTask {
 export interface WallBoard {
   kind: 'board';
   tasks: WarTask[];
+  /** How far an order is that has no tasks yet */
+  order?: 'plans' | 'asks' | 'plan';
 }
 
 export const phaseLook: Record<Phase, { colour: string }> = {
@@ -101,7 +103,7 @@ export function drawWall(canvas: HTMLCanvasElement, content: WallTask | WallBoar
   c.fillRect(0, 0, WALL_WIDTH, WALL_HEIGHT);
   c.textBaseline = 'alphabetic';
   c.textAlign = 'left';
-  return content.kind === 'task' ? drawTask(c, content, height) : drawBoard(c, content.tasks, height);
+  return content.kind === 'task' ? drawTask(c, content, height) : drawBoard(c, content, height);
 }
 
 const SIDE = 1400;
@@ -182,14 +184,14 @@ function drawTask(c: CanvasRenderingContext2D, { task, script, agent, model, sec
   return task.phase === 'taken' || task.phase === 'lost' ? 0.34 : bright;
 }
 
-function drawBoard(c: CanvasRenderingContext2D, tasks: WarTask[], height: number) {
+function drawBoard(c: CanvasRenderingContext2D, { tasks, order }: WallBoard, height: number) {
   c.font = `700 44px ${DISPLAY}`;
   c.fillStyle = '#ffc98a';
-  c.fillText(word(tasks.length ? 'all' : 'none'), 120, 74);
+  c.fillText(word(tasks.length ? 'all' : (order ?? 'none')), 120, 74);
   if (!tasks.length) {
     c.font = `500 34px ${MONO}`;
     c.fillStyle = '#6f95a8';
-    c.fillText(word('first'), 120, 140);
+    c.fillText(word(order ? 'soon' : 'first'), 120, 140);
     return 0.16;
   }
   const count = (...p: Phase[]) => tasks.filter((t) => p.includes(t.phase)).length;

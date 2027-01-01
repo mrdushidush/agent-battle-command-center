@@ -138,7 +138,7 @@ export function ProjectPanel({ path, checks, status, onChecks }: { path: string;
         {known && known.known.length > 0 && <Paths paths={known.known} disabled={disabled} onOpen={(p) => void go({ open: { path: p } })} />}
         {known && known.beside.length > 0 && (
           <details>
-            <summary className="cursor-pointer text-gray-100">
+            <summary className="cursor-pointer text-gray-100 break-all">
               {known.beside.length} more in {known.folder}
             </summary>
             <div className="mt-1">
@@ -171,7 +171,7 @@ export function ProjectPanel({ path, checks, status, onChecks }: { path: string;
         >
           <div className="flex gap-2">
             <input aria-label="Name" className={INPUT} value={name} placeholder="Name, like my-app" onChange={(e) => setName(e.target.value)} />
-            <select aria-label="Kind" className={`${INPUT} w-32!`} value={kind} onChange={(e) => setKind(e.target.value)}>
+            <select aria-label="Kind" className={`${INPUT} w-36!`} value={kind} onChange={(e) => setKind(e.target.value)}>
               {KINDS.map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}

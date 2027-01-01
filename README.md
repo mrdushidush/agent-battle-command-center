@@ -18,7 +18,7 @@ ABCC is one program. No Docker, no database server, no account. The model runs i
 
 | The plan | The result | The statistics |
 |---|---|---|
-| ![The CTO's plan with two tasks, and the button that starts them](docs/images/plan.jpg) | ![The checks, what the reviewer said, and the change line by line](docs/images/result.jpg) | ![Won and lost by level and by model, and the orders to watch again](docs/images/statistics.jpg) |
+| ![The CTO's plan, and the button that starts it](docs/images/plan.jpg) | ![The checks, what the reviewer said, and the change line by line](docs/images/result.jpg) | ![Won and lost by level and by model, and the orders to watch again](docs/images/statistics.jpg) |
 
 Every order can be watched again like a film. 96 radio voices comment on the battle, and one switch turns off all sound. If "under attack" is not your language, another switch says "in work".
 

@@ -55,6 +55,11 @@ All major changes are written down here, the newest version first.
   - **A stopped task is not a lost one.** It has no base, and the wall doesn't count it. Before, the wall said "3 lost" where the page said none.
   - **Four hints for somebody new,** each at the moment when it helps: the first order, the first battle, the first command that waits, the first result. They can be closed one by one or all at once, and switched on again under More.
   - **The crew asks in plain words.** "The structural rung refused this change" is now "The change cannot be used as it is."
+  - **The land stays in sight while the CTO plans.** Its questions and its report stand beside the land, in the place of the feed, and its helicopters fly along the road. The page turns dark again when there is something to decide.
+  - **A base burns when it falls,** and smoke rises from one whose shield wears down. Drawing takes 3.0 to 3.3 ms per picture at 3440x1440 on an RTX 5060 Ti.
+  - **The page stays with a base for five seconds after it falls,** with the button to the result beside it. Before, the order box covered it after half a second.
+  - **Tried live as a new user** with Qwen 3.6: two new projects, the model loaded through the page, two plans, two battles, both won with the first try. In both the crew asked before `cargo run`. What that showed and is fixed: the bar said "The crew is free" while a plan waited for an answer, the wall asked for an order while the CTO was planning one, and a long folder name pushed the project panel too wide.
+  - **Found by Grok in the new page and fixed:** "Give an order" did nothing while a command waited; the question about a command didn't get the keyboard; the feed line of a refused task showed the closing words and not what the check had said; a comment described a sentence that was gone. Left as it is, on purpose: there is no Pause while a command waits, because the task stands still anyway. Six findings, four of them real. One was a false alarm: the review script had left out the picture file of the models and didn't say so. It does now.
 - **Gone with step 10:** the TypeScript API, the Python agents, Postgres, Redis, the 2D map, cards, isometric view, three.js, the CTO chat, and the old benchmark scripts.
 
 ---

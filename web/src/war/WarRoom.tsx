@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { waitsForAnswer } from '../log/moment';
 import { clock, current, onCut, onNews } from '../log/store';
 import { CREW } from './board';
 import { SHOT_COLOURS } from './battle';
@@ -86,7 +87,10 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
 
     const wallContent = (): WallTask | WallBoard => {
       const task = battle.tasks.get(battle.focus);
-      if (!task) return { kind: 'board', tasks: [...battle.tasks.values()] };
+      if (!task) {
+        const open = waitsForAnswer(current().orders);
+        return { kind: 'board', tasks: [...battle.tasks.values()], order: battle.planning ? 'plans' : open && (open.state === 'asks' ? 'asks' : 'plan') };
+      }
       const view = current().tasks.find((t) => String(t.id) === task.id);
       return {
         kind: 'task',
@@ -128,7 +132,7 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
         // the wall screen: smoothly while code is written, otherwise once a second
         const content = wallContent();
         const rows = renderer.wallHeight;
-        const key = word('all') + rows + (content.kind === 'task' ? `${content.task.id}${content.task.phase}${content.script?.fired ?? ''}${Math.floor(content.seconds)}${content.wrote}` : `board${battle.revision}${content.tasks.map((t) => t.phase).join()}`);
+        const key = word('all') + rows + (content.kind === 'task' ? `${content.task.id}${content.task.phase}${content.script?.fired ?? ''}${Math.floor(content.seconds)}${content.wrote}` : `board${battle.revision}${content.order ?? ''}${content.tasks.map((t) => t.phase).join()}`);
         if (key !== wallKey && battle.clock - wallAt > 1 / 15) {
           wallKey = key;
           wallAt = battle.clock;

@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { OrderView, TaskView } from '../src/log/campaign';
 import type { Status } from '../src/log/events';
-import { saying } from '../src/log/moment';
+import { STAY, justEnded, saying, waitsForAnswer } from '../src/log/moment';
 import { firstSentence, forYou } from '../src/ui/Desk';
 import { seenHints } from '../src/ui/Hints';
 
 const status = (now: Partial<Status> = {}) => ({ running: false, loading: null, reviewing: [], ...now }) as unknown as Status;
 const task = (now: Partial<TaskView>) => ({ id: 1, state: 'engaged', phase: 'change', wrote: '', asks: null, startedAt: 5, ...now }) as TaskView;
 const order = (state: OrderView['state']) => ({ id: 1, state }) as OrderView;
-const say = (now: Partial<Parameters<typeof saying>[0]>) => saying({ running: undefined, planning: undefined, status: status(), loading: null, ...now });
+const say = (now: Partial<Parameters<typeof saying>[0]>) => saying({ running: undefined, planning: undefined, open: undefined, ended: null, status: status(), loading: null, ...now });
 
 describe('the line in the bar', () => {
   it('puts a question before everything else', () => {
@@ -30,6 +30,23 @@ describe('the line in the bar', () => {
     expect(say({ status: status({ reviewing: [{ mission: 1, task: 1, by: 'Grok' }] }) }).text).toBe('Grok reads the result');
     expect(say({}).text).toBe('The crew is free');
   });
+
+  it('never calls the crew free while an order waits for an answer', () => {
+    expect(say({ open: order('planned') })).toMatchObject({ tone: 'ask', text: 'A plan waits for your answer' });
+    expect(say({ open: order('asks') })).toMatchObject({ tone: 'ask', text: 'The CTO has a question for you' });
+    expect(say({ open: order('planned'), running: task({}) }).who).toBe('coder');
+    expect(say({ open: order('planned'), ended: 'Won' }).text).toBe('Won');
+    expect(waitsForAnswer([order('planning'), order('closed'), order('failed')])).toBeUndefined();
+  });
+});
+
+it('stays with a base that has just fallen, and with no other', () => {
+  const won = task({ state: 'accomplished', finishedAt: 1000, landed: '' });
+  expect(justEnded([won, task({ id: 2, state: 'queued', finishedAt: null })], 1000 + STAY - 1)).toBe(won);
+  expect(justEnded([won], 1000 + STAY)).toBeUndefined();
+  expect(justEnded([{ ...won, landed: 'abc' }], 1001)).toBeUndefined();
+  expect(justEnded([{ ...won, state: 'aborted' }], 1001)).toBeUndefined();
+  expect(justEnded([{ ...won, state: 'awaiting_orders' }], 1001)).toBeUndefined();
 });
 
 it('counts what only the operator can move on', () => {
