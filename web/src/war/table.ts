@@ -138,10 +138,12 @@ function feed(again = false) {
   // be fought again each time the page is opened.
   if (!live) return;
   const order = orderOnTable(tasks, orders, looked, watchedOrder());
-  mission = order;
   const ready = prepare(only ?? seedOf(order, allEvents()[0]?.at_ms ?? 0));
   battle.planning = ready && (status.running || replaying) && orders.some((o) => o.state === 'planning' && o.id === order);
-  if (!ready || (tasks === seen && !again)) return;
+  if (!ready) return;
+  // not before its land is there: until then the table shows the one before, and the wall tells about that
+  mission = order;
+  if (tasks === seen && !again) return;
   seen = tasks;
   // also the tasks that a replay has not come to yet: each has the same target all the time
   const all = present().tasks.filter((t) => t.order === order);

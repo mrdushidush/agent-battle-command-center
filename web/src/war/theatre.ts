@@ -166,14 +166,15 @@ const TOGETHER = 5000;
 /**
  * Gives every task of an order its target. The first ones lie outside, the last one of a plan is
  * the headquarters, and in between a harder task gets a larger building. Whatever comes later
- * gets a place that is still free, and nobody ever moves: so the same tasks in the same order
+ * gets a place that is still free, and whoever is in `kept` stays where it is. The same tasks
  * always get the same targets.
  */
-export function assignTargets(tasks: readonly Claim[], spots: readonly Pick<Spot, 'level' | 'depth'>[]): Map<string, number> {
-  const out = new Map<string, number>();
-  const free = spots.map((_, i) => i);
+export function assignTargets(tasks: readonly Claim[], spots: readonly Pick<Spot, 'level' | 'depth'>[], kept: ReadonlyMap<string, number> = new Map()): Map<string, number> {
+  const out = new Map([...kept].filter(([id]) => tasks.some((t) => t.id === id)));
+  const held = new Set(out.values());
+  const free = spots.map((_, i) => i).filter((i) => !held.has(i));
   const heart = spots.length - 1;
-  const sorted = [...tasks].sort((a, b) => Number(a.id) - Number(b.id) || a.createdAt - b.createdAt);
+  const sorted = tasks.filter((t) => !out.has(t.id)).sort((a, b) => Number(a.id) - Number(b.id) || a.createdAt - b.createdAt);
   const plans: Claim[][] = [];
   for (const t of sorted) {
     const last = plans[plans.length - 1];
@@ -182,7 +183,7 @@ export function assignTargets(tasks: readonly Claim[], spots: readonly Pick<Spot
   }
   plans.forEach((plan, round) => {
     let fresh = plan;
-    if (round === 0) {
+    if (round === 0 && free.includes(heart)) {
       out.set(plan[plan.length - 1].id, heart);
       free.splice(free.indexOf(heart), 1);
       fresh = plan.slice(0, -1);

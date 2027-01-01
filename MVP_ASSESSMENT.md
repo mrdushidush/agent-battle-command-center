@@ -95,6 +95,7 @@ All major changes are written down here, the newest version first.
   - **Still the log.** A gun falls silent when the phase before it is over, and the targets change colour with their tasks. Patrol trucks, steam and flags are scenery.
   - **Turn and tilt** with the right mouse button. Turning stays on the table. Tilting leads out of the room: the land fills the screen, from straight above down to just over the ground, and one button leads back. The camera never goes through a mountain.
   - **Lived in, after Grok's advice:** walls and roofs are worn and patched, paths are trodden where people would walk, wheels have left ruts, earth has gathered at the walls, woods grow in clumps, lamps are on, each landscape has its own sun, haze, clouds and things in the air.
+  - **Found by Grok and fixed:** after a change from one order to another with the same number of targets, nobody knew what to attack, and the squads stayed in their camp; a target could move when a task was added or rated later; while a new land was on its way, the wall showed the new title above the old tasks.
   - **What it costs:** the land of an order is worked out in the background in under a second. A picture takes 8 to 10 ms at 3440x1440 on an RTX 5060 Ti, as before.
 
 ---

@@ -155,6 +155,8 @@ export class Battle {
   private started = false;
   /** Which targets are taken by a task */
   private claimed = '';
+  /** Which target each task of the order has got */
+  private given: ReadonlyMap<string, number> = new Map();
   private coming: (Hit & { slot: number; over: Aim })[] = [];
   /** How often the story jumped to another moment */
   cuts = 0;
@@ -184,6 +186,8 @@ export class Battle {
     this.places = this.spots.map(untouched);
     this.beaten = new Float32Array(this.theatre.pieces.length);
     this.reached.clear();
+    this.claimed = '';
+    this.given = new Map();
     this.share([]);
   }
 
@@ -219,7 +223,10 @@ export class Battle {
    * a replay has not come to yet, so that each of them has the same target at every moment.
    */
   update(tasks: readonly WarTask[], agents: readonly WarAgent[], order: readonly WarTask[] = tasks) {
-    const slots = assignTargets(order, this.spots);
+    // as soon as somebody has begun, nobody moves any more, whatever is added or rated later
+    const begun = order.some((t) => t.startedAt !== null || t.agentId !== null);
+    const slots = assignTargets(order, this.spots, begun ? this.given : undefined);
+    this.given = slots;
     const claimed = [...slots.values()].sort((a, b) => a - b).join();
     if (claimed !== this.claimed) {
       this.claimed = claimed;

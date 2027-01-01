@@ -164,6 +164,13 @@ describe('which target a task gets', () => {
     expect(new Set(many.values()).size).toBe(spots.length);
   });
 
+  it('stays the same once the attack has begun, whatever is added or rated then', () => {
+    const before = assignTargets([task(1, 3, 0, false), task(2, 3, 0, false)], spots);
+    const after = assignTargets([task(1, 9), task(2, 1), task(3, 5, 2000), task(4, 5, 9000)], spots, before);
+    for (const [id, slot] of before) expect(after.get(id)).toBe(slot);
+    expect(new Set(after.values()).size).toBe(4);
+  });
+
   it('leaves no gun without a task that silences it', () => {
     each((t, name) => {
       const taken = [...assignTargets([1, 2, 3].map((i) => task(i, i * 3)), t.spots).values()];

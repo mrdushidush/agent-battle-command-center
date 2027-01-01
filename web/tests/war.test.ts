@@ -322,6 +322,31 @@ describe('the battle', () => {
     }
   });
 
+  it('attacks the next fortress too, when its only task has the same number of the target', () => {
+    const first = makeTheatre(4);
+    let second = makeTheatre(5);
+    while (second.spots.length !== first.spots.length) second = makeTheatre(second.seed + 1);
+    for (const theatre of [first, second]) {
+      battle.enter(theatre);
+      battle.update([war('1', 5, { phase: 'fighting', agentId: 'coder-01' })], [coder]);
+      run(9);
+      const slot = battle.slots.get('1')!;
+      const { target, guns } = { target: battle.spots[slot], guns: battle.under(slot) };
+      expect(battle.shields.get(slot)?.k).toBeGreaterThan(0.3);
+      expect(battle.squads.get('coder-01')!.s).toBeGreaterThan(0.3);
+      expect(guns.s).toBeLessThan(target.s); // it has something to break through first
+    }
+  });
+
+  it('keeps every target where it is when the operator adds a task in the middle of the battle', () => {
+    attack({ startedAt: 1 });
+    run(1);
+    const [one, two] = [battle.slots.get('1'), battle.slots.get('2')];
+    battle.update([war('1', 9, { phase: 'fighting', agentId: 'coder-01', startedAt: 1 }), war('2', 1), war('3', 4)], [coder]);
+    expect([battle.slots.get('1'), battle.slots.get('2')]).toEqual([one, two]);
+    expect(battle.slots.size).toBe(3);
+  });
+
   it('breaks through from the outside in: outposts, then the wall, then the target', () => {
     const only = (over: Partial<WarTask>) => battle.update([war('1', 5, over)], [coder, { id: 'scout', name: 'Scout', kind: 'scout' }, { id: 'qa', name: 'QA', kind: 'qa' }]);
     const at = () => battle.under(battle.slots.get('1')!);
