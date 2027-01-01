@@ -127,12 +127,14 @@ impl Runner {
 
     fn start_with(&self, mut now: MutexGuard<'_, Now>) -> Result<(), AppError> {
         let inner = &self.0;
-        now.rests = false;
         if now.doing == Doing::Running {
+            now.rests = false;
             now.again = true;
             return Ok(());
         }
         let lock = inner.free(&now)?;
+        // Not before: a Start that was refused changes nothing.
+        now.rests = false;
         now.doing = Doing::Running;
         now.again = false;
         inner.live.status(Status {
