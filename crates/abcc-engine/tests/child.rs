@@ -195,6 +195,35 @@ fn the_operators_environment_does_not_reach_the_child() {
     assert!(!dumped.iter().any(|k| k == "CARGO_MANIFEST_DIR"));
 }
 
+/// cargo takes a compiler for each core, and beside a loaded model that can be
+/// all the memory there is. Whoever has said a number keeps it.
+#[test]
+fn a_child_builds_with_few_compilers_unless_the_operator_said_how_many() {
+    const JOBS: &str = "CARGO_BUILD_JOBS";
+    let told = |cwd: &Path| {
+        let child = ToolChild::spawn(&dump_env(cwd)).expect("spawn").finish();
+        let out = child.stdout.clone();
+        out.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| *k == JOBS)
+            .map(|(_, v)| v.trim().to_owned())
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let here = told(dir.path());
+    if let Ok(said) = std::env::var(JOBS) {
+        assert_eq!(here.as_deref(), Some(said.as_str()));
+        return;
+    }
+    if let Some(few) = here {
+        let few: usize = few.parse().expect("a number");
+        assert!((1..=4).contains(&few), "{few}");
+    }
+    fs::create_dir(dir.path().join(".cargo")).expect("folder");
+    let config = dir.path().join(".cargo/config.toml");
+    fs::write(config, "[build]\njobs = 1\n").expect("write");
+    assert_eq!(told(dir.path()), None, "the file would be overruled");
+}
+
 /// The allowlist is data in one const, so growing it is a visible edit rather
 /// than a side effect of making something work.
 #[test]

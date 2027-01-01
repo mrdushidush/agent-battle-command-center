@@ -87,6 +87,10 @@ loads it again when they have changed, and also when somebody loaded it for more
 than one job at a time. Runs in a terminal go the same way, with the same
 settings; what you type behind the command counts more.
 
+A model takes a lot of memory, and so does building a large Rust project. ABCC
+therefore lets `cargo` use four compilers at most. With plenty of memory you can
+raise that: set `CARGO_BUILD_JOBS`, or `jobs` in your cargo configuration.
+
 ⚠ **`lms ps` is the truth about whether a model is loaded**, and the answer
 changes without warning — the port and the API key move on every `lms load`. A
 recorded load state is not evidence. Check it, do not remember it.

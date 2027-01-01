@@ -164,7 +164,38 @@ pub const ENV_ALLOWLIST: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
+    JOBS,
 ];
+
+/// How many compilers and linkers cargo starts at once.
+const JOBS: &str = "CARGO_BUILD_JOBS";
+
+/// The most of them beside a loaded model, when nobody has said how many.
+///
+/// 2027-01-01: cargo takes one for each core. Twelve linkers with 1.2 GB each
+/// beside a model that holds 10 GB of 32 took the last of the memory, and the
+/// whole computer got slow. Most builds here are of one crate and don't notice.
+const MOST_JOBS: usize = 4;
+
+/// What [`JOBS`] is for a child, or `None` where the operator has decided it: in
+/// the variable, which is on the list, or in a file that it would overrule.
+fn jobs(cwd: &Path) -> Option<String> {
+    if std::env::var_os(JOBS).is_some() {
+        return None;
+    }
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| {
+        let user = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+        Some(PathBuf::from(user).join(".cargo"))
+    });
+    let said = home
+        .into_iter()
+        .chain(cwd.ancestors().map(|at| at.join(".cargo")))
+        .filter_map(|at| std::fs::read_to_string(at.join("config.toml")).ok())
+        .any(|text| text.lines().any(|l| l.trim_start().starts_with("jobs")));
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    (!said).then(|| cores.min(MOST_JOBS).to_string())
+}
 
 /// What to run, where, and for how long.
 #[derive(Debug, Clone)]
@@ -517,6 +548,9 @@ fn prepare(command: &mut Command, spec: &Spawn) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     scrub_env(command);
+    if let Some(jobs) = jobs(&spec.cwd) {
+        command.env(JOBS, jobs);
+    }
     command.envs(spec.sets.iter().copied());
 }
 
