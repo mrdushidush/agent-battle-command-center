@@ -38,9 +38,30 @@ float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return 
 // the hologram ends at the rim of the table and under the glass, and fades out at the top
 float oval(vec3 w){return length(vec2(w.x,w.y/${DEPTH.toFixed(3)}))/TB.x;}
 float cut(vec3 w){float r=oval(w);if(r>1.06||w.z<TB.y)discard;return smoothstep(TB.w,TB.w-.2,w.z);}
-float rim(vec3 w){float r=oval(w);return smoothstep(.030,.0,abs(r-1.045))+smoothstep(.022,.0,w.z-TB.y)*.5*step(1.001,FO.w);}
+float rim(vec3 w){float r=oval(w);return smoothstep(.015,.0,abs(r-1.048))*1.25+smoothstep(.014,.0,w.z-TB.y)*.5*step(1.001,FO.w);}
 float wave(vec2 l){float s=0.;for(int i=0;i<3;i++){float d=length(l-WV[i].xy)-WV[i].z;s+=WV[i].w*(smoothstep(.035,.0,abs(d))+.25*smoothstep(.0,-.14,d)*step(d,0.));}return s;}
-float beam(vec3 w){return (.86+.14*sin(w.z*230.-T*5.))*(.94+.06*hash(vec2(floor(T*24.),floor(w.z*60.))));}
+float beam(vec3 w){return (.965+.035*sin(w.z*230.-T*5.))*(.97+.03*hash(vec2(floor(T*24.),floor(w.z*60.))));}
+`;
+
+// ---------- the key light: one for everything that stands on the land, and who stands in its way
+const glsl = (v: readonly number[]) => `vec3(${v.map((x) => x.toFixed(6)).join()})`;
+const unit = (v: number[]) => v.map((x) => x / Math.hypot(...v));
+/** Towards the light, and the two sides of the picture that it sees */
+export const KEY = unit([-0.7, -0.44, 0.56]);
+export const KEY_RIGHT = unit([-KEY[1], KEY[0], 0]);
+export const KEY_UP = [-KEY[2] * KEY_RIGHT[1], KEY[2] * KEY_RIGHT[0], KEY[0] * KEY_RIGHT[1] - KEY[1] * KEY_RIGHT[0]];
+// LB: the part of the land that the light's picture shows, middle and half of its size
+const LIGHT = `const vec3 KL=${glsl(KEY)},KR=${glsl(KEY_RIGHT)},KU=${glsl(KEY_UP)};uniform vec4 LB;
+vec3 fromLight(vec3 l){return vec3((dot(l,KR)-LB.x)/LB.z,(dot(l,KU)-LB.y)/LB.w,-dot(l,KL)/1.8);}`;
+const LIT = `${LIGHT}uniform highp sampler2DShadow SDW;uniform vec2 RO;
+vec3 inRoom(vec3 q){return vec3(RO.x*q.x-RO.y*q.y,RO.y*q.x+RO.x*q.y,q.z);}
+vec3 toLand(vec3 q){return vec3(RO.x*q.x+RO.y*q.y,-RO.y*q.x+RO.x*q.y,q.z);}
+// how much of the light gets here, 0 to 1
+float lit(vec3 l,float soft){vec3 q=fromLight(l)*.5+.5;if(any(lessThan(q.xy,vec2(.004)))||any(greaterThan(q.xy,vec2(.996))))return 1.;vec2 d=soft*.5/LB.zw;float s=0.;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)s+=texture(SDW,vec3(q.xy+vec2(x,y)*d,q.z));return s/9.;}
+// noise and its slope
+vec3 rough(vec2 p){vec2 i=floor(p),f=p-i,u=f*f*f*(f*(f*6.-15.)+10.),du=30.*f*f*(f*(f-2.)+1.);float a=hash(i),b=hash(i+vec2(1.,0.)),c=hash(i+vec2(0.,1.)),d=hash(i+vec2(1.,1.)),e=a-b-c+d;return vec3(a+(b-a)*u.x+(c-a)*u.y+e*u.x*u.y-.5,du*(vec2(b-a,c-a)+e*u.yx));}
+// a surface seen from close by: each finer layer comes in only when it is larger than a pixel (px), so nothing flickers
+vec3 relief(vec2 p,float px,float f){vec3 s=vec3(0.);float a=1.;mat2 R=mat2(1.);for(int i=0;i<4;i++){float k=a*smoothstep(.55,.18,px*f);if(k>.004){vec3 q=rough(R*p*f);s+=k*vec3(q.x,q.yz*R);}R=mat2(.8,.6,-.6,.8)*R;f*=2.3;a*=.72;}return s;}
 `;
 
 /** Whose ground it is: taken, lost, hit, built up. See territory.ts */
@@ -52,26 +73,31 @@ out vec3 l,w,N;out vec2 rd,bake;out float nd;
 void main(){l=p;w=world(p);N=turned(n);rd=r;nd=b.z;bake=b.xy;gl_Position=place(w);}`;
 
 export const LAND_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 l,w,N;in vec2 rd,bake;in float nd;uniform float SW;uniform vec2 RO;${GROUND}
-vec3 toLand(vec3 q){return vec3(RO.x*q.x+RO.y*q.y,-RO.y*q.x+RO.x*q.y,q.z);}
+${LIT}in vec3 l,w,N;in vec2 rd,bake;in float nd;uniform float SW;uniform sampler2D TRK;${GROUND}
 float line(float x,float f){return 1.-smoothstep(.42,1.15,abs(fract(x-.5)-.5)/max(f,1e-4));}
-void main(){vec4 own=ground(l.xy);vec3 tq=clamp(own.rgb,0.,2.);float foot=own.a,k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v));
+void main(){vec4 own=ground(l.xy);vec3 tq=clamp(own.rgb,0.,2.);float foot=own.a,k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v)),px=max(length(dFdx(l.xy)),length(dFdy(l.xy)));
   float sea=1.-smoothstep(-.010,-.002,l.z),river=(1.-sea)*smoothstep(.007,.002,l.z);
   float z=l.z/.0055,fz=fwidth(z),c1=line(z,fz)*smoothstep(.9,.35,fz),z4=z/4.,c5=line(z4,fwidth(z4))*smoothstep(.85,.3,fwidth(z4));
   float gx=l.x*16.,gy=l.y*16.,grid=max(line(gx,fwidth(gx)),line(gy,fwidth(gy)));
+  float inside=1.-smoothstep(.048,.066,nd),open=smoothstep(.006,.016,abs(rd.x));vec3 g=relief(l.xy,px,120.)*mix(1.,.55,inside)*mix(.35,1.,open);n=normalize(n-vec3(g.yz*.34,0.));
+  float shade=lit(l+vec3(0.,0.,.0012),.0011),bump=.35+1.16*max(0.,dot(n,KL)),tint=clamp(1.+g.x*.55,.5,1.5)*bump;
   vec3 L=normalize(vec3(-.84,-.46,.13));float occ=clamp(bake.x,0.,1.),sun=clamp(bake.y,0.,1.),ndl=max(0.,dot(n,L)),steep=1.-smoothstep(.62,.96,n.z),spec=pow(max(0.,dot(n,normalize(L+v))),36.)*sun*occ*steep,fr=pow(max(0.,1.-nv),3.);
   vec3 col=mix(mix(AMBER,MINT,min(1.,tq.x)),PINK,min(1.,tq.y));
-  float face=occ*(.014+sun*ndl*(.055+.42*steep)+.30*spec)+.07*fr*occ;
+  float face=occ*tint*mix(.18,1.,shade)*(.012+sun*ndl*(.085+.42*steep)+.035*shade*max(0.,dot(n,KL))+.30*spec)+.07*fr*occ;
   float ring=1.-smoothstep(0.,fwidth(nd)*1.6+.0005,abs(nd-.064));
-  float inside=1.-smoothstep(.048,.066,nd);
   float lines=(c1*.18+c5*.42)*(.70+.35*sun)*mix(smoothstep(.066,.092,nd),.40,inside)+.34*ring;
   float e=(face+lines)*(1.-sea)*(1.-river);
   float d=abs(rd.x),fd=fwidth(rd.x),core=1.-smoothstep(0.,max(.0048,fd*2.6),d),halo=exp(-d*d/max(1e-6,(.010+fd)*(.010+fd))),real=smoothstep(.014,.007,fd),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9))*real,on=smoothstep(.016,.009,d)*real;core*=real;halo*=real;
-  float flow=.5+.5*sin(l.x*70.+l.y*40.+sin(l.y*90.)*1.5-T*1.6);
-  vec3 c=col*e+vec3(.10,.50,.95)*(sea*(grid*.16+.045)+river*(.085+.11*flow));c*=1.-.62*on*(1.-sea);c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*.52+halo*.11)+vec3(1.,.86,.48)*dash*.28);
-  c+=col*foot*(.055+.08*smoothstep(.030,.062,nd)+.12*tq.z)*(1.-sea);
-  c+=col*inside*foot*(.045+.04*occ)*(1.-sea);
-  c*=1.-.30*foot*(1.-smoothstep(.0,.028,nd))*(1.-sea);
+  // the water: two layers of small waves that run against each other, the lamp in them, and a pale edge at the shore
+  vec3 blue=vec3(0.);float wet=max(sea,river);if(wet>.01){float near=smoothstep(.9,.25,px*70.);vec3 a=relief(l.xy*vec2(.8,1.5)+vec2(T*.0050,T*.0022),px,64.),b=relief(l.yx*vec2(1.3,.9)-vec2(T*.0041,T*.0052),px,83.);vec3 m=normalize(vec3(-(a.yz+b.zy)*.17,1.));
+    float lamp=pow(max(0.,dot(m,normalize(KL+v))),60.),sky=pow(1.-max(0.,dot(m,v)),3.),edge=sea*smoothstep(-.0098,-.0035,l.z)+river*smoothstep(.0028,.0062,l.z);
+    blue=vec3(.014,.064,.122)+vec3(.03,.15,.27)*clamp(.5+.55*(a.x+b.x),.1,1.2)+vec3(.10,.42,.80)*(sky*.50+sea*grid*.09)+vec3(.85,.95,1.)*lamp*.80*shade*near+vec3(.38,.68,.80)*edge*.24;}
+  vec3 c=col*e+blue*wet;c*=1.-.62*on*(1.-sea);
+  // soil takes the colour of its owner, but stays soil
+  vec3 soil=mix(col,vec3(.46,.38,.25),.34)*tint*mix(.10,1.,shade)*(1.-wet);
+  c+=soil*foot*(.055+.08*smoothstep(.030,.062,nd)+.12*tq.z)+soil*inside*foot*(.045+.04*occ);
+  c*=1.-.30*foot*(1.-smoothstep(.0,.028,nd))*(1.-sea);c*=1.-.55*texture(TRK,l.xy/vec2(${(2 * LAND_EDGE).toFixed(3)},${(2 * DEPTH * LAND_EDGE).toFixed(4)})+.5).r*(1.-sea);
+  c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*.56+halo*.065)+vec3(1.,.86,.48)*dash*.28)*mix(.45,1.,shade);
   float sw=fract(rd.y*.22-SW/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.04+.12*c1);c+=vec3(1.,.85,.6)*tq.z*.04+col*wave(l.xy)*(.40+.7*c1);
   float hd=length(l.xy-HV.xy);c+=vec3(1.,.9,.6)*HV.w*(smoothstep(.005+fd,.0,abs(hd-HV.z))*1.2+.10*step(hd,HV.z));
   float rimFade=smoothstep(1.02,.88,oval(w));c*=.58+.42*rimFade;
@@ -83,49 +109,90 @@ layout(location=0)in vec4 p;layout(location=1)in vec2 t;layout(location=2)in vec
 uniform vec4 AT;  // place on the land, size
 uniform vec4 TU;  // turn of the whole (cos, sin), turn of the moving part (cos, sin)
 uniform vec4 PV;  // the line the moving part turns around, size of the numbers, nose down
-out vec3 w,N,E;out vec2 uv;out float up;flat out float kind,chance,face;
+out vec3 w,N,E,lp;out vec2 uv;out float up;flat out float kind,chance,face;
 void main(){vec3 q=p.xyz*PV.z,m=n.xyz;kind=floor(n.w*127.+.5);
   if(kind>3.5){kind-=4.;mat2 r=mat2(TU.z,TU.w,-TU.w,TU.z);q.xy=r*(q.xy-PV.xy)+PV.xy;m.xy=r*m.xy;}
   up=q.z;q.z-=q.x*PV.w;m.x+=m.z*PV.w;mat2 r=mat2(TU.x,TU.y,-TU.y,TU.x);q.xy=r*q.xy;m.xy=r*m.xy;
-  w=world(AT.xyz+q*AT.w);N=turned(m);E=e.xyz*PV.z;uv=t;chance=e.w;face=p.w*PV.z;gl_Position=place(w);}`;
+  lp=AT.xyz+q*AT.w;w=world(lp);N=turned(m);E=e.xyz*PV.z;uv=t;chance=e.w;face=p.w*PV.z;gl_Position=place(w);}`;
 
 export const UNIT_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 w,N,E;in vec2 uv;in float up;flat in float kind,chance,face;
+${LIT}in vec3 w,N,E,lp;in vec2 uv;in float up;flat in float kind,chance,face;
 uniform sampler2D AO;
 uniform vec4 ST;  // taken, lost, hit, how much of it stands
 uniform vec4 TC;  // colour of a squad, 1 = a machine
 uniform float TOP;// height of the model
-void main(){float k=cut(w),tank=TC.w,stands=ST.w*TOP*1.03;if(tank<.5&&ST.w<1.&&up>stands)discard;
+void main(){float px=max(length(dFdx(lp)),length(dFdy(lp))),k=cut(w),tank=TC.w,stands=ST.w*TOP*1.03;if(tank<.5&&ST.w<1.&&up>stands)discard;
   vec3 n=normalize(N),v=normalize(EYE-w);if(dot(n,v)<0.)n=-n;
-  float ao=texture(AO,uv).r,nv=dot(n,v),fr=pow(1.-nv,3.),key=max(0.,dot(n,normalize(vec3(-.66,-.50,.56)))),sky=.5+.5*n.z;
-  float spec=pow(max(0.,dot(n,normalize(normalize(vec3(-.66,-.50,.56))+v))),24.);
-  vec3 f=max(fwidth(E),1e-6),d=E/f;float px=max(f.x,max(f.y,f.z));
-  float ln=smoothstep(1.45,.35,min(d.x,min(d.y,d.z)))*smoothstep(1.,4.5,face/max(px,1e-5));
+  float ao=texture(AO,uv).r,dark=step(.5,kind)*step(kind,1.5);
+  // walls are concrete and stone, hulls are painted steel
+  float fine=mix(560.,700.,tank);vec3 g,bump;if(abs(n.z)>.6){g=relief(lp.xy,px,fine);bump=vec3(g.yz,0.);}
+  else{float e=n.x*n.x/max(n.x*n.x+n.y*n.y,1e-4);e=smoothstep(.25,.75,e);vec3 a=relief(lp.yz,px,fine),b=relief(lp.xz+.37,px,fine);g=mix(b,a,e);bump=mix(vec3(b.y,0.,b.z),vec3(0.,a.y,a.z),e);}
+  float tint=clamp(1.+g.x*mix(.50,.20,tank),.5,1.5);n=normalize(n-bump*mix(.085,.02,tank));
+  vec3 L=inRoom(KL),r=reflect(-v,n);float nv=max(0.,dot(n,v)),fr=pow(1.-nv,3.),face1=dot(n,L),shade=lit(lp+KL*.0011,.0006)*smoothstep(-.05,.12,face1),key=max(0.,face1)*shade,sky=.5+.5*n.z;
+  float spec=pow(max(0.,dot(n,normalize(L+v))),mix(16.,58.,tank))*shade;
+  // what polished steel shows of the room: a bright band of lamps over a dark floor
+  float room=smoothstep(-.15,.55,r.z)*.30+smoothstep(.20,.0,abs(r.z-.34))*.55;
+  vec3 f=max(fwidth(E),1e-6),d=E/f;float wide=max(f.x,max(f.y,f.z));
+  float ln=smoothstep(1.45,.35,min(d.x,min(d.y,d.z)))*smoothstep(1.,4.5,face/max(wide,1e-5));
   float front=tank>.5?0.:step(up,ST.x*TOP*1.04),lost=ST.y;
   vec3 col=tank>.5?TC.rgb:mix(mix(vec3(1.,.47,.10),MINT,front),PINK,lost);
-  float e=ao*(.045+mix(.68,.62,tank)*key+.09*sky+.26*spec)+.14*fr*(.3+.7*ao);
-  if(kind>.5&&kind<1.5)e*=.42;
-  vec3 c=mix(col,vec3(1.,.93,.84)*dot(col,vec3(.4)),.16)*e*1.18;
-  vec3 edge=mix(col,vec3(1.,.90,.72),.28);c+=edge*ln*(.22+.52*ao)*(kind>.5&&kind<1.5?.50:1.);
-  c+=col*fr*(tank>.5?.10:.06)*ao;
+  float grey=dot(col,vec3(.4));vec3 skin=mix(col,vec3(1.,.90,.76)*grey,mix(.34,.20,tank))*tint*mix(1.,.34,dark);
+  vec3 c=skin*ao*(.030+.85*key+.085*sky*(.55+.45*shade));
+  c+=mix(vec3(1.,.95,.86)*grey,mix(col,vec3(1.),.45),tank)*ao*spec*mix(.16,.62,tank)*(1.-.7*dark);
+  c+=mix(col,vec3(.9,.95,1.)*grey,.35)*ao*room*tank*(.10+.45*fr)*(1.-.6*dark);
+  c+=col*fr*(.10+.10*ao);
+  vec3 edge=mix(col,vec3(1.,.90,.72),.28);c+=edge*ln*(.12+.34*ao)*(.55+.45*shade)*mix(1.,.5,dark);
+  // it stands on the ground: the light gets thin down there
+  c*=mix(.55,1.,smoothstep(0.,.10,up));
   if(kind>1.5&&kind<2.5)c=mix(mix(vec3(1.,.62,.22),vec3(.55,1.,.80),front),col,tank*.55)*(1.15+.35*sin(T*2.+chance*40.))*(1.-.85*lost);
   if(kind>2.5){float on=step(.22,chance)*(.75+.25*step(.02,fract(chance*57.+T*.05)));on*=lost>.5?step(.86,chance)*step(.5,hash(vec2(floor(T*7.),chance))):1.;
-    c=mix(mix(vec3(1.,.74,.36),vec3(.62,1.,.84),front),col*1.3,tank*.7)*(.05+1.05*on);}
+    c=mix(mix(vec3(1.,.74,.36),vec3(1.,.80,.40),front),col*1.3,tank*.7)*(.04+1.05*on)+vec3(.75,.88,1.)*(fr*.16+spec*.25);}
   if(lost>.01)c*=mix(1.,.55,lost);
   c+=mix(vec3(1.,.92,.8),col,.4)*ST.z*(.05+.16*ao+.35*ln+.3*fr);
   if(tank<.5&&ST.w<1.)c+=col*2.2*smoothstep(.07,.0,stands-up);
   if(tank<.5&&ST.x>.01&&ST.x<.99)c+=vec3(.7,1.,.85)*1.6*smoothstep(.09,.0,abs(up-ST.x*TOP*1.04));
   c*=k*beam(w);O=safe(vec4(c,k));}`;
 
-/** A wood: small cones, lit like the land they stand on */
-export const TREE_CORNERS = 18;
+/** What stands in the light: only how far away it is */
+export const SHADOW_FRAGMENT = `#version 300 es
+precision highp float;void main(){}`;
+export const UNIT_SHADOW_VERTEX = `#version 300 es
+precision highp float;${LIGHT}
+layout(location=0)in vec4 p;layout(location=2)in vec4 n;uniform vec4 AT,TU,PV;uniform float UP;
+void main(){vec3 q=p.xyz*PV.z;if(floor(n.w*127.+.5)>3.5)q.xy=mat2(TU.z,TU.w,-TU.w,TU.z)*(q.xy-PV.xy)+PV.xy;
+  q.z=min(q.z,UP)-q.x*PV.w;q.xy=mat2(TU.x,TU.y,-TU.y,TU.x)*q.xy;gl_Position=vec4(fromLight(AT.xyz+q*AT.w),1.);}`;
+
+/** A wood: pines of three ragged skirts and a trunk, lit like the land they stand on */
+export const TREE_CORNERS = 72;
+const PINE = `void pine(vec4 a,out vec3 l,out vec3 n,out float up,out float wood){int id=gl_VertexID,tier=id/21;wood=id>62?1.:0.;int q=wood>.5?(id-63)/3:(id%21)/3,c=id%3,sides=wood>.5?3:7,j=(q+(c==1?1:0))%sides;
+  float t=float(tier),tip=c==2?1.:0.,b=(float(j)+tip*.5)/float(sides)*6.2831853+a.x*90.+t*.45,ragged=.84+.32*fract(float(j)*.618+a.x*517.+t*.37),wide=wood>.5?.09:(.47-.115*t)*ragged,low=wood>.5?-.03:.15+.34*t-.07*(ragged-1.),high=wood>.5?.5:.64-.05*t;
+  up=low+tip*high;vec2 o=vec2(cos(b),sin(b));float sway=sin(T*1.25+a.x*37.+a.y*21.)*.075*up*up;l=a.xyz+vec3(o*(1.-tip)*wide+vec2(sway,sway*.35),up)*a.w*(.88+.3*fract(a.y*391.));n=normalize(vec3(o,wood>.5?.1:.62));}`;
 export const TREE_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec4 a;${GROUND}out vec3 w,N;out float up;flat out vec3 tr;
-void main(){int q=gl_VertexID/3,c=gl_VertexID%3;float b=(float(q)+(c==1?1.:0.))/6.*6.2831853+a.x*90.,m=(float(q)+.5)/6.*6.2831853+a.x*90.;up=c==2?1.:0.;
-  float sway=sin(T*1.25+a.x*37.+a.y*21.)*up*a.w*.10;
-  vec3 l=a.xyz+vec3(cos(b),sin(b),0.)*(1.-up)*a.w*.42+vec3(sway,sway*.35,up*a.w*1.25);tr=ground(a.xy).rgb;N=turned(normalize(vec3(cos(m),sin(m),.35)));w=world(l);gl_Position=place(w);}`;
+layout(location=0)in vec4 a;${GROUND}${PINE}out vec3 w,N,lp;out float up,wood,skirt;flat out vec4 tr;
+void main(){pine(a,lp,N,up,wood);skirt=gl_VertexID%3==2?0.:1.;N=turned(N);tr=vec4(ground(a.xy).rgb,fract(a.x*713.+a.y*97.));w=world(lp);gl_Position=place(w);}`;
 export const TREE_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 w,N;in float up;flat in vec3 tr;void main(){float k=cut(w);vec3 n=normalize(N),col=mix(mix(vec3(1.,.42,.07),MINT,min(1.,tr.x)),PINK,min(1.,tr.y));float key=max(0.,dot(n,normalize(vec3(-.66,-.50,.56))));O=safe(vec4(col*(.016+.22*key+.03*up)*(.28+.72*up)*k*beam(w),k));}`;
+${LIT}in vec3 w,N,lp;in float up,wood,skirt;flat in vec4 tr;void main(){float k=cut(w);vec3 n=normalize(N),v=normalize(EYE-w),own=mix(mix(vec3(1.,.42,.07),MINT,min(1.,tr.x)),PINK,min(1.,tr.y));
+  float shade=lit(lp+KL*.0010,.0007),face=dot(n,inRoom(KL)),key=max(0.,face*.8+.2)*shade,fr=pow(1.-abs(dot(n,v)),3.);
+  // leaves keep some green and some bark brown, and no two trees are the same
+  vec3 col=mix(mix(own,vec3(.20,.42,.16),.30),vec3(.42,.26,.13),wood*.7)*(.72+.56*tr.w);
+  // under each skirt it is dark, at its edge the light comes through
+  O=safe(vec4(col*(.012+.36*key+.05*fr)*mix(.42,1.,skirt)*(.45+.55*smoothstep(.0,.9,up))*k*beam(w),k));}`;
+export const TREE_SHADOW_VERTEX = `#version 300 es
+precision highp float;uniform float T;${LIGHT}
+layout(location=0)in vec4 a;${PINE}void main(){vec3 l,n;float up,wood;pine(a,l,n,up,wood);gl_Position=vec4(fromLight(l),1.);}`;
+
+/** The dark spot under a machine: this much of the land's light is left there */
+export const SPOT_VERTEX = `${HOLO_VERTEX}
+uniform vec4 AT,TU;out vec2 q;void main(){q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;vec2 o=q*vec2(1.55,1.05);gl_Position=place(world(AT.xyz+vec3(TU.x*o.x-TU.y*o.y,TU.y*o.x+TU.x*o.y,.02)*AT.w));}`;
+export const SPOT_FRAGMENT = `#version 300 es
+precision highp float;in vec2 q;uniform float K;out vec4 O;void main(){vec2 d=max(abs(q*vec2(1.55,1.05))-vec2(.80,.42),0.);O=vec4(vec3(1.-K*smoothstep(.62,.05,length(d))),1.);}`;
+
+/** What the machines leave in the ground: two ruts from where they were to where they are, in a picture of the land */
+export const RUT_VERTEX = `#version 300 es
+precision highp float;uniform vec4 FT;uniform float HALF;out float x;
+void main(){vec2 d=normalize(FT.zw-FT.xy);x=float(gl_VertexID&1)*2.-1.;vec2 q=((gl_VertexID>>1)==0?FT.xy-d*HALF*.1:FT.zw+d*HALF*.1)+vec2(-d.y,d.x)*x*HALF;gl_Position=vec4(q/vec2(${LAND_EDGE.toFixed(3)},${(DEPTH * LAND_EDGE).toFixed(4)}),0.,1.);}`;
+export const RUT_FRAGMENT = `#version 300 es
+precision highp float;in float x;uniform float K;out vec4 O;void main(){O=vec4(K>0.?K:smoothstep(.19,.10,abs(abs(x)-.60))*.8,0.,0.,1.);}`;
 
 /** The shots: letters of the code, flying in a bow */
 export const SHOT_VERTEX = `${HOLO_VERTEX}
@@ -140,13 +207,13 @@ void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);float t=(NOW-a.w)/b.w;G=g;
   gl_Position=p;}`;
 
 export const SHOT_FRAGMENT = `${HOLO_FRAGMENT}
-in vec2 uv;in float al,flash,hit;flat in vec4 G;in vec3 w;uniform sampler2D GL;uniform vec3 SC[5];uniform float TAIL;
+in vec2 uv;in float al,flash,hit;flat in vec4 G;in vec3 w;uniform sampler2D GL;uniform vec3 SC[5];uniform float TAIL,DIM;
 void main(){float k=cut(w);vec3 col=SC[int(G.w)];
   if(TAIL>.5){float x=(uv.x-.5)*2.;O=safe(vec4(col*uv.y*uv.y*exp(-x*x*5.)*(1.-x*x)*.42*al*k,0.));return;}
   float i=floor(G.x);vec2 c=vec2(mod(i,16.),floor(i/16.));vec4 t=texture(GL,(c+uv)/vec2(16.,6.));float r=length(uv-.5)*2.;
-  vec3 muzzle=mix(col,vec3(1.,.80,.50),flash*.6)*((t.r*2.6+t.g*.55)*(1.-flash)+flash*flash*(exp(-r*r*8.)-.001)*step(r,1.)*1.9);
+  vec3 muzzle=mix(col,vec3(1.,.66,.26),flash*.85)*((t.r*2.6+t.g*.40)*(1.-flash)+flash*flash*exp(-r*r*16.)*step(r,1.)*2.6);
   muzzle+=vec3(1.,.78,.42)*hit*exp(-r*r*7.)*.42*step(r,1.);
-  O=safe(vec4(muzzle*al*k,0.));}`;
+  O=safe(vec4(muzzle*al*k*DIM,0.));}`;
 
 /** The shield over a fortress under attack */
 export const DOME_VERTICES = 30 * 12 * 6;
@@ -172,6 +239,16 @@ export const DUST_VERTEX = `${HOLO_VERTEX}
 uniform float PX;out float k;out vec3 w;void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247));float z=fract(r.z+T*(.010+.018*r.x)),q=sqrt(r.x)*1.02,a=r.y*6.2831+T*.02;w=vec3(cos(a)*q*TB.x,sin(a)*q*TB.x*${DEPTH.toFixed(3)},TB.y+z*.9);k=smoothstep(0.,.1,z)*smoothstep(1.,.5,z)*(.4+.6*sin(T*1.7+i));gl_Position=place(w);gl_PointSize=PX*(1.+2.*r.z);}`;
 export const DUST_FRAGMENT = `${HOLO_FRAGMENT}
 in float k;in vec3 w;void main(){vec2 d=gl_PointCoord-.5;O=safe(vec4(AMBER*max(0.,k)*smoothstep(.5,.0,length(d))*.55,0.));}`;
+
+/** Behind a machine that drives: dust that rises and spreads (HOT 0), and what its engine blows out (HOT 1) */
+export const TRAIL_COUNT = 14;
+export const TRAIL_VERTEX = `${HOLO_VERTEX}
+uniform vec4 AT,TU;uniform float PX,HOT;out float k;out vec3 w;
+void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247)+AT.w*71.);float z=fract(r.z+T*mix(.9,2.6,HOT)*(.7+.6*r.x)),s=sin(T*.7+i*2.4);
+  vec2 o=vec2(-.9-z*mix(3.2,.9,HOT),(r.y-.5)*mix(1.3+z*1.3,.34,HOT)+s*.08);vec3 l=AT.xyz+vec3(TU.x*o.x-TU.y*o.y,TU.y*o.x+TU.x*o.y,mix(.12+z*.75,.42+z*.25,HOT))*AT.w;
+  w=world(l);k=smoothstep(0.,.10,z)*pow(1.-z,1.4)*(.5+.5*r.x);vec4 c=place(w),e=place(world(l+vec3(0.,0.,AT.w)));gl_Position=c;gl_PointSize=max(2.,PX*abs(e.y/e.w-c.y/c.w)*mix(.55+1.7*z,.22+.35*z,HOT));}`;
+export const TRAIL_FRAGMENT = `${HOLO_FRAGMENT}
+in float k;in vec3 w;uniform vec3 SC;void main(){float q=cut(w);vec2 d=gl_PointCoord-.5;float e=max(0.,1.-4.*dot(d,d));O=safe(vec4(SC*k*e*e*q,0.));}`;
 
 // ---------- the room: two pictures of light, the wall screen, the hologram and its image in the glass
 export const SMOKE_FRAGMENT = `${HOLO_FRAGMENT}

@@ -93,6 +93,12 @@ export class Battle {
   private held = 0;
   private started = false;
   private coming: { at: number; slot: number; dir: Vec3 }[] = [];
+  /** How often the story jumped to another moment */
+  cuts = 0;
+  /** How many shots are in the air */
+  get inFlight() {
+    return this.coming.length;
+  }
 
   /** The page jumps to another moment: what comes next stands there at once, and nothing of this moment carries over */
   cut() {
@@ -100,6 +106,7 @@ export class Battle {
     this.scripts.clear();
     this.shields.clear();
     Object.assign(this, { rays: [], waves: [], coming: [], started: false });
+    this.cuts++;
     this.shots.length = 0;
     this.light.alarm = 0;
     for (const squad of this.squads.values()) Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99 });

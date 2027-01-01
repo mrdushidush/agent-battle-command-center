@@ -236,6 +236,18 @@ describe('the battle', () => {
     expect(fired.every(([letter, colour]) => letter === '?' && colour === SHOT_COLOURS.qa)).toBe(true);
   });
 
+  it('knows how many letters are in the air, and forgets them when the story jumps', () => {
+    attack();
+    run(6);
+    battle.write('a', 'a.py', 'x = [1, 2, 3, 4, 5, 6, 7, 8, 9]');
+    run(0.4);
+    expect(battle.inFlight).toBeGreaterThan(3);
+    const before = battle.cuts;
+    battle.cut();
+    expect(battle.inFlight).toBe(0);
+    expect(battle.cuts).toBe(before + 1);
+  });
+
   it('celebrates a fortress once', () => {
     const events: string[] = [];
     attack();

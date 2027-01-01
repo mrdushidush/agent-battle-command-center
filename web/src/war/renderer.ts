@@ -6,7 +6,7 @@
 import { type Battle, type Frame, MACHINE, SHOT_COLOURS, SHOT_STRIDE } from './battle';
 import { CORNER_BYTES, MODELS, type Model } from './models';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from './territory';
-import { DEPTH, type LandMesh, PLACE_COUNT, TREE_STRIDE, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
+import { LAND_EDGE, DEPTH, type LandMesh, PLACE_COUNT, TREE_STRIDE, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
 import { ROOMS } from './rooms';
 import * as S from './shaders';
 import { CREWS, baseModel, fortHeight, hasGuns } from './units';
@@ -28,11 +28,28 @@ export interface Room {
   /** How the camera of the battle frames a target here */
   frame: Frame;
 }
-/** How high the hologram goes over the glass: the tower of the last target, seen from close by, is 1.91 high */
-const TOP = 2.1;
+/** How high the hologram goes over the glass: the tower of the last target, seen from close by, is 2.39 high */
+const TOP = 2.6;
 /** How high the beam over a taken base goes */
 const BEAM = 0.95;
 const MAX_SHOTS = 1024;
+/** The picture that the key light sees, and the one with the tracks of the machines */
+const SHADOW = 2048;
+const TRACKS: [number, number] = [2048, 1024];
+
+/** One machine or base as it stands at this moment */
+interface Placed {
+  model: Model;
+  at: Vec3;
+  size: number;
+  turn: number;
+  /** Turn of its moving part */
+  part: number;
+  lean: number;
+  /** The place of a base, or -1 */
+  slot: number;
+  colour: Vec3;
+}
 
 /** Squad colours: coder, qa, cto, one for shots that go wrong, scout. In the order of SHOT_COLOURS. */
 export const SQUAD_COLOURS: Vec3[] = [[0.1, 0.78, 1], [0.95, 0.98, 1], [0.62, 0.3, 1], [1, 0.16, 0.42], [0.62, 1, 0.12]];
@@ -84,7 +101,7 @@ const SEA = heightAt(0.3, -0.5);
 
 export class WarRoomRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'land' | 'unit' | 'tree' | 'shot' | 'dome' | 'ray' | 'dust' | 'smoke' | 'room' | 'down' | 'up' | 'post', Program>;
+  private readonly programs: Record<'land' | 'unit' | 'tree' | 'shot' | 'dome' | 'ray' | 'dust' | 'smoke' | 'trail' | 'rut' | 'spot' | 'unitShadow' | 'treeShadow' | 'room' | 'down' | 'up' | 'post', Program>;
   private readonly rooms = new Map<Format, WebGLTexture[]>();
   private readonly none: WebGLVertexArrayObject;
   private readonly shots: Mesh;
@@ -94,6 +111,13 @@ export class WarRoomRenderer {
   private trees: Mesh | null = null;
   /** All models in one list of corners, and the picture with their soft shadows */
   private units: { array: WebGLVertexArrayObject; shade: WebGLTexture } | null = null;
+  private readonly shadow: { frame: WebGLFramebuffer; texture: WebGLTexture };
+  private readonly tracks: { frame: WebGLFramebuffer; texture: WebGLTexture };
+  /** Where each machine was when its last piece of track was drawn */
+  private readonly trail = new WeakMap<object, [number, number]>();
+  private fading = 0;
+  private cuts = 0;
+  private lightBox: Rect = [0, 0, 1, 1];
   private nextShot = 0;
   private stat = new Float32Array(PLACE_COUNT * 4);
   private readonly territory = new Territory();
@@ -128,6 +152,11 @@ export class WarRoomRenderer {
       ray: this.program(S.RAY_VERTEX, S.RAY_FRAGMENT),
       dust: this.program(S.DUST_VERTEX, S.DUST_FRAGMENT),
       smoke: this.program(S.SMOKE_VERTEX, S.SMOKE_FRAGMENT),
+      trail: this.program(S.TRAIL_VERTEX, S.TRAIL_FRAGMENT),
+      rut: this.program(S.RUT_VERTEX, S.RUT_FRAGMENT),
+      spot: this.program(S.SPOT_VERTEX, S.SPOT_FRAGMENT),
+      unitShadow: this.program(S.UNIT_SHADOW_VERTEX, S.SHADOW_FRAGMENT),
+      treeShadow: this.program(S.TREE_SHADOW_VERTEX, S.SHADOW_FRAGMENT),
       room: this.program(S.SCREEN_VERTEX, S.ROOM_FRAGMENT),
       down: this.program(S.SCREEN_VERTEX, S.DOWN_FRAGMENT),
       up: this.program(S.SCREEN_VERTEX, S.UP_FRAGMENT),
@@ -142,6 +171,19 @@ export class WarRoomRenderer {
     this.shots = this.mesh(empty, [4, 4, 4], undefined, true);
     this.glyphs = this.canvasTexture(drawGlyphs());
     this.ground = this.texture();
+    const shadow = this.texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW, SHADOW, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    this.shadow = { texture: shadow, frame: gl.createFramebuffer() };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow.frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadow, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    const tracks = this.texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, ...TRACKS, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+    this.tracks = { texture: tracks, frame: gl.createFramebuffer() };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.tracks.frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tracks, 0);
     this.wall = this.texture();
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, WALL_WIDTH, WALL_HEIGHT, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -482,8 +524,11 @@ export class WarRoomRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, FIELD_WIDTH, FIELD_HEIGHT, 0, gl.RGBA, gl.FLOAT, this.territory.pixels);
     }
 
-    this.drawHologram(battle, this.holo.mirror, 1);
-    this.drawHologram(battle, this.holo.drawn, 0);
+    const placed = this.placed(battle);
+    this.drawTracks(battle, dt);
+    this.drawShadow(battle, placed);
+    this.drawHologram(battle, placed, this.holo.mirror, 1);
+    this.drawHologram(battle, placed, this.holo.drawn, 0);
     const { drawn, smooth, mirror } = this.holo;
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawn.frame);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, smooth.frame);
@@ -497,9 +542,139 @@ export class WarRoomRenderer {
     this.finish(battle);
   }
 
-  private drawHologram(battle: Battle, t: Target, mirror: 0 | 1) {
+  /** How large a machine is drawn: from far away larger than it is, or nobody would see it */
+  private machine(battle: Battle) {
+    return MACHINE * mix(1.55, 1, clamp(battle.camera.zoom / this.frame.overview - 1));
+  }
+
+  /** Every base and machine on the land */
+  private placed(battle: Battle): Placed[] {
+    const { clock } = battle;
+    const all: Placed[] = [];
+    for (const [slot, task] of battle.tasks) {
+      const spot = spots[slot];
+      const turn = baseTurn(slot);
+      let part = clock * 0.7 + slot;
+      if (hasGuns(task.level)) {
+        const enemy = [...battle.squads.values()].find((q) => q.slot === slot)?.tanks[0];
+        part = enemy ? Math.atan2(enemy.y - spot.y, enemy.x - spot.x) - turn : Math.sin(clock * 0.2 + slot) * 0.8;
+      }
+      all.push({ model: baseModel(task.level), at: [spot.x, spot.y, spot.z - 0.0005], size: fortSize(task.level, slot), turn, part, lean: 0, slot, colour: [0, 0, 0] });
+    }
+    for (const squad of battle.squads.values()) {
+      const crew = CREWS[squad.kind];
+      const size = this.machine(battle) * crew.size;
+      const colour = SQUAD_COLOURS[SHOT_COLOURS[squad.kind]];
+      squad.tanks.forEach((q, i) => {
+        const back = q.kick * 0.0016;
+        const part = crew.part === 'aim' ? q.aim : clock * 22 * Math.min(1, squad.air * 1.5) + i;
+        const lean = squad.air * (0.05 + Math.min(0.2, Math.abs(squad.v) * 0.09));
+        all.push({ model: MODELS[crew.model], at: [q.x - Math.cos(q.heading) * back, q.y - Math.sin(q.heading) * back, q.z], size, turn: q.heading, part, lean, slot: -1, colour });
+      });
+    }
+    // two ships watch the coast
+    for (const [x, y, way] of [[0.16, -0.462, 1], [0.36, -0.438, -1]] as const) {
+      const go = clock * 0.016 * way + x * 9;
+      const at: Vec3 = [x + Math.sin(go) * 0.07, y + Math.cos(go) * 0.006, SEA + Math.sin(clock * 0.9 + x * 20) * 0.0004];
+      all.push({ model: MODELS.ship, at, size: 0.02, turn: Math.cos(go) * way > 0 ? 0.06 * Math.cos(go) : Math.PI, part: clock * 1.1, lean: 0, slot: -1, colour: [0.5, 0.72, 0.85] });
+    }
+    return all;
+  }
+
+  private put(p: Program, one: Placed) {
+    const { gl } = this;
+    const { model: m, at, turn, part } = one;
+    gl.uniform4f(p.u('AT'), at[0], at[1], at[2], one.size);
+    gl.uniform4f(p.u('TU'), Math.cos(turn), Math.sin(turn), Math.cos(part), Math.sin(part));
+    gl.uniform4f(p.u('PV'), m.pivot[0], m.pivot[1], m.scale, one.lean);
+    gl.drawArrays(gl.TRIANGLES, m.first, m.count);
+  }
+
+  /** What the key light sees of the part of the land that is on the table: whoever is not in this picture stands in a shadow */
+  private drawShadow(battle: Battle, placed: Placed[]) {
     const gl = this.gl;
-    const { land, unit, tree, shot, dome, ray, dust, smoke } = this.programs;
+    const { unitShadow, treeShadow } = this.programs;
+    const { camera: cam } = battle;
+    const at: Vec3 = [cam.x, cam.y, cam.z];
+    const along = (v: readonly number[]) => v[0] * at[0] + v[1] * at[1] + v[2] * at[2];
+    const w = 0.86 / cam.zoom;
+    const h = 0.56 / cam.zoom + 0.1;
+    // in whole dots, or the edges of the shadows would crawl when the camera moves
+    const whole = (x: number, half: number) => Math.round((x * SHADOW) / (2 * half)) * ((2 * half) / SHADOW);
+    this.lightBox = [whole(along(S.KEY_RIGHT), w), whole(along(S.KEY_UP), h), w, h];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow.frame);
+    gl.viewport(0, 0, SHADOW, SHADOW);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 2);
+    gl.useProgram(treeShadow.program);
+    gl.uniform4f(treeShadow.u('LB'), ...this.lightBox);
+    gl.uniform1f(treeShadow.u('T'), battle.clock % 600);
+    gl.bindVertexArray(this.trees!.array);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, S.TREE_CORNERS, this.trees!.count);
+    gl.useProgram(unitShadow.program);
+    gl.uniform4f(unitShadow.u('LB'), ...this.lightBox);
+    gl.bindVertexArray(this.units!.array);
+    for (const one of placed) {
+      gl.uniform1f(unitShadow.u('UP'), one.slot < 0 ? 99 : battle.places[one.slot].up * one.model.height * 1.03);
+      this.put(unitShadow, one);
+    }
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+  }
+
+  /** Machines leave tracks where they drive, and after a minute and a half the tracks are gone */
+  private drawTracks(battle: Battle, dt: number) {
+    const gl = this.gl;
+    const p = this.programs.rut;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.tracks.frame);
+    gl.viewport(0, 0, ...TRACKS);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(p.program);
+    gl.bindVertexArray(this.none);
+    if (this.cuts !== battle.cuts) {
+      // another moment: nobody has driven there yet
+      this.cuts = battle.cuts;
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    this.fading += dt;
+    if (this.fading > 0.35) {
+      this.fading = 0;
+      gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
+      gl.uniform4f(p.u('FT'), -LAND_EDGE, 0, LAND_EDGE, 0);
+      gl.uniform1f(p.u('HALF'), LAND_EDGE);
+      gl.uniform1f(p.u('K'), 1 / 255);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.blendEquation(gl.MAX);
+    gl.uniform1f(p.u('K'), 0);
+    for (const squad of battle.squads.values()) {
+      const size = this.machine(battle) * CREWS[squad.kind].size;
+      for (const q of squad.tanks) {
+        const last = this.trail.get(q);
+        const far = last ? Math.hypot(q.x - last[0], q.y - last[1]) : 9;
+        if (last && far < 0.0015) continue;
+        this.trail.set(q, [q.x, q.y]);
+        // one that flies leaves none, and one that was put somewhere else did not drive there
+        if (!last || far > 0.12 || squad.air > 0.35) continue;
+        gl.uniform4f(p.u('FT'), last[0], last[1], q.x, q.y);
+        gl.uniform1f(p.u('HALF'), size * 0.72);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+    }
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.disable(gl.BLEND);
+  }
+
+  private drawHologram(battle: Battle, placed: Placed[], t: Target, mirror: 0 | 1) {
+    const gl = this.gl;
+    const { land, unit, tree, shot, dome, ray, dust, smoke, spot, trail } = this.programs;
     const { camera: cam, clock } = battle;
     const aspect = t.w / t.h;
     const { eye } = this.room;
@@ -533,60 +708,60 @@ export class WarRoomRenderer {
       return p;
     };
 
-    let p = use(land);
+    const useLit = (p: Program) => {
+      use(p);
+      gl.uniform1i(p.u('SDW'), 1);
+      gl.uniform4f(p.u('LB'), ...this.lightBox);
+      return p;
+    };
+    this.bind(1, this.shadow.texture);
+    this.bind(2, this.tracks.texture);
+
+    let p = useLit(land);
     this.bind(0, this.ground);
+    gl.uniform1i(p.u('TRK'), 2);
     gl.uniform1i(p.u('MAP'), 0);
     gl.uniform1f(p.u('SW'), (clock * 0.55) % (Math.PI * 2));
     gl.bindVertexArray(this.landMesh!.array);
     gl.drawElements(gl.TRIANGLES, this.landMesh!.count, gl.UNSIGNED_INT, 0);
 
-    p = use(tree);
+    // the ground gets darker under a machine, and a little under one that flies
+    p = use(spot);
+    // in front of the ground it lies on, but behind a hill that hides the machine
+    gl.depthMask(false);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(-2, -600);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.ZERO, gl.SRC_COLOR, gl.ZERO, gl.ONE);
+    gl.bindVertexArray(this.none);
+    for (const squad of battle.squads.values()) {
+      gl.uniform1f(p.u('K'), 0.85 - 0.55 * squad.air);
+      const size = this.machine(battle) * CREWS[squad.kind].size;
+      for (const q of squad.tanks) {
+        gl.uniform4f(p.u('AT'), q.x, q.y, q.z - squad.air * CREWS[squad.kind].air, size);
+        gl.uniform4f(p.u('TU'), Math.cos(q.heading), Math.sin(q.heading), 0, 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+    }
+    gl.disable(gl.BLEND);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.depthMask(true);
+
+    p = useLit(tree);
     gl.uniform1i(p.u('MAP'), 0);
     gl.bindVertexArray(this.trees!.array);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, S.TREE_CORNERS, this.trees!.count);
 
-    p = use(unit);
+    p = useLit(unit);
     gl.bindVertexArray(this.units!.array);
     this.bind(0, this.units!.shade);
     gl.uniform1i(p.u('AO'), 0);
-    const put = (m: Model, at: Vec3, size: number, turn: number, part: number, lean = 0) => {
-      gl.uniform4f(p.u('AT'), at[0], at[1], at[2], size);
-      gl.uniform4f(p.u('TU'), Math.cos(turn), Math.sin(turn), Math.cos(part), Math.sin(part));
-      gl.uniform4f(p.u('PV'), m.pivot[0], m.pivot[1], m.scale, lean);
-      gl.drawArrays(gl.TRIANGLES, m.first, m.count);
-    };
-    gl.uniform4f(p.u('TC'), 0, 0, 0, 0);
-    for (const [slot, task] of battle.tasks) {
-      const spot = spots[slot];
-      const m = baseModel(task.level);
-      const turn = baseTurn(slot);
-      let part = clock * 0.7 + slot;
-      if (hasGuns(task.level)) {
-        const enemy = [...battle.squads.values()].find((q) => q.slot === slot)?.tanks[0];
-        part = enemy ? Math.atan2(enemy.y - spot.y, enemy.x - spot.x) - turn : Math.sin(clock * 0.2 + slot) * 0.8;
-      }
-      gl.uniform4fv(p.u('ST'), this.stat, slot * 4, 4);
-      gl.uniform1f(p.u('TOP'), m.height);
-      put(m, [spot.x, spot.y, spot.z - 0.0005], fortSize(task.level, slot), turn, part);
-    }
-    // from far away the machines are drawn larger than they are, or nobody would see them
-    const size = MACHINE * mix(1.55, 1, clamp(cam.zoom / this.frame.overview - 1));
-    gl.uniform4f(p.u('ST'), 0, 0, 0, 1);
-    gl.uniform1f(p.u('TOP'), 1);
-    for (const squad of battle.squads.values()) {
-      const crew = CREWS[squad.kind];
-      gl.uniform4f(p.u('TC'), ...SQUAD_COLOURS[SHOT_COLOURS[squad.kind]], 1);
-      squad.tanks.forEach((q, i) => {
-        const back = q.kick * 0.0016;
-        const part = crew.part === 'aim' ? q.aim : clock * 22 * Math.min(1, squad.air * 1.5) + i;
-        put(MODELS[crew.model], [q.x - Math.cos(q.heading) * back, q.y - Math.sin(q.heading) * back, q.z], size * crew.size, q.heading, part, squad.air * (0.05 + Math.min(0.2, Math.abs(squad.v) * 0.09)));
-      });
-    }
-    // two ships watch the coast
-    gl.uniform4f(p.u('TC'), 0.5, 0.72, 0.85, 1);
-    for (const [x, y, way] of [[0.16, -0.462, 1], [0.36, -0.438, -1]] as const) {
-      const go = clock * 0.016 * way + x * 9;
-      put(MODELS.ship, [x + Math.sin(go) * 0.07, y + Math.cos(go) * 0.006, SEA + Math.sin(clock * 0.9 + x * 20) * 0.0004], 0.02, Math.cos(go) * way > 0 ? 0.06 * Math.cos(go) : Math.PI, clock * 1.1);
+    for (const one of placed) {
+      if (one.slot < 0) gl.uniform4f(p.u('ST'), 0, 0, 0, 1);
+      else gl.uniform4fv(p.u('ST'), this.stat, one.slot * 4, 4);
+      gl.uniform4f(p.u('TC'), ...one.colour, one.slot < 0 ? 1 : 0);
+      gl.uniform1f(p.u('TOP'), one.slot < 0 ? 1 : one.model.height);
+      this.put(p, one);
     }
 
     // from here on everything is light: it adds up
@@ -646,8 +821,27 @@ export class WarRoomRenderer {
       cloud(r.slot, level, 1.5, [7 * heat, 3.4 * heat, 1.1 * heat], 1, 6);
       cloud(r.slot, level, 2.3, [5 * heat, 2.6 * heat, 0.9 * heat], 0, 5);
     }
+    // dust and exhaust of whoever drives
+    p = use(trail);
+    gl.uniform1f(p.u('PX'), t.h / 2);
+    for (const squad of battle.squads.values()) {
+      const speed = clamp((Math.abs(squad.v) - 0.03) * 2.5);
+      if (speed <= 0 || battle.calm) continue;
+      const size = this.machine(battle) * CREWS[squad.kind].size;
+      for (const q of squad.tanks) {
+        gl.uniform4f(p.u('AT'), q.x, q.y, q.z, size);
+        gl.uniform4f(p.u('TU'), Math.cos(q.heading), Math.sin(q.heading), 0, 0);
+        for (const hot of squad.air > 0.35 ? [1] : [0, 1]) {
+          gl.uniform1f(p.u('HOT'), hot);
+          gl.uniform3f(p.u('SC'), ...(hot ? [0.5 * speed, 0.2 * speed, 0.05 * speed] : [0.085 * speed, 0.062 * speed, 0.04 * speed]) as Vec3);
+          gl.drawArrays(gl.POINTS, 0, S.TRAIL_COUNT);
+        }
+      }
+    }
     p = use(shot);
     gl.uniform1f(p.u('NOW'), clock);
+    // light adds up: many letters at once are drawn darker, or they would melt into one white spot
+    gl.uniform1f(p.u('DIM'), Math.max(0.3, Math.min(1, 17 / Math.max(1, battle.inFlight))));
     gl.uniform1f(p.u('SZ'), 0.5 * Math.min(1.2, cam.zoom / 2.1));
     gl.uniform1f(p.u('ASP'), aspect);
     gl.uniform3fv(p.u('SC'), SQUAD_COLOURS.flat());
