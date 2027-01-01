@@ -36,6 +36,7 @@ describe('the line in the bar', () => {
     expect(say({ open: order('asks') })).toMatchObject({ tone: 'ask', text: 'The CTO has a question for you' });
     expect(say({ open: order('planned'), running: task({}) }).who).toBe('coder');
     expect(say({ open: order('planned'), ended: 'Won' }).text).toBe('Won');
+    expect(say({ planning: order('planning'), ended: 'Won' }).who).toBe('cto');
     expect(waitsForAnswer([order('planning'), order('closed'), order('failed')])).toBeUndefined();
   });
 });

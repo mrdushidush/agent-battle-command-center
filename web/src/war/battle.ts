@@ -7,6 +7,10 @@ import {
 } from './land';
 import { type SquadKind, type WarAgent, type WarTask, assignSlots, isActive } from './board';
 import { CREWS } from './units';
+import { STAY } from '../log/moment';
+
+/** As long as the page stays with a base that falls, in seconds */
+const FALL = STAY / 1000;
 
 /** Numbers per shot: from (3), when, to (3), how long, letter, bow, chance, colour */
 export const SHOT_STRIDE = 12;
@@ -180,7 +184,7 @@ export class Battle {
     }
     const script = this.scriptOf(slot);
     if (script) script.fired = script.text.length;
-    if (slot === this.focus) this.held = 4;
+    if (slot === this.focus) this.held = FALL;
     this.onEvent?.({ kind: taken ? 'taken' : 'lost', slot });
   }
 
@@ -277,7 +281,7 @@ export class Battle {
     }
     this.waves = this.waves.filter((w) => w.k > 0.02);
     for (const r of this.rays) r.t += dt;
-    this.rays = this.rays.filter((r) => r.t < 5);
+    this.rays = this.rays.filter((r) => r.t < FALL);
     this.ripple.t += dt;
     this.light.alarm *= Math.exp(-dt * 0.75);
     this.light.hit *= Math.exp(-dt * 3);

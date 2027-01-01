@@ -632,7 +632,8 @@ export class WarRoomRenderer {
     };
     for (const [slot, task] of battle.tasks) {
       const shield = battle.shields.get(slot);
-      const worn = shield && !shield.bad && shield.to > 0 ? clamp((0.92 - shield.k) * 1.6) : 0;
+      // one that is still going up is not worn
+      const worn = shield && !shield.bad && shield.to > 0 ? clamp((0.92 - Math.max(shield.k, shield.to)) * 1.6) : 0;
       if (task.phase === 'lost') cloud(slot, task.level, 1.6, [0.55, 0.22, 0.18], 1);
       else if (worn > 0) cloud(slot, task.level, 1.2, [0.42 * worn, 0.27 * worn, 0.16 * worn], 1);
     }

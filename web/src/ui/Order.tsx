@@ -12,7 +12,7 @@ import { Words } from './Words';
 const FORM = {
   large: 'absolute inset-x-0 bottom-4 top-14 z-20 mx-auto w-[min(88rem,calc(100%-2rem))] bg-[rgb(7_9_11/0.95)]',
   small: 'absolute inset-x-0 top-[12%] z-20 mx-auto max-h-[calc(88%-1rem)] w-[min(60rem,calc(100%-2rem))] bg-[rgb(7_9_11/0.95)]',
-  beside: 'min-h-0 flex-1 bg-[rgb(7_9_11/0.82)]',
+  beside: 'min-h-0 flex-1 overflow-hidden bg-[rgb(7_9_11/0.82)]',
 };
 
 /** The panel that it is about now. The rest of the page is dark while one is open in the middle. */

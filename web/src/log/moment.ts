@@ -51,8 +51,8 @@ export function saying({ running, planning, open, ended, status, loading }: Now)
     const [who, does] = WORK[running.phase ?? 'localize'] ?? WORK.localize;
     return { who, text: who === 'coder' && running.wrote ? `works on ${running.wrote}` : does, tone: 'busy', since: running.startedAt };
   }
-  if (ended) return { who: null, text: ended, tone: 'busy', since: null };
   if (planning) return { who: 'cto', text: 'makes a plan', tone: 'busy', since: null };
+  if (ended) return { who: null, text: ended, tone: 'busy', since: null };
   if (loading) return { who: null, text: `Loading ${loading}…`, tone: 'busy', since: null };
   if (status.running) return { who: null, text: 'Getting the model ready…', tone: 'busy', since: null };
   const reader = status.reviewing[0]?.by;
