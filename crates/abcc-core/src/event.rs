@@ -600,6 +600,10 @@ pub enum Event {
         /// number and it is the whole of the entitlement, so it is kept beside
         /// the act rather than left to be re-derived.
         rungs: usize,
+        /// Why the gate was not green, when the operator read the work and took
+        /// it all the same. `None` is the ordinary case: every rung was green.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        despite: Option<String>,
     },
     /// 🚨 **The one control no donor in the family has** (ADR-0014 §6, F420).
     ///

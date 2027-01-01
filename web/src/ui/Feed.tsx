@@ -1,46 +1,19 @@
-import { type ReactNode, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type TaskView, isOver, isRunning } from '../log/campaign';
-import type { Order, Piece } from '../log/events';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type TaskView, isOver, isReady, isRunning } from '../log/campaign';
+import type { Piece } from '../log/events';
 import type { Line } from '../log/feed';
-import { send } from '../log/follow';
-import { nextToRead, readingTime, sentences } from '../log/sentences';
+import { nextToRead, readingTime } from '../log/sentences';
 import { feedOf, useCampaign, useVoice } from '../log/store';
 import { taskPhase } from '../war/board';
 import { clockText, phaseLook } from '../war/wallScreen';
+import { Button, useOrder } from './Button';
+import { Words } from './Words';
 import { useNow } from './useNow';
-
-export function Button({ onClick, disabled, strong, children }: { onClick: () => void; disabled?: boolean; strong?: boolean; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className={`cursor-pointer rounded-sm border px-2.5 py-1 disabled:cursor-default disabled:opacity-50 ${strong ? 'border-amber-300/70 bg-amber-300/20 text-amber-100 enabled:hover:bg-amber-300/35' : 'border-white/20 text-gray-200 enabled:hover:bg-white/10'}`}
-    >
-      {children}
-    </button>
-  );
-}
-
-/** Presses buttons, one at a time, and keeps what went wrong */
-export function useOrder() {
-  const [busy, setBusy] = useState(false);
-  const [trouble, setTrouble] = useState('');
-  const press = async (order: Order) => {
-    setBusy(true);
-    const why = await send(order);
-    setTrouble(why ?? '');
-    setBusy(false);
-    return !why;
-  };
-  return { busy, trouble, press };
-}
 
 /** What the buttons for one task are, from what is happening to it */
 function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   const { busy, trouble, press } = useOrder();
   const [asking, setAsking] = useState<'stop' | 'redirect' | null>(null);
-  const [words, setWords] = useState('');
   const running = isRunning(task);
   const held = task.state === 'holding';
   const asks = task.state === 'awaiting_orders';
@@ -51,47 +24,15 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   if (running && !mine) {
     return <p className="text-gray-400">This page did not start this run, so its buttons are in the terminal it runs in. If that terminal is closed, press Start: the task is taken up again.</p>;
   }
-  const redirect = async () => {
-    if (words.trim() && (await press({ order: 'redirect', task: task.id, prompt: words.trim() }))) {
-      setWords('');
-      setAsking(null);
-    }
-  };
   if (asking === 'redirect') {
     return (
-      <form
-        className="space-y-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void redirect();
-        }}
-      >
-        <label className="block text-gray-200" htmlFor="redirect">
-          {asks ? 'What should it do?' : 'What should it do instead?'} {running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}
-        </label>
-        <textarea
-          id="redirect"
-          autoFocus
-          rows={3}
-          value={words}
-          onChange={(e) => setWords(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setAsking(null);
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void redirect();
-            }
-          }}
-          className="w-full resize-y rounded-sm border border-white/20 bg-black/60 p-2 text-gray-100"
-        />
-        <div className="flex gap-2">
-          <Button strong disabled={busy || !words.trim()} onClick={() => void redirect()}>
-            Send
-          </Button>
-          <Button onClick={() => setAsking(null)}>Cancel</Button>
-        </div>
-        {trouble && <p className="text-rose-300">{trouble}</p>}
-      </form>
+      <Words
+        label={`${asks ? 'What should it do?' : 'What should it do instead?'} ${running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}`}
+        busy={busy}
+        trouble={trouble}
+        onCancel={() => setAsking(null)}
+        onSend={(prompt) => void press({ order: 'redirect', task: task.id, prompt }).then((done) => done && setAsking(null))}
+      />
     );
   }
   if (asking === 'stop') {
@@ -214,21 +155,23 @@ export function doingText(tool: string, args: string): string {
 const KEPT = 5;
 
 /** The model's words as sentences, one after the other, at the speed of a reader */
-function useReading(pieces: readonly Piece[]): readonly { at: number; text: string }[] {
+function useReading(pieces: readonly Piece[], turn: number): readonly { at: number; text: string }[] {
   const [shown, setShown] = useState<readonly { at: number; text: string }[]>([]);
-  const words = useRef('');
-  words.current = pieces.map((p) => ('text' in p ? p.text : '\n')).join('\n');
+  const now = useRef({ turn, words: '' });
+  now.current = { turn, words: pieces.map((p) => ('text' in p ? p.text : '\n')).join('\n') };
   useEffect(() => {
-    let last: string | undefined;
+    let read = { turn: -1, to: 0 };
     let timer = 0;
     const next = () => {
-      const sentence = nextToRead(sentences(words.current), last);
+      const { turn, words } = now.current;
+      if (turn !== read.turn) read = { turn, to: 0 };
+      const sentence = nextToRead(words, read.to);
       if (sentence) {
-        last = sentence;
+        read.to = sentence.end;
         // numbered, because a model does say the same thing twice
-        setShown((before) => [...before, { at: (before.at(-1)?.at ?? 0) + 1, text: sentence }].slice(-KEPT));
+        setShown((before) => [...before, { at: (before.at(-1)?.at ?? 0) + 1, text: sentence.text }].slice(-KEPT));
       }
-      timer = window.setTimeout(next, sentence ? readingTime(sentence) : 250);
+      timer = window.setTimeout(next, sentence ? readingTime(sentence.text) : 250);
     };
     next();
     return () => clearTimeout(timer);
@@ -246,9 +189,9 @@ const Spoken = memo(function Spoken({ text }: { text: string }) {
 });
 
 function Now({ task }: { task: TaskView }) {
-  const { pieces, doing } = useVoice();
+  const { pieces, turn, doing } = useVoice();
   const last: Piece | undefined = pieces.at(-1);
-  const shown = useReading(pieces);
+  const shown = useReading(pieces, turn);
   if (task.asks) return null;
   return (
     <div className="shrink-0 space-y-2 border-t border-white/10 p-3" aria-live="off">
@@ -282,7 +225,7 @@ function Now({ task }: { task: TaskView }) {
 }
 
 /** One task from close up: its buttons, what happened to it, and what happens right now */
-export function Feed({ task, other, onOther }: { task: TaskView; other: TaskView | undefined; onOther: () => void }) {
+export function Feed({ task, other, onOther, onResult }: { task: TaskView; other: TaskView | undefined; onOther: () => void; onResult: () => void }) {
   const { status } = useCampaign();
   const running = isRunning(task);
   const now = useNow(running);
@@ -314,6 +257,11 @@ export function Feed({ task, other, onOther }: { task: TaskView; other: TaskView
           {took !== null && <span className="ml-auto tabular-nums">{clockText(took)}</span>}
         </p>
         <Orders task={task} mine={status.running} />
+        {task.tries > 0 && !running && task.state !== 'queued' && (
+          <Button strong={isReady(task)} onClick={onResult}>
+            {isReady(task) ? 'See the result' : 'See what it changed'}
+          </Button>
+        )}
         {other && (
           <button type="button" onClick={onOther} className="cursor-pointer text-left text-sky-300 underline underline-offset-2">
             Show the task that is running

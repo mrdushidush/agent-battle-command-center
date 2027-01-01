@@ -17,6 +17,8 @@ export interface Snapshot {
 /** What the model is writing this moment */
 export interface Voice {
   pieces: readonly Piece[];
+  /** Counts the answers. With each one the pieces begin anew. */
+  turn: number;
   /** The tool that runs right now, and what it was given */
   doing: { tool: string; arguments: string } | null;
 }
@@ -41,7 +43,7 @@ function store<T>(first: T) {
 }
 
 const IDLE: Status = { running: false, trouble: null, loading: null };
-const SILENT: Voice = { pieces: [], doing: null };
+const SILENT: Voice = { pieces: [], turn: 0, doing: null };
 
 let campaign: Campaign = newCampaign();
 const page = store<Snapshot>({ tasks: [], about: null, live: false, trouble: null, status: IDLE });
@@ -90,10 +92,10 @@ export const hear: Listener['now'] = (news) => {
   if ('status' in news) publish({ status: news.status });
   else if ('turn' in news) {
     calls = [];
-    voice.set({ ...voice.get(), pieces: [] });
+    voice.set({ ...voice.get(), pieces: [], turn: voice.get().turn + 1 });
   } else {
     calls.push(...news.said.filter((p) => p.kind === 'call'));
-    voice.set({ pieces: join(voice.get().pieces, news.said), doing: doing() });
+    voice.set({ ...voice.get(), pieces: join(voice.get().pieces, news.said), doing: doing() });
   }
 };
 

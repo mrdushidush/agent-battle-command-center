@@ -3,16 +3,19 @@
 //! A verb reaches a running attempt through memory, so the buttons only work on
 //! a run of this process. One started in a terminal is shown and not steered.
 
+use std::fmt::Write as _;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use abcc_core::event::{Control, Event};
+use abcc_core::event::{Control, Event, Logged};
 use abcc_core::seq::{CheckpointId, Seq, TaskId};
-use abcc_core::task::{Command, TaskState};
+use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_engine::control::InFlight;
 use abcc_fleet::StandDown;
 use abcc_store::Store;
+use abcc_vcs::VcsError;
 use abcc_web::{Crew, Live, Order, Status};
 
 use crate::ask::Questions;
@@ -21,7 +24,7 @@ use crate::desk::{Delivered, FleetDesk};
 use crate::fleet::{self, Edge};
 use crate::lmstudio::Server;
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, models, ops};
+use crate::{AppError, Invocation, cli, land, models, operator, ops};
 
 pub(crate) struct Runner(Arc<Inner>);
 
@@ -35,6 +38,9 @@ struct Inner {
     /// Opened once, before any run, like every other console's.
     desk: Mutex<FleetDesk>,
     now: Mutex<Now>,
+    /// Somebody chose a model on the page, which counts more than the name that
+    /// `abcc serve` was started with.
+    chosen: AtomicBool,
 }
 
 #[derive(Default)]
@@ -72,6 +78,7 @@ impl Runner {
             stand_down,
             live,
             now: Mutex::default(),
+            chosen: AtomicBool::new(false),
         })))
     }
 
@@ -117,6 +124,7 @@ impl Runner {
             lock: Some(inner.free(&now)?),
         };
         now.loading = true;
+        inner.chosen.store(true, Ordering::Relaxed);
         inner.live.status(Status {
             loading: Some(model.clone()),
             ..Status::default()
@@ -153,7 +161,15 @@ impl Runner {
         if self.0.in_flight.flying() == Some(id) {
             return self.steer(task, Control::Kill);
         }
-        self.not_elsewhere(id)?;
+        let mut store = self.not_elsewhere(id)?;
+        if matches!(
+            ops::row(&store, id)?.state,
+            TaskState::Accomplished { .. } | TaskState::Failed { .. }
+        ) {
+            not_on_the_branch(&store, id)?;
+            let reason = AbortReason::Operator { by: operator() };
+            return ops::command(&mut store, id, Command::Overrule { reason }).map(drop);
+        }
         ops::finish(
             &self.0.at,
             cli::TaskRef(task),
@@ -165,7 +181,11 @@ impl Runner {
 
     fn go_on(&self, task: i64) -> Result<(), AppError> {
         let id = TaskId::at(Seq::new(task));
-        self.held(id)?;
+        if !matches!(self.row(id)?.1, TaskState::Holding { .. }) {
+            return Err(AppError::Refused(
+                "Only a paused task can go on.".to_owned(),
+            ));
+        }
         locked(&self.0.desk).request(id, Control::Resume)?;
         self.start()
     }
@@ -182,11 +202,87 @@ impl Runner {
         if self.0.in_flight.flying() == Some(id) {
             return self.steer(task, control);
         }
-        // Paused already, so there is no worker to acknowledge the new words. It
-        // is on the log as taken, which is what the next attempt reads.
-        let mut store = self.answered(id, prompt)?;
+        let (mut store, state) = self.row(id)?;
+        let onto_hold = match state {
+            TaskState::Holding { .. } => None,
+            TaskState::AwaitingOrders { prompt: asked, .. } => {
+                let checkpoint = left(&store, id)?;
+                store.append(Event::OperatorAnswered {
+                    task: id,
+                    prompt: asked,
+                    answer: prompt.to_owned(),
+                })?;
+                Some(Command::Hold { checkpoint })
+            }
+            TaskState::Accomplished { .. } | TaskState::Failed { .. } => {
+                not_on_the_branch(&store, id)?;
+                let checkpoint = left(&store, id)?;
+                Some(Command::SendBack { checkpoint })
+            }
+            _ => {
+                return Err(AppError::Refused(
+                    "That task can't be sent on now.".to_owned(),
+                ));
+            }
+        };
+        // There is no worker to acknowledge the new words, so they go on the log
+        // as taken, which is what the next attempt reads. They go there before
+        // the task is on hold: the crew may be at work on another task, and it
+        // takes this one up at that moment, with the last words it finds.
         locked(&self.0.desk).request(id, control.clone())?;
         store.append(Event::ControlApplied { task: id, control })?;
+        if let Some(command) = onto_hold {
+            ops::command(&mut store, id, command)?;
+        }
+        self.start()
+    }
+
+    /// The same order once more, for work that does not fit on the branch any
+    /// more. It is a new task with everything that was said about the old one.
+    fn again(&self, task: i64) -> Result<(), AppError> {
+        let id = TaskId::at(Seq::new(task));
+        let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
+        let old = ops::row(&store, id)?;
+        let over = match old.state {
+            TaskState::Accomplished { .. } | TaskState::Failed { .. } => true,
+            TaskState::AwaitingOrders { .. } | TaskState::Holding { .. } => false,
+            _ => {
+                return Err(AppError::Refused(
+                    "That task can't be ordered again now.".to_owned(),
+                ));
+            }
+        };
+        not_on_the_branch(&store, id)?;
+        let mut prompt = old.prompt;
+        let mut level = None;
+        for logged in store.task_history(id)? {
+            match logged.event {
+                Event::TaskRated { level: l, by, .. } => level = Some((l, by)),
+                Event::ControlApplied {
+                    control: Control::Redirect { prompt: more },
+                    ..
+                } => {
+                    let _ = write!(prompt, "\n\n{more}");
+                }
+                _ => {}
+            }
+        }
+        let ground = ops::ground(&self.0.at)?;
+        let (new, _) = ops::new_task(&mut store, &ground, &prompt, Some(&old.title))?;
+        if let Some((level, by)) = level {
+            store.append(Event::TaskRated {
+                task: new,
+                level,
+                by,
+            })?;
+        }
+        let reason = AbortReason::Superseded { by: new };
+        let end = if over {
+            Command::Overrule { reason }
+        } else {
+            Command::Abort { reason }
+        };
+        ops::command(&mut store, id, end)?;
         self.start()
     }
 
@@ -199,51 +295,19 @@ impl Runner {
         ))
     }
 
-    /// The log, if this task is paused.
-    fn held(&self, task: TaskId) -> Result<Store, AppError> {
+    fn row(&self, task: TaskId) -> Result<(Store, TaskState), AppError> {
         let store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
-        match ops::row(&store, task)?.state {
-            TaskState::Holding { .. } => Ok(store),
-            _ => Err(AppError::Refused(
-                "Only a paused task can go on.".to_owned(),
-            )),
-        }
+        let state = ops::row(&store, task)?.state;
+        Ok((store, state))
     }
 
-    /// The log, if this task is paused or waits for the operator. The words
-    /// answer its question then, and it is paused at the work it left.
-    fn answered(&self, task: TaskId, words: &str) -> Result<Store, AppError> {
-        let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
-        let TaskState::AwaitingOrders { prompt, .. } = ops::row(&store, task)?.state else {
-            return self.held(task);
-        };
-        let left = store
-            .task_history(task)?
-            .iter()
-            .rev()
-            .find(|l| matches!(l.event, Event::CheckpointTaken { .. }))
-            .map(|l| CheckpointId::at(l.seq));
-        let Some(checkpoint) = left else {
-            return Err(AppError::Refused(
-                "That task left no work to go on from. Order it again as a new task.".to_owned(),
-            ));
-        };
-        store.append(Event::OperatorAnswered {
-            task,
-            prompt,
-            answer: words.to_owned(),
-        })?;
-        ops::command(&mut store, task, Command::Hold { checkpoint })?;
-        Ok(store)
-    }
-
-    fn not_elsewhere(&self, task: TaskId) -> Result<(), AppError> {
-        let store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
-        match ops::row(&store, task)?.state {
+    fn not_elsewhere(&self, task: TaskId) -> Result<Store, AppError> {
+        let (store, state) = self.row(task)?;
+        match state {
             TaskState::Deployed { .. } | TaskState::Engaged { .. } => Err(AppError::Refused(
                 "This page did not start that run. Stop it in its terminal.".to_owned(),
             )),
-            _ => Ok(()),
+            _ => Ok(store),
         }
     }
 }
@@ -257,6 +321,12 @@ impl Crew for Runner {
             Order::Stop { task } => self.stop(task),
             Order::Redirect { task, prompt } => self.redirect(task, &prompt),
             Order::Answer { asked, allowed } => self.answer(asked, allowed),
+            Order::Accept {
+                task,
+                attempt,
+                unchecked,
+            } => land::accept(&self.0.at, task, attempt, unchecked),
+            Order::Again { task } => self.again(task),
             Order::Load { model } => self.load(model),
             Order::Unload => self.unload(),
             Order::Settings { model, settings } => serde_json::from_value(settings)
@@ -264,6 +334,10 @@ impl Crew for Runner {
                 .and_then(|settings| models::set(&self.0.server(), &model, settings)),
         }
         .map_err(|e| in_words(&e))
+    }
+
+    fn result(&self, task: i64) -> Result<serde_json::Value, String> {
+        land::result(&self.0.at, task).map_err(|e| in_words(&e))
     }
 
     fn models(&self) -> Result<serde_json::Value, String> {
@@ -288,10 +362,7 @@ impl Inner {
     }
 
     fn server(&self) -> Server {
-        Server {
-            base: ops::base_url(self.args.base_url.as_deref()),
-            key: ops::api_key(),
-        }
+        Server::of(&self.args)
     }
 
     /// The right to use the model, if nobody is using it.
@@ -311,6 +382,7 @@ impl Inner {
     fn with_model(&self) -> Result<cli::Run, AppError> {
         let mut args = self.args.clone();
         let named = ops::model_name(args.model.as_deref()).ok();
+        let named = named.filter(|_| !self.chosen.load(Ordering::Relaxed));
         let loading = |model: Option<&str>| {
             self.live.status(Status {
                 running: true,
@@ -377,6 +449,31 @@ impl Drop for Over {
     }
 }
 
+/// The work a task left, which is what it goes on from.
+fn left(store: &Store, task: TaskId) -> Result<CheckpointId, AppError> {
+    store
+        .task_history(task)?
+        .iter()
+        .rev()
+        .find(|l| matches!(l.event, Event::CheckpointTaken { .. }))
+        .map(|l| CheckpointId::at(l.seq))
+        .ok_or_else(|| {
+            AppError::Refused(
+                "That task left no work to go on from. Order it again as a new task.".to_owned(),
+            )
+        })
+}
+
+fn not_on_the_branch(store: &Store, task: TaskId) -> Result<(), AppError> {
+    let landed = |l: &Logged| matches!(l.event, Event::ChangeLanded { .. });
+    if store.task_history(task)?.iter().any(landed) {
+        return Err(AppError::Refused(
+            "That work is on the branch already. Order what is missing as a new task.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// What went wrong, for somebody who is looking at a page and not at a terminal.
 fn in_words(e: &AppError) -> String {
     match e {
@@ -384,6 +481,10 @@ fn in_words(e: &AppError) -> String {
             "The model server does not answer. Open LM Studio, turn its local server on, and try \
              again."
                 .to_owned()
+        }
+        // What was run is for a log. What git says is for the one who looks.
+        AppError::Vcs(VcsError::Git { stderr, .. }) if !stderr.is_empty() => {
+            format!("git did not do it:\n{stderr}")
         }
         other => other.to_string(),
     }

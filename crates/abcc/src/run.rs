@@ -71,6 +71,7 @@ pub fn attempt(
     // 🚨 Before the checkpoint, before the worktree, before the slot. Everything
     // after this point costs real time and produces real records, and all of it
     // would be about the wrong model.
+    let run = &models::for_a_terminal(run, out)?;
     let Confirmed {
         model,
         evict_window,

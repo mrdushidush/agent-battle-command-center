@@ -270,6 +270,7 @@ impl Fold {
                 from,
                 to,
                 rungs,
+                despite: _,
             } => {
                 self.ladder.record_landing(Landed {
                     change: change.clone(),

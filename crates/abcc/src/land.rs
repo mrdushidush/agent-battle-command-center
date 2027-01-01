@@ -75,11 +75,13 @@
 use std::collections::HashMap;
 use std::io::Write;
 
+use abcc_core::attempt::Cause;
 use abcc_core::event::Event;
 use abcc_core::outcome::{Headline, Outcome, Report};
 use abcc_core::replay::{AttemptTrace, Replay, TaskTrace};
 use abcc_core::seq::{AttemptId, Seq, TaskId};
-use abcc_vcs::Sha;
+use abcc_core::task::{AbortReason, Command, TaskState};
+use abcc_vcs::{Repo, Sha};
 
 use crate::ops::{self, open_log};
 use crate::{AppError, Invocation, cli, operator};
@@ -154,6 +156,11 @@ pub(crate) fn landing(
                 });
             }
             Err(why) => seen.push(format!("{} {why}", attempt.id)),
+        }
+        // The operator sent the work before this on with other words, so what
+        // passed back then is no longer what was asked for.
+        if matches!(attempt.cause, Cause::Edit { .. }) {
+            break;
         }
     }
     Err(format!(
@@ -242,38 +249,7 @@ pub fn land(
 
     let landing = landing(trace, &checkpoints(&log)).map_err(AppError::Refused)?;
 
-    // Before the patch, because a refusal after a partial apply is the one
-    // failure that costs the operator work rather than a retry.
-    if !ground.repo.is_clean()? {
-        return Err(AppError::Refused(format!(
-            "{} has uncommitted changes. A landing applies a patch to this tree, so it refuses \
-             rather than mix somebody's work into an attempt's — commit or stash first.",
-            ground.repo.root().display()
-        )));
-    }
-
-    let from = sha(&landing.from)?;
-    let to = sha(&landing.to)?;
-    let patch = ground.repo.patch_between(&from, &to)?;
-    refuse_unlandable(&patch)?;
-
-    // 🚨 **`git apply --3way` is not all-or-nothing, and finding that out is
-    // what this line is.** The plain applier is: it stages nothing unless the
-    // whole patch applies. The three-way fallback is a *merge*, so a hunk it
-    // cannot reconcile is written to the file with conflict markers and left as
-    // an unmerged index entry — `Applied patch to 'src.rs' with conflicts. U
-    // src.rs`, exit 1. A verb that returned that error and stopped would hand
-    // the operator a checkout in mid-merge for a landing that did not happen.
-    //
-    // The undo is exact because [`Repo::is_clean`] was asked first: there is
-    // nothing in this tree that is not in `HEAD`, so resetting to `HEAD` can
-    // only remove what the failed apply just wrote.
-    if let Err(refused) = ground.repo.apply(&patch) {
-        let head = ground.repo.head()?;
-        ground.repo.restore(&head)?;
-        return Err(refused.into());
-    }
-    let change = ground.repo.commit(&message(trace, &landing))?;
+    let change = bring_in(&ground.repo, trace, &landing, None)?;
 
     store.append(Event::ChangeLanded {
         task: id,
@@ -282,6 +258,7 @@ pub fn land(
         from: landing.from.clone(),
         to: landing.to.clone(),
         rungs: landing.rungs,
+        despite: None,
     })?;
 
     writeln!(
@@ -303,6 +280,238 @@ pub fn land(
         change.as_str()
     )?;
     Ok(())
+}
+
+/// Make one commit of the work on the branch the checkout is on, or leave the
+/// checkout exactly as it was.
+fn bring_in(
+    repo: &Repo,
+    trace: &TaskTrace,
+    landing: &Landing,
+    despite: Option<&str>,
+) -> Result<Sha, AppError> {
+    let patch = repo.patch_between(&sha(&landing.from)?, &sha(&landing.to)?)?;
+    refuse_unlandable(&patch)?;
+    let _still = abcc_vcs::standing_still();
+
+    // Before the patch, because a refusal after a partial apply is the one
+    // failure that costs the operator work rather than a retry.
+    if !repo.is_clean()? {
+        return Err(AppError::Refused(format!(
+            "{} has uncommitted changes. A landing applies a patch to this tree, so it refuses \
+             rather than mix somebody's work into an attempt's — commit or stash first.",
+            repo.root().display()
+        )));
+    }
+
+    // 🚨 **`git apply --3way` is not all-or-nothing, and finding that out is
+    // what this line is.** The plain applier is: it stages nothing unless the
+    // whole patch applies. The three-way fallback is a *merge*, so a hunk it
+    // cannot reconcile is written to the file with conflict markers and left as
+    // an unmerged index entry — `Applied patch to 'src.rs' with conflicts. U
+    // src.rs`, exit 1. A verb that returned that error and stopped would hand
+    // the operator a checkout in mid-merge for a landing that did not happen.
+    // The same goes for a commit that a hook of the repository refuses.
+    //
+    // The undo is exact because [`Repo::is_clean`] was asked first: git knows
+    // nothing in this tree that is not in `HEAD`, so resetting to `HEAD` can
+    // only remove what was just written.
+    repo.apply(&patch)
+        .and_then(|()| repo.commit(&message(trace, landing, despite)))
+        .or_else(|refused| {
+            repo.restore(&repo.head()?)?;
+            Err(refused.into())
+        })
+}
+
+/// What the last attempt of a task left behind, whether or not it passed.
+struct Work {
+    landing: Landing,
+    /// Why the gate is not green, in one line. `None` when it is.
+    despite: Option<String>,
+}
+
+/// ⚠ The *last* attempt and no older one, unlike [`landing`]: this is for
+/// somebody who looks at the task as it stands now.
+fn work(log: &[abcc_core::event::Logged], trace: &TaskTrace) -> Result<Work, AppError> {
+    let refuse = |why: &str| AppError::Refused(why.to_owned());
+    let attempt = trace
+        .attempts
+        .last()
+        .ok_or_else(|| refuse("That task has not run yet, so there is no work to look at."))?;
+    let points = checkpoints(log);
+    let from = began(trace, attempt, &points)
+        .ok_or_else(|| refuse("The log does not say what that work began from."))?;
+    let (to, rungs, despite) = match green(attempt) {
+        Ok((to, rungs)) => (to, rungs, None),
+        Err(why) => {
+            // An attempt that was cut off before its first step took no snapshot
+            // of its own. What it opened on is what there is.
+            let opened = || points.get(&attempt.checkpoint_from?.born()).cloned();
+            let to = closing(log, attempt, trace.id)
+                .or_else(opened)
+                .ok_or_else(|| refuse("That task left no work behind."))?;
+            let passed = |o: &&Outcome| matches!(o, Outcome::Measured(m) if m.exit == 0);
+            let rungs = attempt.rungs.iter().filter(passed).count();
+            (to, rungs, Some(first_line(&why).to_owned()))
+        }
+    };
+    Ok(Work {
+        landing: Landing {
+            attempt: attempt.id,
+            from,
+            to,
+            rungs,
+        },
+        despite,
+    })
+}
+
+/// A page can't show more than this in one go.
+const MOST_OF_A_PATCH: usize = 600_000;
+
+/// The work of a task, for the page: the patch, what the checks said of it, and
+/// where it would go.
+pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::Value, AppError> {
+    let ground = ops::ground(invocation)?;
+    let store = open_log(&ground.home)?;
+    let log = crate::fun::read_all(&store)?;
+    let replay = Replay::over(&log);
+    let trace = traced(&replay, task)?;
+    let Work { landing, despite } = work(&log, trace)?;
+    let (from, to) = (sha(&landing.from)?, sha(&landing.to)?);
+    let mut patch = ground.repo.patch_between(&from, &to)?;
+    let accepted = landed(trace);
+    let in_the_way = if accepted.is_some() {
+        Vec::new()
+    } else {
+        ground.repo.conflicts(&from, &to)?
+    };
+    let cut = patch.len() > MOST_OF_A_PATCH;
+    if cut {
+        let end = patch.floor_char_boundary(MOST_OF_A_PATCH);
+        patch.truncate(patch[..end].rfind('\n').map_or(end, |at| at + 1));
+    }
+    let checks = trace
+        .attempts
+        .last()
+        .map_or(&[][..], |a| &a.rungs)
+        .iter()
+        .map(|outcome| match outcome {
+            Outcome::Measured(m) => serde_json::json!({
+                "name": m.rung, "ok": m.exit == 0, "detail": m.detail, "counts": m.counts,
+            }),
+            Outcome::Unmeasured { rung, why } => serde_json::json!({
+                "name": rung, "ok": null, "detail": why.to_string(), "counts": null,
+            }),
+        })
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({
+        "task": task,
+        "attempt": landing.attempt.born().get(),
+        "despite": despite,
+        "accepted": accepted,
+        "in_the_way": in_the_way,
+        "branch": ground.repo.branch()?,
+        "clean": ground.repo.is_clean()?,
+        "checks": checks,
+        "patch": patch,
+        "cut": cut,
+    }))
+}
+
+/// The operator read the work and takes it: one commit on their branch.
+///
+/// `attempt` is the one whose work they read. With `unchecked` they take work
+/// that did not pass every check, and the log and the commit both say so.
+pub(crate) fn accept(
+    invocation: &Invocation,
+    task: i64,
+    attempt: i64,
+    unchecked: bool,
+) -> Result<(), AppError> {
+    let ground = ops::ground(invocation)?;
+    let mut store = open_log(&ground.home)?;
+    let log = crate::fun::read_all(&store)?;
+    let replay = Replay::over(&log);
+    let trace = traced(&replay, task)?;
+    let refuse = |why: &str| Err(AppError::Refused(why.to_owned()));
+    let state = ops::row(&store, trace.id)?.state;
+    match state {
+        TaskState::Queued | TaskState::Deployed { .. } | TaskState::Engaged { .. } => {
+            return refuse("The crew is not done with that task. Pause it first.");
+        }
+        TaskState::Commandeered { .. } => {
+            return refuse("You took that task over in a terminal. Finish it there.");
+        }
+        TaskState::Aborted { .. } => {
+            return refuse("That task was ended, so it can't be accepted.");
+        }
+        _ => {}
+    }
+    if landed(trace).is_some() {
+        return refuse("That work was accepted before. It is on the branch already.");
+    }
+    let Work { landing, despite } = work(&log, trace)?;
+    if landing.attempt.born().get() != attempt {
+        return refuse("There is newer work on that task. Look at it first.");
+    }
+    if let Some(why) = &despite
+        && !unchecked
+    {
+        return refuse(&format!("Not every check passed: {why}."));
+    }
+    if ground.repo.branch()?.is_none() {
+        return refuse("Your repository is on no branch, so a commit would get lost.");
+    }
+    let in_the_way = ground
+        .repo
+        .conflicts(&sha(&landing.from)?, &sha(&landing.to)?)?;
+    if !in_the_way.is_empty() {
+        return refuse(&format!(
+            "That work does not fit any more: {} was changed in the same place since it began.",
+            in_the_way.join(", ")
+        ));
+    }
+    let change = bring_in(&ground.repo, trace, &landing, despite.as_deref())?;
+    store.append(Event::ChangeLanded {
+        task: trace.id,
+        attempt: landing.attempt,
+        change: change.as_str().to_owned(),
+        from: landing.from,
+        to: landing.to,
+        rungs: landing.rungs,
+        despite,
+    })?;
+    match state {
+        TaskState::Accomplished { .. } => Ok(()),
+        TaskState::Failed { .. } => {
+            let reason = AbortReason::CompletedByOperator { by: operator() };
+            ops::command(&mut store, trace.id, Command::Overrule { reason }).map(drop)
+        }
+        _ => ops::finish(
+            invocation,
+            cli::TaskRef(task),
+            Some("read and accepted on the web page"),
+            ops::Finish::Accept,
+            &mut std::io::sink(),
+        ),
+    }
+}
+
+/// The commit this task's work is in, once it was accepted.
+fn landed(trace: &TaskTrace) -> Option<&str> {
+    trace
+        .attempts
+        .iter()
+        .rev()
+        .find_map(|a| a.landed.as_deref())
+}
+
+fn traced(replay: &Replay, task: i64) -> Result<&TaskTrace, AppError> {
+    replay
+        .task(TaskId::at(Seq::new(task)))
+        .ok_or_else(|| AppError::Refused("There is no such task.".to_owned()))
 }
 
 /// The checkpoint an attempt closed on, for the attempts a landing will not
@@ -477,10 +686,13 @@ fn sha(raw: &str) -> Result<Sha, AppError> {
 /// and W13 accepts that cost only because the trailer is machine-readable. A
 /// landing that dropped it would make the agent-authored share uncountable at
 /// exactly the moment it starts to matter.
-fn message(trace: &TaskTrace, landing: &Landing) -> String {
+fn message(trace: &TaskTrace, landing: &Landing, despite: Option<&str>) -> String {
+    let despite = despite.map_or_else(String::new, |why| {
+        format!("Taken by the operator although not every check passed: {why}\n")
+    });
     format!(
-        "{}\n\nLanded from {} by `abcc land`: {} rung(s) green at {}.\n\
-         Checkpoints {}..{}.\n\n\
+        "{}\n\nMade by the abcc crew in {}: {} check(s) passed on {}.\n\
+         Checkpoints {}..{}.\n{despite}\n\
          Co-authored-by: abcc <abcc@localhost>\n\
          Landed-by: {}\n",
         trace.title,
@@ -496,7 +708,6 @@ fn message(trace: &TaskTrace, landing: &Landing) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abcc_core::attempt::Cause;
     use abcc_core::outcome::Measurement;
     use abcc_core::replay::{Made, Spend};
     use abcc_core::seq::{CheckpointId, UnitId};
@@ -696,13 +907,14 @@ mod tests {
                 to: B.to_owned(),
                 rungs: 4,
             },
+            None,
         );
         assert!(msg.starts_with("a task\n"), "{msg}");
         assert!(
             msg.contains("\nCo-authored-by: abcc <abcc@localhost>\n"),
             "{msg}"
         );
-        assert!(msg.contains("4 rung(s) green"), "{msg}");
+        assert!(msg.contains("4 check(s) passed"), "{msg}");
     }
 
     #[test]

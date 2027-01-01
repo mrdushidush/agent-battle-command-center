@@ -444,6 +444,7 @@ fn land_one(subject: &Subject, task: i64) {
             from: "1".repeat(40),
             to: "2".repeat(40),
             rungs: 4,
+            despite: None,
         })
         .expect("land");
 }

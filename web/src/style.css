@@ -36,6 +36,13 @@ body,
   outline-offset: 2px;
 }
 
+/* Code is shown sign by sign: the font would make one arrow of => */
+pre,
+code,
+.code {
+  font-variant-ligatures: none;
+}
+
 /* Thin bars: the panels are small */
 * {
   scrollbar-width: thin;

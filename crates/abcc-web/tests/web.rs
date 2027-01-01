@@ -28,6 +28,13 @@ impl Crew for Clerk {
         }
     }
 
+    fn result(&self, task: i64) -> Result<serde_json::Value, String> {
+        match task {
+            7 => Ok(serde_json::json!({ "task": 7 })),
+            _ => Err("There is no such task.".to_owned()),
+        }
+    }
+
     fn models(&self) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!({ "managed": false }))
     }

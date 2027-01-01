@@ -15,10 +15,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use abcc::cli::{Command, Invocation, Run};
+use abcc_core::attempt::{AttemptOutcome, Cause};
 use abcc_core::event::{Control, Event};
-use abcc_core::seq::{Seq, TaskId};
-use abcc_core::task::{AbortReason, TaskState};
+use abcc_core::outcome::{Measurement, Outcome};
+use abcc_core::seq::{AttemptId, CheckpointId, PromptId, Seq, TaskId, UnitId};
+use abcc_core::task::{AbortReason, Command as Step, TaskState};
 use abcc_store::Store;
+use abcc_vcs::{Repo, checkpoint_ref};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 
@@ -400,6 +403,23 @@ impl Page {
             .send()
             .expect("answer");
         (answer.status().as_u16(), answer.text().expect("text"))
+    }
+
+    fn root(&self) -> PathBuf {
+        self.home.with_file_name("subject")
+    }
+
+    /// What the page is told about a task's work, or the sentence why not.
+    fn result(&self, task: i64) -> (u16, Value) {
+        let answer = self
+            .client
+            .get(format!("{}/api/result/{task}", self.at.0))
+            .header("Authorization", format!("Bearer {}", self.at.1))
+            .send()
+            .expect("answer");
+        let status = answer.status().as_u16();
+        let text = answer.text().expect("text");
+        (status, serde_json::from_str(&text).unwrap_or(json!(text)))
     }
 
     fn models(&self) -> Value {
@@ -832,6 +852,91 @@ fn the_page_loads_one_model_at_a_time_and_with_its_settings() {
     assert_eq!(brain.most.load(Ordering::SeqCst), 1);
 }
 
+/// Somebody loaded it for four jobs at a time, which takes the memory of four.
+/// And a setting that was saved without loading again is not in force yet. Start
+/// puts both right before it works.
+#[test]
+fn a_model_that_is_loaded_in_another_way_is_loaded_again_before_a_run() {
+    let (brain, base) = Brain::studio(&[MODEL], Mood::Idles);
+    let by_hand = json!({"model": MODEL, "context_length": 32000, "parallel": 4});
+    brain.loads.lock().expect("lock").push(by_hand);
+    let page = Page::with(&base, None);
+    page.task("add a line");
+    page.do_press(&json!({"order": "start"}));
+    assert_eq!(page.over(), None);
+    let loads = brain.loads.lock().expect("lock").clone();
+    assert_eq!(loads[1..], [json!({"model": MODEL, "parallel": 1})]);
+    assert_eq!(brain.held(), [MODEL]);
+    assert_eq!(brain.most.load(Ordering::SeqCst), 1);
+
+    page.do_press(&json!({"order": "settings", "model": MODEL,
+                          "settings": {"context_length": 20000}}));
+    page.task("add another line");
+    page.do_press(&json!({"order": "start"}));
+    assert_eq!(page.over(), None);
+    let last = brain.loads.lock().expect("lock").last().cloned();
+    assert_eq!(
+        last,
+        Some(json!({"model": MODEL, "parallel": 1, "context_length": 20000}))
+    );
+
+    // Taken back: the server still says 20000, and the page knows whose it is.
+    page.do_press(&json!({"order": "settings", "model": MODEL, "settings": {}}));
+    assert_eq!(page.models()["models"][0]["as_set"], json!(false));
+    page.do_press(&json!({"order": "load", "model": MODEL}));
+    assert_eq!(page.loaded(), None);
+    assert_eq!(page.models()["models"][0]["as_set"], json!(true));
+}
+
+/// A terminal goes the same way: LM Studio would load the model by itself when
+/// the first question names it, with whatever it thinks is right.
+#[test]
+fn a_run_in_a_terminal_loads_the_model_for_one_job_at_a_time() {
+    let (brain, base) = Brain::studio(&[], Mood::Idles);
+    let page = Page::with(&base, None);
+    let run = |model: &str| {
+        let task = page.task("add a line").born().get().to_string();
+        let out = OsCommand::new(env!("CARGO_BIN_EXE_abcc"))
+            .args(["run", "--task", &task, "--url", &base, "--model", model])
+            .arg("--home")
+            .arg(&page.home)
+            .current_dir(page.root())
+            .env("LOCALAPPDATA", page.home.with_file_name("data"))
+            .env("XDG_DATA_HOME", page.home.with_file_name("data"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("abcc run");
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let said = run(MODEL);
+    assert_eq!(
+        *brain.loads.lock().expect("lock"),
+        [json!({"model": MODEL, "parallel": 1})],
+        "{said}"
+    );
+    let said = run("another");
+    assert!(said.contains("LM Studio holds the-one"), "{said}");
+    assert_eq!(brain.held(), [MODEL]);
+}
+
+/// `abcc serve --model` is where the page starts from, and no more than that.
+#[test]
+fn a_model_that_was_chosen_on_the_page_counts_more_than_the_command_line() {
+    let (brain, base) = Brain::studio(&["another"], Mood::Idles);
+    let page = Page::with(&base, Some(MODEL));
+    page.task("add a line");
+    page.do_press(&json!({"order": "start"}));
+    let why = page.over().expect("a reason");
+    assert!(why.contains("LM Studio holds another"), "{why}");
+    assert_eq!(page.models()["last"], json!(null));
+
+    page.do_press(&json!({"order": "load", "model": "another"}));
+    assert_eq!(page.loaded(), None);
+    page.do_press(&json!({"order": "start"}));
+    assert_eq!(page.over(), None);
+    assert!(brain.asked().iter().all(|a| a["model"] == "another"));
+}
+
 #[test]
 fn a_model_that_cannot_be_loaded_says_why_and_leaves_nothing_behind() {
     let (brain, base) = Brain::studio(&["another"], Mood::Thinks);
@@ -854,4 +959,293 @@ fn a_model_that_cannot_be_loaded_says_why_and_leaves_nothing_behind() {
     page.do_press(&json!({"order": "start"}));
     let trouble = page.over().expect("a reason");
     assert!(trouble.starts_with("No model is loaded."), "{trouble}");
+}
+
+// ---------------------------------------------------------------------------
+// the result
+// ---------------------------------------------------------------------------
+
+/// A task whose one attempt added "two" to `notes.txt`, with a gate that
+/// answered like this. Written straight into the log: no model has to run for it.
+fn worked_on(page: &Page, tests: i32) -> (TaskId, i64) {
+    added(page, "two", tests)
+}
+
+fn added(page: &Page, line: &str, tests: i32) -> (TaskId, i64) {
+    let task = page.task("add a line");
+    let root = page.root();
+    let repo = Repo::open(&root).expect("repo");
+    let mut store = page.log();
+    let snap = |store: &mut Store, name: &str| {
+        let git_ref = checkpoint_ref(name, task.born().get());
+        let sha = repo.checkpoint(&git_ref, name).expect("checkpoint");
+        let sha_text = sha.as_str().to_owned();
+        let event = Event::CheckpointTaken {
+            task,
+            sha: sha_text.clone(),
+            git_ref,
+        };
+        (sha, store.append(event).expect("append").seq, sha_text)
+    };
+    let (before, opened, _) = snap(&mut store, "before");
+    let unit = UnitId(0);
+    store.apply(task, Step::Deploy { unit }).expect("deploy");
+    let started = store
+        .append(Event::AttemptStarted {
+            task,
+            unit,
+            cause: Cause::Fresh,
+            checkpoint_from: Some(CheckpointId::at(opened)),
+        })
+        .expect("attempt");
+    let attempt = AttemptId::at(started.seq);
+    store.apply(task, Step::Engage { attempt }).expect("engage");
+    fs::write(root.join("notes.txt"), format!("one\n{line}\n")).expect("write");
+    let (_, _, after) = snap(&mut store, "after");
+    repo.restore(&before).expect("restore");
+    for (rung, exit) in [("structural", 0), ("acceptance", tests)] {
+        let outcome = Outcome::Measured(Measurement {
+            rung: rung.to_owned(),
+            sha: after.clone(),
+            exit,
+            counts: None,
+            detail: format!("what {rung} said"),
+        });
+        store
+            .append(Event::RungRecorded { attempt, outcome })
+            .expect("rung");
+    }
+    store
+        .append(Event::AttemptEnded {
+            task,
+            attempt,
+            outcome: if tests == 0 {
+                AttemptOutcome::Success
+            } else {
+                AttemptOutcome::Refused {
+                    rung: "acceptance".to_owned(),
+                    detail: "no".to_owned(),
+                }
+            },
+        })
+        .expect("ended");
+    let end = if tests == 0 {
+        Step::Accomplish { attempt }
+    } else {
+        let asked = store
+            .append(Event::OperatorPrompted {
+                task,
+                attempt,
+                question: "what now?".to_owned(),
+            })
+            .expect("question");
+        let prompt = PromptId::at(asked.seq);
+        Step::RequestOrders { attempt, prompt }
+    };
+    store.apply(task, end).expect("end");
+    (task, started.seq.get())
+}
+
+fn commits(root: &Path) -> Vec<String> {
+    let out = OsCommand::new("git")
+        .current_dir(root)
+        .args(["log", "--format=%B%x00"])
+        .output()
+        .expect("git");
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+        .collect()
+}
+
+#[test]
+fn the_operator_reads_the_work_and_accepts_it() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (task, attempt) = worked_on(&page, 0);
+    let id = task.born().get();
+
+    let (status, result) = page.result(id);
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["attempt"], json!(attempt));
+    assert_eq!(result["despite"], json!(null));
+    assert_eq!(result["accepted"], json!(null));
+    assert_eq!(result["branch"], "main");
+    assert_eq!(result["clean"], json!(true));
+    assert_eq!(result["checks"][1]["detail"], "what acceptance said");
+    let patch = result["patch"].as_str().expect("a patch");
+    assert!(patch.contains("\n+two"), "{patch}");
+
+    let accept = |attempt| json!({"order": "accept", "task": id, "attempt": attempt});
+    let (status, why) = page.press(&accept(attempt + 1));
+    assert_eq!(status, 409);
+    assert!(why.contains("newer work"), "{why}");
+
+    // Nothing of it is mixed with what the operator is working on.
+    fs::write(page.root().join("notes.txt"), "mine\n").expect("write");
+    assert_eq!(page.result(id).1["clean"], json!(false));
+    let (status, why) = page.press(&accept(attempt));
+    assert_eq!(status, 409);
+    assert!(why.contains("uncommitted changes"), "{why}");
+    fs::write(page.root().join("notes.txt"), "one\n").expect("write");
+
+    page.do_press(&accept(attempt));
+    assert_eq!(
+        fs::read_to_string(page.root().join("notes.txt")).expect("read"),
+        "one\ntwo\n"
+    );
+    assert_eq!(commits(&page.root()).len(), 2);
+    assert!(commits(&page.root())[0].starts_with("add a line\n"));
+    let after = page.result(id).1;
+    assert_eq!(after["accepted"].as_str().map(str::len), Some(40));
+
+    // It is done now, and there is no way back.
+    for order in [
+        accept(attempt),
+        json!({"order": "redirect", "task": id, "prompt": "more"}),
+        json!({"order": "stop", "task": id}),
+    ] {
+        let (status, why) = page.press(&order);
+        assert_eq!(status, 409, "{order}");
+        assert!(why.contains("on the branch already"), "{why}");
+    }
+    assert!(matches!(page.state(task), TaskState::Accomplished { .. }));
+}
+
+#[test]
+fn work_that_did_not_pass_is_taken_only_when_the_operator_insists() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (task, attempt) = worked_on(&page, 1);
+    let id = task.born().get();
+    let why = page.result(id).1["despite"].clone();
+    assert!(
+        why.as_str().is_some_and(|w| w.contains("acceptance")),
+        "{why}"
+    );
+
+    let accept = json!({"order": "accept", "task": id, "attempt": attempt});
+    let (status, why) = page.press(&accept);
+    assert_eq!(status, 409);
+    assert!(why.contains("Not every check passed"), "{why}");
+    assert_eq!(commits(&page.root()).len(), 1);
+
+    page.do_press(&json!({"order": "accept", "task": id, "attempt": attempt, "unchecked": true}));
+    let made = &commits(&page.root())[0];
+    assert!(made.contains("although not every check passed"), "{made}");
+    assert!(matches!(
+        page.state(task),
+        TaskState::Aborted {
+            reason: AbortReason::CompletedByOperator { .. },
+            ..
+        }
+    ));
+    assert!(page.events().iter().any(|(_, e)| {
+        matches!(e, Event::ChangeLanded { despite: Some(why), rungs: 1, .. } if why.contains("acceptance"))
+    }));
+}
+
+/// The crew says it is done, and the operator wants more. The next attempt has
+/// their words and goes on from the work, and what passed before is no longer
+/// what was asked for.
+#[test]
+fn finished_work_goes_back_with_the_operators_words() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (task, attempt) = worked_on(&page, 0);
+    let id = task.born().get();
+    page.do_press(&json!({"order": "redirect", "task": id, "prompt": "and a third line"}));
+    wait("the words to arrive", || {
+        brain.was_told("and a third line").then_some(())
+    });
+    assert_eq!(page.over(), None);
+    assert!(page.events().iter().any(|(_, e)| {
+        matches!(e, Event::AttemptStarted { cause: Cause::Edit { of }, .. } if of.born().get() == attempt)
+    }));
+    assert!(
+        matches!(page.state(task), TaskState::AwaitingOrders { .. }),
+        "{:?}",
+        page.state(task)
+    );
+    // The work is still there to look at, whole, and the old yes is void.
+    let result = page.result(id).1;
+    assert!(result["patch"].as_str().is_some_and(|p| p.contains("+two")));
+    assert!(result["attempt"].as_i64().is_some_and(|a| a > attempt));
+    let old = json!({"order": "accept", "task": id, "attempt": attempt, "unchecked": true});
+    assert_eq!(page.press(&old).0, 409);
+    assert_eq!(commits(&page.root()).len(), 1);
+}
+
+#[test]
+fn finished_work_can_be_turned_down() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (task, _) = worked_on(&page, 0);
+    page.do_press(&json!({"order": "stop", "task": task.born().get()}));
+    assert!(matches!(
+        page.state(task),
+        TaskState::Aborted {
+            reason: AbortReason::Operator { .. },
+            ..
+        }
+    ));
+    assert_eq!(commits(&page.root()).len(), 1);
+    let (status, why) = page.result(99_999);
+    assert_eq!((status, why), (409, json!("There is no such task.")));
+}
+
+/// Two tasks began from the same state and changed the same place. The first is
+/// accepted, and the page knows before anybody presses that the second does not
+/// fit any more. Ordered again, it begins from what is there now.
+#[test]
+fn work_that_does_not_fit_any_more_is_ordered_again() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (first, attempt) = added(&page, "two", 0);
+    let (second, other) = added(&page, "three", 0);
+    let id = second.born().get();
+    page.log()
+        .append(Event::TaskRated {
+            task: second,
+            level: 7,
+            by: "you".to_owned(),
+        })
+        .expect("rated");
+    assert_eq!(page.result(id).1["in_the_way"], json!([]));
+    page.do_press(&json!({"order": "accept", "task": first.born().get(), "attempt": attempt}));
+    assert_eq!(page.result(id).1["in_the_way"], json!(["notes.txt"]));
+    let (status, why) = page.press(&json!({"order": "accept", "task": id, "attempt": other}));
+    assert_eq!(status, 409);
+    assert!(why.contains("does not fit any more: notes.txt"), "{why}");
+
+    page.do_press(&json!({"order": "again", "task": id}));
+    let TaskState::Aborted {
+        reason: AbortReason::Superseded { by: new },
+        ..
+    } = page.state(second)
+    else {
+        panic!("{:?}", page.state(second));
+    };
+    wait("the new one to be worked on", || {
+        brain.was_told("add a line").then_some(())
+    });
+    assert_eq!(page.over(), None);
+    assert!(
+        page.events()
+            .iter()
+            .any(|(_, e)| matches!(e, Event::TaskRated { task, level: 7, .. } if *task == new))
+    );
+    // It began from the first one's line, which is in the repository now.
+    let began = page.events().into_iter().find_map(|(_, e)| match e {
+        Event::CheckpointTaken { task, sha, .. } if task == new => Some(sha),
+        _ => None,
+    });
+    let out = OsCommand::new("git")
+        .current_dir(page.root())
+        .args(["show", &format!("{}:notes.txt", began.expect("a start"))])
+        .output()
+        .expect("git");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\n");
+    assert_eq!(page.press(&json!({"order": "again", "task": id})).0, 409);
 }

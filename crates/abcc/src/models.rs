@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::lmstudio::{Model, Server};
-use crate::{AppError, cli, home};
+use crate::{AppError, cli, home, ops};
 
 /// What the operator set for one model. `None` leaves it to LM Studio, and for
 /// the longest answer, the temperature and the longest thinking to ABCC.
@@ -209,10 +209,38 @@ pub(crate) fn in_the_log(limits: &Limits) -> Option<String> {
 pub(crate) struct Kept {
     pub last: Option<String>,
     settings: BTreeMap<String, Settings>,
+    /// What ABCC loaded last, and with what. A setting that was taken back since
+    /// then can't be seen in what the server reports: it reports a number, and
+    /// not whose number it is.
+    loaded: Option<Loaded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Loaded {
+    model: String,
+    with: Settings,
 }
 
 fn file() -> PathBuf {
     home::shared_root().join("models.json")
+}
+
+/// Changes the file, and nobody else does in the meantime: two pages, two
+/// repositories, or a load that ends while somebody presses Save.
+fn change(how: impl FnOnce(&mut Kept)) -> Result<(), AppError> {
+    let path = file();
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let turn = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    turn.lock()?;
+    let mut kept = Kept::from(&path)?;
+    how(&mut kept);
+    Ok(kept.write(&path)?)
 }
 
 impl Kept {
@@ -247,16 +275,16 @@ impl Kept {
     pub(crate) fn of(&self, model: &str) -> Settings {
         self.settings.get(model).copied().unwrap_or_default()
     }
-}
 
-/// Remembers the model that works, for the next time nothing is loaded.
-pub(crate) fn worked(model: &str) -> Result<(), AppError> {
-    let mut kept = Kept::read()?;
-    if kept.last.as_deref() != Some(model) {
-        kept.last = Some(model.to_owned());
-        kept.write(&file())?;
+    /// Whether this model, which the server says it loaded with `config`, is
+    /// loaded the way it is set now.
+    fn as_set(&self, model: &str, config: &Value) -> bool {
+        let now = self.of(model);
+        let taken_back = self.loaded.as_ref().is_some_and(|l| {
+            l.model == model && l.with.fits(config) && l.with.for_loading() != now.for_loading()
+        });
+        now.fits(config) && !taken_back
     }
-    Ok(())
 }
 
 /// Keeps new settings for a model. Nothing set is the way back to LM Studio's.
@@ -265,13 +293,13 @@ pub(crate) fn set(server: &Server, model: &str, settings: Settings) -> Result<()
     settings
         .check(find(&models, model)?)
         .map_err(AppError::Refused)?;
-    let mut kept = Kept::read()?;
-    if settings == Settings::default() {
-        kept.settings.remove(model);
-    } else {
-        kept.settings.insert(model.to_owned(), settings);
-    }
-    Ok(kept.write(&file())?)
+    change(|kept| {
+        if settings == Settings::default() {
+            kept.settings.remove(model);
+        } else {
+            kept.settings.insert(model.to_owned(), settings);
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -299,7 +327,7 @@ pub(crate) fn overview(server: &Server) -> Result<Value, AppError> {
                 "thinking": thinking.map(|t| &t.allowed_options),
                 "thinks": thinking.map(|t| &t.default),
                 "loaded": m.loaded_instances.first().map(|i| &i.config),
-                "as_set": m.loaded_instances.first().is_none_or(|i| settings.fits(&i.config)),
+                "as_set": m.loaded_instances.first().is_none_or(|i| kept.as_set(&m.key, &i.config)),
                 "settings": settings,
             })
         })
@@ -367,23 +395,41 @@ pub(crate) fn load(server: &Server, model: &str) -> Result<(), AppError> {
         AppError::Refused(format!("LM Studio could not load {}: {why}", wanted.name()))
     })?;
     // Another program may have asked for another model at the same moment, and
-    // LM Studio then loads that one too.
+    // LM Studio then loads that one too, or takes this one out again.
     let now = managed(server)?;
-    let held = in_memory(&now);
-    if held.len() > 1 {
-        let names: Vec<&str> = held.iter().map(|(m, _)| m.name()).collect();
-        let all = names.join(" and ");
-        unload(server)?;
-        return Err(AppError::Refused(format!(
-            "Another program loaded a model at the same time, so there were two: {all}. Both \
-             are unloaded again."
-        )));
+    match in_memory(&now).as_slice() {
+        [(only, _)] if only.key == model => change(|kept| {
+            kept.last = Some(model.to_owned());
+            kept.loaded = Some(Loaded {
+                model: model.to_owned(),
+                with: settings,
+            });
+        }),
+        [] => Err(AppError::Refused(format!(
+            "LM Studio loaded {} and does not hold it any more. Try again.",
+            wanted.name()
+        ))),
+        [(other, _)] => Err(AppError::Refused(format!(
+            "Another program loaded {} at the same time. Press Load again if you want {}.",
+            other.name(),
+            wanted.name()
+        ))),
+        several => {
+            let names: Vec<&str> = several.iter().map(|(m, _)| m.name()).collect();
+            let all = names.join(" and ");
+            unload(server)?;
+            Err(AppError::Refused(format!(
+                "Another program loaded a model at the same time, so there were two: {all}. \
+                 Both are unloaded again."
+            )))
+        }
     }
-    worked(model)
 }
 
 /// The model a run works with, with its settings filled in. Loads the last one
-/// if the server is empty; `loading` hears about it first.
+/// if the server is empty, and loads the one it holds again if that was loaded
+/// in another way than it is set now, or for more than one job at a time.
+/// `loading` hears about it first.
 pub(crate) fn for_a_run(
     server: &Server,
     args: &mut cli::Run,
@@ -396,14 +442,30 @@ pub(crate) fn for_a_run(
     let kept = Kept::read()?;
     let model = match (in_memory(&models).as_slice(), named) {
         ([], named) => {
-            let wanted = named.or(kept.last.clone()).ok_or_else(|| {
+            let wanted = named.or(kept.last).ok_or_else(|| {
                 AppError::Refused("No model is loaded. Pick one under Model first.".to_owned())
             })?;
             loading(&wanted);
             load(server, &wanted)?;
             wanted
         }
-        ([(only, _)], named) => named.unwrap_or_else(|| only.key.clone()),
+        ([(only, instance)], Some(named)) if named != only.key && named != *instance => {
+            return Err(AppError::Refused(format!(
+                "LM Studio holds {}, and this run is for {named}. Load the one you want on the \
+                 page of `abcc serve` or in LM Studio, or name the other one with --model.",
+                only.key
+            )));
+        }
+        ([(only, _)], _) => {
+            let config = only.loaded_instances.first().map(|i| &i.config);
+            if config.is_some_and(|c| !kept.as_set(&only.key, c)) {
+                loading(&only.key);
+                load(server, &only.key)?;
+            } else {
+                change(|kept| kept.last = Some(only.key.clone()))?;
+            }
+            only.key.clone()
+        }
         (several, _) => {
             let all: Vec<&str> = several.iter().map(|(m, _)| m.name()).collect();
             return Err(AppError::Refused(format!(
@@ -413,10 +475,26 @@ pub(crate) fn for_a_run(
             )));
         }
     };
-    worked(&model)?;
-    kept.of(&model).fill(args);
+    // Read again: loading takes a while, and somebody may have pressed Save.
+    Kept::read()?.of(&model).fill(args);
     args.model = Some(model);
     Ok(true)
+}
+
+/// The same for a run in a terminal, which always names its model.
+pub(crate) fn for_a_terminal(
+    args: &cli::Run,
+    out: &mut impl std::io::Write,
+) -> Result<cli::Run, AppError> {
+    let mut args = args.clone();
+    let named = ops::model_name(args.model.as_deref())?;
+    let mut told = Ok(());
+    for_a_run(&Server::of(&args), &mut args, Some(named), |model| {
+        told =
+            writeln!(out, "loading     {model}, for one job at a time").and_then(|()| out.flush());
+    })?;
+    told?;
+    Ok(args)
 }
 
 #[cfg(test)]
@@ -469,6 +547,37 @@ mod tests {
         // More than one job at a time is never as set.
         assert!(!Settings::default().fits(&json!({"parallel": 4})));
         assert!(Settings::default().fits(&json!({"context_length": 9})));
+    }
+
+    /// The server says 20000 after the setting was taken back, and that is not
+    /// what LM Studio would take by itself.
+    #[test]
+    fn a_setting_that_was_taken_back_is_not_in_force_until_the_next_load() {
+        let with = Settings {
+            context_length: Some(20_000),
+            ..Settings::default()
+        };
+        let mut kept = Kept {
+            loaded: Some(Loaded {
+                model: "m".to_owned(),
+                with,
+            }),
+            ..Kept::default()
+        };
+        let config = json!({"context_length": 20_000, "parallel": 1});
+        assert!(!kept.as_set("m", &config));
+        assert!(kept.as_set("another", &config));
+        // Somebody loaded it again in LM Studio, with its own settings.
+        assert!(kept.as_set("m", &json!({"context_length": 32_000, "parallel": 1})));
+        kept.settings.insert("m".to_owned(), with);
+        assert!(kept.as_set("m", &config));
+        // What travels with the questions needs no new load.
+        let warm = Settings {
+            temperature: Some(0.5),
+            ..with
+        };
+        kept.settings.insert("m".to_owned(), warm);
+        assert!(kept.as_set("m", &config));
     }
 
     #[test]

@@ -111,6 +111,8 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   const task = { ...before };
   campaign.tasks.set(task.id, task);
   const written = change(campaign, task, seq, at_ms, event);
+  // ordered again: the new task stands where this one stood
+  if (task.reason === 'superseded') campaign.tasks.delete(task.id);
   let feed = campaign.feeds.get(task.id);
   if (!feed) campaign.feeds.set(task.id, (feed = []));
   tell(feed, logged, task.tries);

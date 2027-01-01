@@ -300,8 +300,16 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
             task,
             change,
             rungs,
+            despite,
             ..
-        } => format!("landed · {} · {task} · {rungs} rung(s) green", clip(change)),
+        } => format!(
+            "landed · {} · {task} · {rungs} rung(s) green{}",
+            clip(change),
+            despite.as_deref().map_or_else(String::new, |why| format!(
+                " · taken by the operator although {}",
+                clip(why)
+            ))
+        ),
         // 🚨 The one line in the feed that can say the model is not the model.
         // `Changed` leads with the word rather than burying it after the id,
         // because it is the only arm an operator has to act on — and the two
@@ -395,6 +403,8 @@ fn command_text(command: &Command) -> String {
         Command::Accomplish { .. } => "accomplish".to_string(),
         Command::Fail { .. } => "fail".to_string(),
         Command::Abort { reason } => format!("abort · {}", abort_text(reason)),
+        Command::SendBack { checkpoint } => format!("send back to {checkpoint}"),
+        Command::Overrule { reason } => format!("overrule · {}", abort_text(reason)),
     }
 }
 

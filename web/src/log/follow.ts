@@ -7,6 +7,7 @@
  */
 import type { Logged, Order, Piece, Status } from './events';
 import type { Models } from './models';
+import type { Result } from './result';
 
 export interface Listener {
   /** A block of events, in order */
@@ -110,15 +111,20 @@ export function follow(key: string, listener: Listener, onAbout: (about: About) 
   return () => stop.abort();
 }
 
-/** What `abcc serve` knows about the models of its server, or the reason why not */
-export async function askModels(): Promise<Models | string> {
+/** The answer, or the reason why there is none */
+async function ask<T>(path: string): Promise<T | string> {
   try {
-    const answer = await fetch('/api/models', { headers: { Authorization: `Bearer ${readKey()}` } });
-    return answer.ok ? ((await answer.json()) as Models) : await answer.text();
+    const answer = await fetch(path, { headers: { Authorization: `Bearer ${readKey()}` } });
+    return answer.ok ? ((await answer.json()) as T) : await answer.text();
   } catch {
     return 'abcc serve is not running.';
   }
 }
+
+/** What `abcc serve` knows about the models of its server */
+export const askModels = () => ask<Models>('/api/models');
+/** What a task's last try changed */
+export const askResult = (task: number) => ask<Result>(`/api/result/${task}`);
 
 /** Presses a button. The answer is why it did not work, or null. */
 export async function send(order: Order): Promise<string | null> {

@@ -37,6 +37,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Where checkpoint refs live. 🚨 Writing the ref is **not optional**: an
 /// unreferenced snapshot does not survive `git gc --prune=now` (F330), and this
@@ -174,6 +175,14 @@ impl ChangeKind {
     }
 }
 
+/// Hold this while the operator's checkout is changed in more than one step.
+/// [`Repo::checkpoint`] waits for it, so that an attempt which starts at the same
+/// moment does not begin with half of a change. Only within one program.
+pub fn standing_still() -> MutexGuard<'static, ()> {
+    static CHECKOUT: Mutex<()> = Mutex::new(());
+    CHECKOUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A repository the fleet works against.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -260,6 +269,7 @@ impl Repo {
     /// Fails if any of the five commands fails, or if the scratch index cannot be
     /// placed.
     pub fn checkpoint(&self, ref_name: &str, message: &str) -> Result<Sha> {
+        let _still = standing_still();
         let scratch = self.scratch_path("snapshot", "index")?;
         // The scratch index must not be inside the working tree: `git add -A`
         // would otherwise be asked to stage the file it is writing.
@@ -411,7 +421,65 @@ impl Repo {
         Ok(())
     }
 
-    /// Whether the working tree and index hold nothing of their own.
+    /// The files in which the change from `from` to `to` and what has happened on
+    /// the branch since then are in each other's way. Empty when the change still
+    /// fits. Nothing is touched: git merges the two in its object store.
+    ///
+    /// A git that is older than 2.40 can't do that, and then this is empty as
+    /// well: [`Repo::apply`] has the last word either way.
+    ///
+    /// # Errors
+    ///
+    /// Fails if git will not start, or if there is no commit yet.
+    pub fn conflicts(&self, from: &Sha, to: &Sha) -> Result<Vec<String>> {
+        let head = self.head()?;
+        let base = format!("--merge-base={from}");
+        let args = [
+            "-c",
+            "core.quotePath=false",
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            &base,
+            head.as_str(),
+            to.as_str(),
+        ];
+        let out = Command::new("git")
+            .current_dir(&self.root)
+            .args(args)
+            .output()
+            .map_err(|source| VcsError::Spawn {
+                args: args.join(" "),
+                source,
+            })?;
+        if out.status.code() != Some(1) {
+            return Ok(Vec::new());
+        }
+        // The first line is the tree it made, conflict marks and all.
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The branch the checkout is on, or `None` when it is on no branch.
+    ///
+    /// # Errors
+    ///
+    /// Fails if git will not answer.
+    pub fn branch(&self) -> Result<Option<String>> {
+        let out = run(&self.root, ["branch", "--show-current"])?;
+        let name = out.trim();
+        Ok((!name.is_empty()).then(|| name.to_owned()))
+    }
+
+    /// Whether the working tree and index hold nothing of their own. Files that
+    /// git does not know are not looked at: applying a patch leaves them alone,
+    /// and refuses by itself when it would have to write over one.
+    ///
     ///
     /// 🚨 **This is the one place the crate asks `git status` anything, and it is
     /// the one question `status` can answer soundly.** F328 is that *clean* is
@@ -421,8 +489,10 @@ impl Repo {
     /// right for *is there anything here I would destroy*: the question is about
     /// the operator's uncommitted work, and a stale cache errs toward refusing.
     ///
-    /// `--untracked-files=normal` is passed explicitly so that somebody's
-    /// `status.showUntrackedFiles` cannot quietly widen what counts as clean.
+    /// `--untracked-files=no` is passed explicitly so that somebody's
+    /// `status.showUntrackedFiles` cannot quietly change what counts as clean. It
+    /// was `normal` until 2027-01-01, and one stray note in a repository kept
+    /// every landing away from it.
     ///
     /// # Errors
     ///
@@ -430,7 +500,7 @@ impl Repo {
     pub fn is_clean(&self) -> Result<bool> {
         let out = run(
             &self.root,
-            ["status", "--porcelain", "--untracked-files=normal"],
+            ["status", "--porcelain", "--untracked-files=no"],
         )?;
         Ok(out.trim().is_empty())
     }

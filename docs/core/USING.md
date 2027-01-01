@@ -61,9 +61,9 @@ abcc check
 ```
 
 ⚠ **Never load a second model.** Two don't fit on the card, and the PC freezes.
-`lms ps` shows what is loaded. When nothing is, the first request makes LM
-Studio load the model with the settings you saved there. When another one is
-loaded, `abcc` refuses: unload that one first, or name it.
+`lms ps` shows what is loaded. When nothing is, `abcc` loads the model you name,
+for one job at a time and otherwise with the settings you saved in LM Studio. When
+another one is loaded, `abcc` refuses: unload that one first, or name it.
 
 `abcc check` asks the server which model it is actually holding and stops if the
 answer is not the one you asked for. It is the whole of the pre-flight: if it
@@ -82,10 +82,10 @@ the name of the repository shows which model is loaded. **Change** lists all tha
 LM Studio has; **Load** unloads the old one first. **Settings** has the context
 length, the longest answer, thinking and temperature, and more under *Advanced*.
 Each model keeps its own. An empty field means "as in LM Studio". Context length
-and the other memory settings count when the model is loaded, so press **Load
-again** after you change them; the rest counts from the next start. The settings
-of the page are for the page: `abcc run` in a terminal takes LM Studio's own, and
-`--temperature`.
+and the other memory settings count when the model is loaded. The next start
+loads it again when they have changed, and also when somebody loaded it for more
+than one job at a time. Runs in a terminal go the same way, with the same
+settings; what you type behind the command counts more.
 
 ⚠ **`lms ps` is the truth about whether a model is loaded**, and the answer
 changes without warning — the port and the API key move on every `lms load`. A

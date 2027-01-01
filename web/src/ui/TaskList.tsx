@@ -15,8 +15,8 @@ const MOST = 60;
 const seconds = (t: TaskView, now: number) => (t.startedAt ? ((t.finishedAt ?? now) - t.startedAt) / 1000 : null);
 
 function word(t: TaskView) {
-  if (t.landed) return `Landed ${t.landed.slice(0, 7)}`;
-  if (isReady(t)) return 'Won, not landed yet';
+  if (t.landed) return `Accepted, commit ${t.landed.slice(0, 7)}`;
+  if (isReady(t)) return 'Won. Look at the result';
   if (t.asks) return 'A command waits for your answer';
   if (t.question) return t.question;
   return t.trouble && isOver(t) ? `Lost: ${t.trouble}` : phaseLook[taskPhase(t)].word;

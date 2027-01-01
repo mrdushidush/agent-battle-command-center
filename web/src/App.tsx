@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import { isReady, isRunning, latest } from './log/campaign';
 import { connect, feedOf, useCampaign } from './log/store';
-import { Button, Feed, Question, useOrder } from './ui/Feed';
+import { Button, useOrder } from './ui/Button';
+import { Feed, Question } from './ui/Feed';
 import { ModelLine, ModelPanel, useModels } from './ui/Models';
+import { ResultPanel } from './ui/Result';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
@@ -22,6 +24,8 @@ export function App() {
   const start = useOrder();
   const [list, setList] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  /** The task whose work is open to read */
+  const [reading, setReading] = useState<number | null>(null);
   const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
@@ -43,10 +47,23 @@ export function App() {
     document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
   }, [running, needsYou]);
 
+  const ready = tasks.filter(isReady);
+  const read = tasks.find((t) => t.id === reading && !isRunning(t) && t.state !== 'queued');
+  // sent back, or taken up again: there is nothing to read until it is done
+  useEffect(() => {
+    if (reading !== null && !read) setReading(null);
+  }, [reading, read]);
+
   const look = (id: number) => {
     setSelected(id);
     battle.lookAt(battle.slots.get(String(id)) ?? -1, true);
   };
+
+  const open = (id: number) => {
+    look(id);
+    setReading(id);
+  };
+  const nextReady = ready.findLast((t) => t.id !== reading);
 
   return (
     <main className="relative h-full font-mono text-xs text-gray-300">
@@ -94,15 +111,24 @@ export function App() {
                 </Button>
               </div>
             )}
+            {ready.length > 0 && !read && (
+              <div className="flex items-center justify-between gap-2">
+                <span>{ready.length === 1 ? '1 result to look at' : `${ready.length} results to look at`}</span>
+                <Button strong={!running && waiting === 0} onClick={() => open(ready.at(-1)!.id)}>
+                  Look
+                </Button>
+              </div>
+            )}
             {start.trouble && <p className="text-rose-300">{start.trouble}</p>}
           </div>
         )}
         {choosing && connected && <ModelPanel models={models} status={status} onDone={ask} />}
         {list && !choosing && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
         {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
-        {feed && shown && !choosing && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} />}
+        {feed && shown && !choosing && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
       </div>
-      <div className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto">
+      {read && <ResultPanel key={read.id} task={read} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
+      <div hidden={!!read} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">
         <nav className="flex gap-2" aria-label="View">
           <Switch on={feed} onClick={toggleFeed}>
             Feed

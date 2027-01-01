@@ -369,6 +369,22 @@ pub enum Command {
     Abort {
         reason: AbortReason,
     },
+    /// The crew says it is done, and the operator who read the work wants more.
+    /// `Accomplished | Failed -> Holding`, at the work it left.
+    ///
+    /// This and [`Command::Overrule`] are the only two ways out of a terminal
+    /// state. Terminal means that the *crew* is done with a task: no fleet, no
+    /// watchdog and no stale reply brings it back. The person it was done for
+    /// has the last word.
+    SendBack {
+        checkpoint: CheckpointId,
+    },
+    /// The operator puts their own ending in the place of the crew's: they turn
+    /// down what passed, or take what did not. `Accomplished | Failed ->
+    /// Aborted`. One step, so that nothing can take the task up in between.
+    Overrule {
+        reason: AbortReason,
+    },
 }
 
 impl Command {
@@ -386,6 +402,8 @@ impl Command {
             Command::Accomplish { .. } => "Accomplish",
             Command::Fail { .. } => "Fail",
             Command::Abort { .. } => "Abort",
+            Command::SendBack { .. } => "SendBack",
+            Command::Overrule { .. } => "Overrule",
         }
     }
 }
@@ -425,6 +443,26 @@ impl TaskState {
     /// state is terminal, or when it names an attempt that is not the one in
     /// flight.
     pub fn apply(&self, command: &Command, at: Seq) -> Result<TaskState, Refused> {
+        if matches!(
+            self,
+            TaskState::Accomplished { .. } | TaskState::Failed { .. }
+        ) {
+            match command {
+                Command::SendBack { checkpoint } => {
+                    return Ok(TaskState::Holding {
+                        checkpoint: *checkpoint,
+                        since: at,
+                    });
+                }
+                Command::Overrule { reason } => {
+                    return Ok(TaskState::Aborted {
+                        reason: reason.clone(),
+                        since: at,
+                    });
+                }
+                _ => {}
+            }
+        }
         if self.is_terminal() {
             return Err(Refused::Terminal {
                 command: command.name(),

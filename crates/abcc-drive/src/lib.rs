@@ -448,27 +448,28 @@ impl<'a> Driver<'a> {
     /// Where the work under this attempt began: the tree the operator's checkout
     /// was at, before the first of the attempts this one goes on from.
     ///
-    /// With `cut_short_only` it walks back through attempts that were cut short
-    /// and stops at one that ended by itself. That is the range the structural
-    /// rung measures: a retry of a *finished* attempt still has to change
-    /// something, while an attempt that was stopped was never measured, so what
-    /// it wrote is still owed a measurement.
-    fn began(
-        &self,
-        task: TaskId,
-        cause: &Cause,
-        opening: &Kept,
-        cut_short_only: bool,
-    ) -> Result<Sha> {
+    /// With `owed_only` it walks back through attempts whose work is still owed a
+    /// measurement, and stops at the first that is not. That is the range the
+    /// structural rung measures: a retry of a *finished* attempt still has to
+    /// change something. Two kinds are owed one. An attempt that was cut short
+    /// was never measured. And when the crew asked the operator and got an
+    /// answer, the answer may well be that the work is right as it is; until
+    /// 2027-01-01 such a task could not be finished by anybody, because the next
+    /// attempt changed nothing. Work that had passed and was sent back is not in
+    /// here: the operator asked for a change, and no change is no answer.
+    fn began(&self, task: TaskId, cause: &Cause, opening: &Kept, owed_only: bool) -> Result<Sha> {
         let history = self.store.task_history(task)?;
         let mut at = opening.sha.clone();
         let mut cause = cause.clone();
         while let Some(parent) = cause.goes_on_from() {
-            let cut_short = history.iter().any(|logged| {
+            let answered = matches!(cause, Cause::Edit { .. });
+            let owed = history.iter().any(|logged| {
                 matches!(&logged.event, Event::AttemptEnded { attempt, outcome, .. }
-                    if *attempt == parent && outcome.was_cut_short())
+                    if *attempt == parent
+                        && (outcome.was_cut_short()
+                            || (answered && *outcome != AttemptOutcome::Success)))
             });
-            if cut_short_only && !cut_short {
+            if owed_only && !owed {
                 break;
             }
             let started = history.iter().find_map(|logged| match &logged.event {

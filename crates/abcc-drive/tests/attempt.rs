@@ -19,7 +19,7 @@ use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Control, Event, Finish};
 use abcc_core::outcome::{Headline, Outcome, Reading, Why};
 use abcc_core::redact::{MARKER, Secrets};
-use abcc_core::seq::{AttemptId, MissionId, Seq, TaskId, UnitId};
+use abcc_core::seq::{AttemptId, CheckpointId, MissionId, Seq, TaskId, UnitId};
 use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_drive::{Driver, Landed};
 use abcc_engine::control::{ControlHandle, ControlPoint};
@@ -2753,6 +2753,79 @@ fn work_that_was_finished_when_it_was_paused_passes_when_it_goes_on() {
     // And the reviewer reads the whole change, not the empty rest of it.
     let review = briefs_the_provider_got(&seen).pop().expect("a review");
     assert!(review.contains("src/new.rs"), "{review}");
+}
+
+/// The task as its last attempt left it, with the operator's words on the way.
+fn goes_back(store: &mut Store, task: TaskId, to_hold: impl Fn(CheckpointId) -> Command) {
+    let left = store
+        .task_history(task)
+        .expect("history")
+        .iter()
+        .rev()
+        .find(|l| matches!(l.event, Event::CheckpointTaken { .. }))
+        .map(|l| CheckpointId::at(l.seq))
+        .expect("a checkpoint");
+    let moved = store.apply(task, to_hold(left)).expect("apply");
+    assert!(
+        matches!(moved, abcc_store::Applied::Moved(_)),
+        "{moved:?} on the way to the next attempt"
+    );
+}
+
+/// The crew asked, and the answer comes down to "it is right as it is". The next
+/// attempt has nothing to change then, and until 2027-01-01 that was held
+/// against it, so nobody could finish such a task.
+#[test]
+fn work_that_the_operator_was_asked_about_can_pass_as_it_is() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let first = driven(&subject, &mut store, task, changing(), Some(FAILING));
+    assert!(matches!(first.state, TaskState::AwaitingOrders { .. }));
+    goes_back(&mut store, task, |checkpoint| Command::Hold { checkpoint });
+
+    let of = first.attempt;
+    let (second, _) = goes_on_and_adds_nothing(&subject, &mut store, task, Cause::Edit { of });
+    assert!(
+        matches!(second.state, TaskState::Accomplished { .. }),
+        "{:?}",
+        second.gate.map(|g| g.headline)
+    );
+}
+
+/// Work that had passed is another matter. The operator sent it back because
+/// they want something changed, so changing nothing is not an answer.
+#[test]
+fn work_that_was_sent_back_has_to_change() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let mut scripts = changing();
+    scripts.push(Script::says(REVIEWED));
+    let first = driven(&subject, &mut store, task, scripts, Some(PASSING));
+    assert!(
+        matches!(first.state, TaskState::Accomplished { .. }),
+        "{:?}",
+        first.state
+    );
+    goes_back(&mut store, task, |checkpoint| Command::SendBack {
+        checkpoint,
+    });
+
+    let of = first.attempt;
+    let (second, _) = goes_on_and_adds_nothing(&subject, &mut store, task, Cause::Edit { of });
+    assert!(
+        show(&subject.root, &opened_on(&store)[1], "src/new.rs").is_some(),
+        "it goes on from the work that was sent back"
+    );
+    assert!(
+        matches!(
+            second.gate.as_ref().map(|g| &g.headline),
+            Some(Headline::Red { rung, .. }) if rung == "structural"
+        ),
+        "{:?}",
+        second.gate.map(|g| g.headline)
+    );
 }
 
 /// The program ended in the middle of an attempt. Its worktree is still on the

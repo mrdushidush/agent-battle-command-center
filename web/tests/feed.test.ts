@@ -158,6 +158,22 @@ it('asks in plain words, with the whole question behind a click', () => {
   ]);
 });
 
+it('tells what the operator did with finished work', () => {
+  const move = (from: string, to: object) => ({ kind: 'task_transitioned', task: 1, from: { state: from }, to }) as Event;
+  const words: Event = { kind: 'control_requested', task: 1, control: { control: 'redirect', prompt: 'and a third line' } };
+  const turnedDown = move('accomplished', { state: 'aborted', reason: { reason: 'operator' } });
+  // sent back is not paused
+  expect(lines(words, move('accomplished', { state: 'holding' })).map((l) => l.text)).toEqual(['You said: and a third line']);
+  expect(lines(turnedDown).map((l) => l.text)).toEqual(['You turned it down']);
+  expect(lines({ kind: 'change_landed', task: 1, change: 'abcdef0123' }).map((l) => l.text)).toEqual(['Accepted: it is commit abcdef0 now']);
+});
+
+it('forgets a task that was ordered again', () => {
+  const gone = { kind: 'task_transitioned', task: 1, from: { state: 'accomplished' }, to: { state: 'aborted', reason: { reason: 'superseded' } } } as Event;
+  const campaign = fold(log(created, started, gone, { kind: 'task_created', mission: 1, title: 'the same', prompt: 'b' }));
+  expect([...campaign.tasks.values()].map((t) => t.title)).toEqual(['the same']);
+});
+
 it('says what a check found, not only its name', () => {
   const check = (rung: string, exit: number, counts: { run: number; passed: number; failed: number } | null = null): Event => ({ kind: 'rung_recorded', attempt: 2, outcome: { outcome: 'measured', rung, exit, detail: '', counts } });
   expect(lines(check('acceptance', 0, { run: 6, passed: 6, failed: 0 }), check('acceptance', 1, { run: 6, passed: 4, failed: 2 }), check('veto', 1), check('new_one', 0)).map((l) => l.text)).toEqual([
@@ -178,13 +194,28 @@ describe('the words of the model', () => {
   });
 
   it('are left out when the model is far ahead', () => {
-    const all = ['a', 'b', 'c', 'd', 'e', 'f'];
-    expect(nextToRead(all.slice(0, 3), undefined)).toBe('a');
-    expect(nextToRead(all.slice(0, 3), 'a')).toBe('b');
-    expect(nextToRead(all, 'a')).toBe('f');
-    expect(nextToRead(all, 'f')).toBeUndefined();
-    // a new thought began, and the last one is not in it any more
-    expect(nextToRead(['x'], 'f')).toBe('x');
+    const text = (many: number) => 'abcdef'.slice(0, many).replace(/./g, (c) => `This is sentence ${c}. `);
+    const first = nextToRead(text(3), 0);
+    expect(first?.text).toBe('This is sentence a.');
+    expect(nextToRead(text(3), first!.end)?.text).toBe('This is sentence b.');
+    const newest = nextToRead(text(6), first!.end);
+    expect(newest?.text).toBe('This is sentence f.');
+    expect(nextToRead(text(6), newest!.end)).toBeUndefined();
+  });
+
+  it('are read on from where the reader is, also when the model says something twice', () => {
+    const again = 'I will read the file now.';
+    const text = `${again} The tests are in the src folder. ${again}`;
+    const read: string[] = [];
+    for (let at = 0, s = nextToRead(text, at); s; at = s.end, s = nextToRead(text, at)) read.push(s.text);
+    expect(read).toEqual([again, 'The tests are in the src folder.', again]);
+  });
+
+  it('are found in a thought of any length', () => {
+    const long = `The first sentence counts here. ${'Then it goes on and on. '.repeat(900)}`;
+    expect(sentences(long)[0]).toBe('The first sentence counts here.');
+    const near = long.length - 30;
+    expect(nextToRead(long, near)!.end).toBeGreaterThan(near);
   });
 
   it('stay long enough to read them', () => {

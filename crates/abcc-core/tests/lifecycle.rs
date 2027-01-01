@@ -225,6 +225,35 @@ fn no_command_resurrects_a_terminal_task() {
     }
 }
 
+/// The person the work was done for has the last word, and only about work that
+/// the crew has ended.
+#[test]
+fn the_operator_can_send_finished_work_back_or_overrule_its_ending() {
+    let back = Command::SendBack {
+        checkpoint: CheckpointId::at(seq(40)),
+    };
+    let overrule = Command::Overrule {
+        reason: AbortReason::Operator { by: "x".into() },
+    };
+    for s in every_state() {
+        let ended_by_the_crew =
+            matches!(s, TaskState::Accomplished { .. } | TaskState::Failed { .. });
+        let held = s.apply(&back, seq(99));
+        let ended = s.apply(&overrule, seq(99));
+        if ended_by_the_crew {
+            assert!(
+                matches!(held, Ok(TaskState::Holding { checkpoint, since })
+                    if checkpoint == CheckpointId::at(seq(40)) && since == seq(99)),
+                "{held:?}"
+            );
+            assert!(matches!(ended, Ok(TaskState::Aborted { .. })), "{ended:?}");
+        } else {
+            assert!(held.is_err(), "{} took SendBack", s.name());
+            assert!(ended.is_err(), "{} took Overrule", s.name());
+        }
+    }
+}
+
 /// The operator's two escape hatches work from anywhere the fleet can be, and
 /// they do not depend on where it happened to be.
 #[test]

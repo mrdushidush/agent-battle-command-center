@@ -46,7 +46,7 @@ use crossterm::event::{self as keys, KeyCode, KeyEventKind, KeyModifiers};
 use crate::line_editor::{LineEditor, ReadOutcome};
 use crate::lock::FleetLock;
 use crate::run::{Confirmed, confirm_model, limits_for, report_boot, report_chat};
-use crate::{AppError, Invocation, cli, land, ops};
+use crate::{AppError, Invocation, cli, land, models, ops};
 
 const HELP: &str = concat!(
     "  /diff   what this chat has changed so far\n",
@@ -109,7 +109,7 @@ pub fn chat(
 
     let run = cli::Run {
         evict: true,
-        ..args.run.clone()
+        ..models::for_a_terminal(&args.run, out)?
     };
     let Confirmed {
         model,

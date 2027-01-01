@@ -87,6 +87,10 @@ your checkout is dirty, so commit your own work first.
 it. That number is the only thing this project is scored on, and it is the one
 command nobody but you may type.
 
+On the page of `abcc serve`, press **Look**: it shows the diff and the checks.
+**Accept** is the same as `abcc land`, **Send back** gives the crew your words and
+lets them go on, **Throw away** ends the task.
+
 ## Three commands for looking
 
 * `abcc replay t42` — one task, after the fact. Start here, always.
@@ -108,10 +112,9 @@ abcc check
 ```
 
 `lms ps` shows what is loaded. **Never load a second model:** two don't fit on
-the card, and the PC freezes. When nothing is loaded, the first request makes LM
-Studio load the model with the settings you saved there. When another model is
-loaded, `abcc` refuses instead of loading a second one: unload it first, or name
-it with `--model`.
+the card, and the PC freezes. When nothing is loaded, `abcc` loads the model you
+name, for one job at a time. When another model is loaded, `abcc` refuses instead
+of loading a second one: unload it first, or name it with `--model`.
 
 If `abcc check` says *model confirmed*, you are good.
 

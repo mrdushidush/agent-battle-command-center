@@ -58,11 +58,12 @@ pub enum Order {
     Continue {
         task: i64,
     },
-    /// End the task now. What it did so far is not used.
+    /// End the task now. What it did so far is not used, also if it passed.
     Stop {
         task: i64,
     },
-    /// Stop, and go on with these words added to the task.
+    /// Stop, and go on with these words added to the task. Finished work that
+    /// nobody accepted yet is sent back this way.
     Redirect {
         task: i64,
         prompt: String,
@@ -71,6 +72,19 @@ pub enum Order {
     Answer {
         asked: i64,
         allowed: bool,
+    },
+    /// The operator read this attempt's work and wants it as a commit.
+    /// `unchecked`: although not every check passed.
+    Accept {
+        task: i64,
+        attempt: i64,
+        #[serde(default)]
+        unchecked: bool,
+    },
+    /// Order the same once more, from what is in the repository now. The new task
+    /// takes the place of this one.
+    Again {
+        task: i64,
     },
     /// Load this model as the only one.
     Load {
@@ -91,6 +105,13 @@ pub trait Crew: Send + Sync {
     ///
     /// Why it can't be done, as a sentence for the page.
     fn order(&self, order: Order) -> Result<(), String>;
+
+    /// What a task's last attempt changed, and what the checks said of it.
+    ///
+    /// # Errors
+    ///
+    /// Why there is nothing to show, as a sentence for the page.
+    fn result(&self, task: i64) -> Result<serde_json::Value, String>;
 
     /// The models that there are, which one is loaded, and their settings.
     ///
@@ -161,6 +182,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/events/{since}", get(events))
         .route("/api/order", post(order))
         .route("/api/models", get(models))
+        .route("/api/result/{task}", get(result))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             guard::key,
@@ -225,9 +247,20 @@ async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 }
 
 async fn models(State(shared): State<Arc<Shared>>) -> Response {
+    asked(&shared, |crew| crew.models()).await
+}
+
+async fn result(State(shared): State<Arc<Shared>>, Path(task): Path<i64>) -> Response {
+    asked(&shared, move |crew| crew.result(task)).await
+}
+
+async fn asked(
+    shared: &Shared,
+    what: impl FnOnce(&dyn Crew) -> Result<serde_json::Value, String> + Send + 'static,
+) -> Response {
     let crew = Arc::clone(&shared.config.crew);
-    match tokio::task::spawn_blocking(move || crew.models()).await {
-        Ok(Ok(models)) => json(&models),
+    match tokio::task::spawn_blocking(move || what(crew.as_ref())).await {
+        Ok(Ok(answer)) => json(&answer),
         Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
         Err(e) => trouble(&e.to_string()),
     }

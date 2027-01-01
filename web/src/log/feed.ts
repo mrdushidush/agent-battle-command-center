@@ -27,7 +27,7 @@ const PART: Record<AttemptPhase, string> = {
 };
 
 /** What each check says when it passes, when it fails, and its name when it could not run */
-const CHECK: Record<string, [string, string, string]> = {
+export const CHECK: Record<string, [string, string, string]> = {
   structural: ['The change is there and in one piece', 'There is no change that could be used', 'The look at the change'],
   acceptance: ['The tests pass', 'The tests fail', 'The tests'],
   standard: ["It follows the project's own rules", "It breaks the project's own rules", "The project's own rules"],
@@ -181,14 +181,15 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       const { to } = event;
       if (to.state === 'aborted') {
         const byHand = 'reason' in to && to.reason.reason === 'completed_by_operator';
-        add('end', byHand ? 'Accepted by you' : 'Stopped', '', byHand);
-      } else if (to.state === 'holding' && event.from?.state === 'awaiting_orders') {
+        // work that passed and was turned down, or that nobody finished
+        add('end', byHand ? 'Accepted by you' : event.from?.state === 'accomplished' ? 'You turned it down' : 'Stopped', '', byHand);
+      } else if (to.state === 'holding' && event.from && event.from.state !== 'engaged') {
         // on its way back to work, with the answer that comes next
       } else if (REST[to.state]) add('end', REST[to.state][0], '', REST[to.state][1]);
       break;
     }
     case 'change_landed':
-      add('end', `Landed as ${event.change.slice(0, 7)}`, '', true);
+      add('end', `Accepted: it is commit ${event.change.slice(0, 7)} now`, '', true);
       break;
   }
 }

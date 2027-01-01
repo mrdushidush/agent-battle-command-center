@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Settings, Status } from '../log/events';
 import { askModels } from '../log/follow';
 import { FIELDS, type Field, type Model, type Models, facts, inOrder, sameSettings, unset, withField } from '../log/models';
-import { Button, useOrder } from './Feed';
+import { Button, useOrder } from './Button';
 
 /** Asks again when something happened to a model, and now and then: LM Studio has buttons of its own */
 export function useModels(status: Status, connected: boolean, open: boolean) {
@@ -78,7 +78,7 @@ function OneModel({ model, models, status, draft, onDraft, onDone }: { model: Mo
           {facts(model)}
         </p>
         {!model.tools && <p className="text-amber-200">The crew works with tools. This model was not made for them, so it may not get anything done.</p>}
-        {model.loaded && !model.as_set && !changed && status.loading === null && <p className="text-amber-200">It is loaded with other settings. Load it again to use these.</p>}
+        {model.loaded && !model.as_set && !changed && status.loading === null && <p className="text-amber-200">It is loaded with other settings. The next start loads it again with these.</p>}
         {status.running && <p>A task is running. New settings count from the next start.</p>}
         <div className="flex flex-wrap gap-2">
           <Button
@@ -183,7 +183,10 @@ export function ModelPanel({ models, status, onDone }: { models: Models | string
                     <Button
                       disabled={busy || status.running || status.loading !== null}
                       onClick={async () => {
-                        await press({ order: 'load', model: m.key });
+                        // what was typed for it and not saved is meant too
+                        const draft = drafts[m.key];
+                        const unsaved = draft && !sameSettings(draft, m.settings);
+                        if (!unsaved || (await press({ order: 'settings', model: m.key, settings: draft }))) await press({ order: 'load', model: m.key });
                         await onDone();
                       }}
                     >

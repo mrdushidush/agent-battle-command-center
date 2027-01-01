@@ -231,7 +231,7 @@ fn a_green_attempt_becomes_a_commit_on_the_branch() {
     let body = git(&subject.root, &["log", "-1", "--format=%B"]);
     assert!(body.contains("Co-authored-by: abcc"), "{body}");
     assert!(body.starts_with("one() returns two"), "{body}");
-    assert!(body.contains("2 rung(s) green"), "{body}");
+    assert!(body.contains("2 check(s) passed"), "{body}");
 
     // 🚨 The line that makes the next `abcc review` one command — the reason a
     // landing names a sha at all.
@@ -381,6 +381,50 @@ fn a_dirty_checkout_refuses_before_anything_is_applied() {
             .expect("read")
             .contains("99")
     );
+    assert_eq!(
+        fs::read_to_string(subject.root.join("src.rs")).expect("read"),
+        "pub fn one() -> u32 { 1 }\n"
+    );
+    assert!(!subject.kinds().contains(&"change_landed"));
+}
+
+/// A file git does not know is nothing a landing could lose: it is left alone,
+/// and it does not get into the commit.
+#[test]
+fn a_file_git_does_not_know_is_not_in_the_way() {
+    let subject = subject();
+    let (task, _) = a_green_task(&subject, TWO, &[("structural", 0)]);
+    fs::write(subject.root.join("notes.txt"), "mine\n").expect("write");
+    let id = TaskRef(task.born().get());
+    subject.run(Command::Land { task: id }).expect("lands");
+    assert_eq!(
+        fs::read_to_string(subject.root.join("notes.txt")).expect("read"),
+        "mine\n"
+    );
+    let named = git(&subject.root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(named.trim(), "src.rs");
+}
+
+/// A hook of the repository may refuse the commit. The change is in the checkout
+/// by then, and it must not stay there.
+#[test]
+fn a_commit_that_a_hook_refuses_leaves_the_checkout_as_it_was() {
+    let subject = subject();
+    let (task, _) = a_green_task(&subject, TWO, &[("structural", 0)]);
+    let hook = subject.root.join(".git").join("hooks").join("pre-commit");
+    fs::create_dir_all(hook.parent().expect("hooks")).expect("mkdir");
+    fs::write(&hook, "#!/bin/sh\necho not like this >&2\nexit 1\n").expect("write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let id = TaskRef(task.born().get());
+    let err = subject
+        .run(Command::Land { task: id })
+        .expect_err("refused");
+    assert!(format!("{err}").contains("not like this"), "{err}");
+    assert!(subject.repo().is_clean().expect("clean"));
     assert_eq!(
         fs::read_to_string(subject.root.join("src.rs")).expect("read"),
         "pub fn one() -> u32 { 1 }\n"

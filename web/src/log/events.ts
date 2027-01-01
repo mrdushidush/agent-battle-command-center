@@ -82,6 +82,8 @@ export type Order =
   | { order: 'pause' | 'continue' | 'stop'; task: number }
   | { order: 'redirect'; task: number; prompt: string }
   | { order: 'answer'; asked: number; allowed: boolean }
+  | { order: 'accept'; task: number; attempt: number; unchecked?: boolean }
+  | { order: 'again'; task: number }
   | { order: 'load'; model: string }
   | { order: 'unload' }
   | { order: 'settings'; model: string; settings: Settings };

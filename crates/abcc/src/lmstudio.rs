@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::confirm::{self, ConfirmError};
+use crate::{cli, ops};
 
 /// A large model from a slow disk.
 const LOADING: Duration = Duration::from_mins(10);
@@ -18,6 +19,16 @@ const LOADING: Duration = Duration::from_mins(10);
 pub(crate) struct Server {
     pub base: String,
     pub key: Option<String>,
+}
+
+impl Server {
+    /// The one that a run with these arguments asks.
+    pub(crate) fn of(args: &cli::Run) -> Server {
+        Server {
+            base: ops::base_url(args.base_url.as_deref()),
+            key: ops::api_key(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

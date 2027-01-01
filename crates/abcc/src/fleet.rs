@@ -46,7 +46,7 @@ use abcc_web::Live;
 use crate::desk::{FleetDesk, ORDERS};
 use crate::live::Tap;
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, ops, run};
+use crate::{AppError, Invocation, cli, models, ops, run};
 
 /// Fly attempts until nothing is admissible, and report every one of them.
 ///
@@ -61,6 +61,7 @@ pub fn sortie(
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
     let _lock = FleetLock::take(&ground.home, args.base_url.as_deref())?;
+    let args = &models::for_a_terminal(args, out)?;
     let ready = prepare(&ground, args, out)?;
 
     let edge = Edge::default();
