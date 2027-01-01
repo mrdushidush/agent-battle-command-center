@@ -172,6 +172,9 @@ enum Held {
     Stays,
     /// `resume <task>`, typed after the hold. The same question again.
     Asked,
+    /// The crew was stuck and asked, and the operator said: once more. That is
+    /// theirs to say, whatever the budget is, so it begins a new line of enquiry.
+    Again,
     /// The hold came from `redirect <task> <prompt>` — the operator saying what
     /// to do *instead*, which is an answer rather than a stop, so it needs no
     /// second verb to pick it back up.
@@ -399,7 +402,7 @@ impl<'a> Fleet<'a> {
                 asked.push((self.held(row.id, row.since)?, row));
             }
         }
-        asked.sort_by_key(|(held, _)| *held != Held::Asked);
+        asked.sort_by_key(|(held, _)| !matches!(held, Held::Asked | Held::Again));
         for (held, row) in asked {
             let cause = match held {
                 Held::Stays => continue,
@@ -419,7 +422,7 @@ impl<'a> Fleet<'a> {
                 // chain (`budget::spent`) rather than spending from it. The
                 // operator changed what is being asked, and ADR-0010's budget is
                 // spent on *one question asked repeatedly*.
-                Held::Redirected => match self.last_attempt(row.id)? {
+                Held::Redirected | Held::Again => match self.last_attempt(row.id)? {
                     Some(of) => Cause::Edit { of },
                     // Unreachable — a task cannot be `Holding` without an attempt
                     // having been stopped — and stated rather than asserted,
@@ -677,7 +680,16 @@ impl<'a> Fleet<'a> {
                     }
                 )
         }) {
-            return Ok(Held::Asked);
+            let answered = history.iter().rev().find_map(|logged| match logged.event {
+                Event::OperatorAnswered { .. } => Some(true),
+                Event::AttemptEnded { .. } => Some(false),
+                _ => None,
+            });
+            return Ok(if answered == Some(true) {
+                Held::Again
+            } else {
+                Held::Asked
+            });
         }
 
         Ok(match caused_by.flatten() {

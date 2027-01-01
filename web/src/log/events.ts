@@ -65,7 +65,7 @@ export type Event =
   | { kind: 'review_failed'; mission: number; task: number; attempt: number; by: string; why: string }
   | { kind: 'sent_back'; task: number; by: string; points: string }
   | { kind: 'task_transitioned'; task: number; from?: { state: string }; to: TaskState }
-  | { kind: 'attempt_started'; task: number }
+  | { kind: 'attempt_started'; task: number; cause?: { cause: string; of?: number } }
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
   | { kind: 'attempt_phase_entered'; attempt: number; phase: AttemptPhase }
   | { kind: 'run_started' }

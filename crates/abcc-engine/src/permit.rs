@@ -86,6 +86,53 @@ pub fn goes_nowhere(command: &str) -> Option<String> {
     .then(|| folder.clone())
 }
 
+/// Whether `command` has nothing in it that needs a question, but for what was in
+/// `refused` already.
+///
+/// After a no to `date > year.txt && cat year.txt` a model asked for
+/// `date > year.txt`, 14 seconds later (2027-01-01).
+#[must_use]
+pub fn is_again(command: &str, refused: &str) -> bool {
+    let open = |line: &str| -> Vec<String> {
+        let mut pieces = pieces(line);
+        // Nobody knows the workspace here, so a whole path counts as outside.
+        let harmless = |words: &Vec<String>| {
+            knows(words) && paths(words).all(|w| stays_inside(w, Path::new("?")))
+        };
+        pieces.retain(|piece| split(piece).is_none_or(|parts| !parts.iter().all(harmless)));
+        pieces
+    };
+    let (now, before) = (open(command), open(refused));
+    if now.is_empty() {
+        // What was wrong with it can't be seen from here, a link for example.
+        return pieces(command) == pieces(refused);
+    }
+    now.iter().all(|piece| before.contains(piece))
+}
+
+/// The commands of a shell line as they stand there, without the spaces and the
+/// quotes that make no difference. Only to compare two lines.
+fn pieces(line: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut piece = String::new();
+    let mut quote = None;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '|' | '\n') => all.push(std::mem::take(&mut piece)),
+            // `2>&1` is one word
+            (None, '&') if !piece.ends_with('>') => all.push(std::mem::take(&mut piece)),
+            (_, c) => piece.push(c),
+        }
+    }
+    all.push(piece);
+    all.iter()
+        .map(|piece| piece.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|piece| !piece.is_empty())
+        .collect()
+}
+
 /// Whether `command` removes or moves something inside a `node_modules`.
 ///
 /// The packages in there are links to the operator's own. `rm -rf zod` takes the

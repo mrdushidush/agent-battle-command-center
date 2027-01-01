@@ -211,6 +211,14 @@ pub trait Projects: Send + Sync {
     ///
     /// Why it can't be made, as a sentence for the page.
     fn create(&self, folder: &str, name: &str, kind: &str) -> Result<Place, String>;
+
+    /// The folders in this one, to find a project by looking. Empty is the top of
+    /// the computer.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be looked into, as a sentence for the page.
+    fn folders(&self, at: &str) -> Result<serde_json::Value, String>;
 }
 
 /// What a server needs to know.
@@ -301,6 +309,7 @@ fn router(shared: Arc<Shared>) -> Router {
         ))
         .route("/api/about", get(about))
         .route("/api/projects", get(projects).post(turn))
+        .route("/api/folders", post(folders))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             guard::key,
@@ -338,6 +347,26 @@ async fn projects(State(shared): State<Arc<Shared>>) -> Response {
     let at = shared.place().await.path.clone();
     match tokio::task::spawn_blocking(move || projects.list(&at)).await {
         Ok(list) => json(&list),
+        Err(e) => trouble(&e.to_string()),
+    }
+}
+
+/// A question, and not in the address: that one is kept in too many places.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct At {
+    path: String,
+}
+
+async fn folders(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let At { path } = match serde_json::from_slice(&body) {
+        Ok(at) => at,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("not a folder: {e}")).into_response(),
+    };
+    let projects = Arc::clone(&shared.projects);
+    match tokio::task::spawn_blocking(move || projects.folders(&path)).await {
+        Ok(Ok(list)) => json(&list),
+        Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
         Err(e) => trouble(&e.to_string()),
     }
 }

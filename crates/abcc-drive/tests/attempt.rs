@@ -2954,6 +2954,57 @@ fn work_that_was_finished_when_it_was_paused_passes_when_it_goes_on() {
     assert!(review.contains("src/new.rs"), "{review}");
 }
 
+/// A pause is no reason to look around once more, and QA hears what the operator
+/// said in the meantime.
+#[test]
+fn work_that_was_cut_short_goes_on_without_a_second_scout() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let words = "call it other instead";
+    let first = cut_short_after_writing(&subject, &mut store, task, Control::Pause);
+    assert!(first.scouted);
+    store
+        .append(Event::ControlApplied {
+            task,
+            control: Control::Redirect {
+                prompt: words.to_owned(),
+            },
+        })
+        .expect("append");
+
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(vec![
+        Script::says("it is already done"),
+        Script::says(REVIEWED),
+    ]);
+    let repo = Repo::open(&subject.root).expect("open");
+    let second = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+        .toolchain(PASSING)
+        .redirect(Some(words.to_owned()))
+        .run(
+            task,
+            UnitId(0),
+            Cause::Edit { of: first.attempt },
+            &mut control,
+        )
+        .expect("run");
+
+    assert!(!second.scouted);
+    assert!(
+        matches!(second.state, TaskState::Accomplished { .. }),
+        "{:?}",
+        second.gate
+    );
+    let seen = provider.seen();
+    assert!(seen.iter().all(|call| call.head_key != "recon"));
+    let briefs = briefs_the_provider_got(&seen);
+    let (coder, qa) = (&briefs[0], briefs.last().expect("a review"));
+    assert!(coder.contains("before the work was interrupted"), "{coder}");
+    assert!(coder.contains("src/new.rs"), "{coder}");
+    assert!(qa.contains("since then") && qa.contains(words), "{qa}");
+}
+
 /// The task as its last attempt left it, with the operator's words on the way.
 fn goes_back(store: &mut Store, task: TaskId, to_hold: impl Fn(CheckpointId) -> Command) {
     let left = store

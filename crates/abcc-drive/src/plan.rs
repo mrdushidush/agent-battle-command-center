@@ -53,7 +53,7 @@ const FIRST: Schema = Schema {
     json: r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["notes", "questions", "they_will_get", "tasks"],
+  "required": ["notes", "questions", "tasks_asked_for", "they_will_get", "tasks", "why_another_number"],
   "properties": {
     "notes": { "type": "string" },
     "questions": {
@@ -69,6 +69,7 @@ const FIRST: Schema = Schema {
         }
       }
     },
+    "tasks_asked_for": { "type": "integer" },
     "they_will_get": { "type": "string" },
     "tasks": {
       "type": "array",
@@ -99,7 +100,8 @@ const FIRST: Schema = Schema {
           "level": { "type": "integer" }
         }
       }
-    }
+    },
+    "why_another_number": { "type": "string" }
   }
 }"#,
 };
@@ -109,9 +111,10 @@ const SECOND: Schema = Schema {
     json: r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["notes", "they_will_get", "tasks"],
+  "required": ["notes", "tasks_asked_for", "they_will_get", "tasks", "why_another_number"],
   "properties": {
     "notes": { "type": "string" },
+    "tasks_asked_for": { "type": "integer" },
     "they_will_get": { "type": "string" },
     "tasks": {
       "type": "array",
@@ -142,7 +145,8 @@ const SECOND: Schema = Schema {
           "level": { "type": "integer" }
         }
       }
-    }
+    },
+    "why_another_number": { "type": "string" }
   }
 }"#,
 };
@@ -164,8 +168,13 @@ struct Answer {
     summary: String,
     #[serde(default)]
     questions: Vec<Asked>,
+    /// How many tasks the operator asked for. 0 when they left that to the CTO.
+    #[serde(default)]
+    tasks_asked_for: i64,
     #[serde(default)]
     tasks: Vec<Task>,
+    #[serde(default)]
+    why_another_number: String,
 }
 
 #[derive(Deserialize)]
@@ -296,7 +305,7 @@ impl Planner<'_> {
             let next = match self.ask(order, &found, thinking, control)? {
                 PhaseEnded::Stopped { .. } => return Ok(()),
                 PhaseEnded::Unmeasured { why, .. } => Err(why.to_string()),
-                PhaseEnded::Answered { text, .. } => read(&text, may_ask(order)),
+                PhaseEnded::Answered { text, .. } => read(&text, order),
             };
             let failed = next.is_err();
             event = Some(match next {
@@ -429,8 +438,57 @@ enum Read {
     Tasks(String, Vec<Planned>),
 }
 
+/// Whether the operator said how many tasks they want: a number, or "own" and
+/// the like, shortly before the word. A model that is asked for their number
+/// sometimes gives its own, and "this task" or "Python 3" is none.
+fn speaks_of_tasks(order: &Order) -> bool {
+    const COUNTS: [&str; 17] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "single",
+        "own", "separate", "another", "extra", "last", "final",
+    ];
+    let counts = |w: &&str| COUNTS.contains(w) || w.parse::<u32>().is_ok();
+    let names = |w: &str| ["task", "step", "part"].contains(&w.trim_end_matches('s'));
+    let replies = order.said.iter().filter_map(|said| match said {
+        Said::Replied(words) => Some(words.as_str()),
+        _ => None,
+    });
+    replies.chain([order.text.as_str()]).any(|text| {
+        let text = text.to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        // "3 tasks", "three small tasks", "one qa task"
+        let mut each = words.iter().enumerate();
+        each.any(|(at, w)| names(w) && words[at.saturating_sub(2)..at].iter().any(counts))
+    })
+}
+
+/// What the operator hears when the plan has another number of tasks than they
+/// asked for. Without it they only see that nobody listened (2027-01-01: three
+/// tasks and a last one for QA were asked for, and the plan had two).
+fn another_number(wanted: usize, tasks: usize, why: &str) -> Option<String> {
+    if wanted == 0 || wanted == tasks {
+        return None;
+    }
+    let why = line(why);
+    let why = if wanted > MOST_TASKS && tasks == MOST_TASKS {
+        format!(" A plan has {MOST_TASKS} at most.")
+    } else if why.is_empty() {
+        " The CTO does not say why: press Change the plan and ask.".to_owned()
+    } else {
+        format!(" {why}")
+    };
+    let has = if tasks == 1 {
+        "this is 1".to_owned()
+    } else {
+        format!("these are {tasks}")
+    };
+    Some(format!("You asked for {wanted} tasks, and {has}.{why}"))
+}
+
 /// The model's answer, or why it is no plan, as a sentence for the operator.
-fn read(text: &str, may_ask: bool) -> std::result::Result<Read, String> {
+fn read(text: &str, order: &Order) -> std::result::Result<Read, String> {
     let answer: Answer = serde_json::from_str(text.trim())
         .map_err(|e| format!("The plan came in a form that can't be read: {e}."))?;
     let questions: Vec<Question> = answer
@@ -443,10 +501,18 @@ fn read(text: &str, may_ask: bool) -> std::result::Result<Read, String> {
             suggestions: q.suggestions.iter().map(|s| line(s)).collect(),
         })
         .collect();
-    if may_ask && !questions.is_empty() {
+    if may_ask(order) && !questions.is_empty() {
         return Ok(Read::Questions(questions));
     }
-    let tasks: Vec<Planned> = joined(answer.tasks)
+    let wanted = usize::try_from(answer.tasks_asked_for).unwrap_or(0);
+    let wanted = if speaks_of_tasks(order) { wanted } else { 0 };
+    // How the operator wants it cut is how it is cut.
+    let tasks = if wanted == 0 {
+        joined(answer.tasks)
+    } else {
+        answer.tasks
+    };
+    let tasks: Vec<Planned> = tasks
         .into_iter()
         .filter(|t| !t.title.trim().is_empty())
         .take(MOST_TASKS)
@@ -459,7 +525,11 @@ fn read(text: &str, may_ask: bool) -> std::result::Result<Read, String> {
     if tasks.is_empty() {
         return Err("It came back without a single task.".to_owned());
     }
-    Ok(Read::Tasks(line(&answer.summary), tasks))
+    let mut summary = line(&answer.summary);
+    if let Some(told) = another_number(wanted, tasks.len(), &answer.why_another_number) {
+        let _ = write!(summary, " {told}");
+    }
+    Ok(Read::Tasks(summary.trim().to_owned(), tasks))
 }
 
 /// The order, and everything that was said about it since.
@@ -538,7 +608,17 @@ fn planning(order: &Order, found: &str) -> String {
          Then write the order down as tasks, in the order in which they are done. As few as it \
          takes, and one is fine: a task is something that the operator can accept or refuse on \
          its own. New code, its tests, and the lines in other files that declare it or use it \
-         are one task. Each task:\n\n\
+         are one task.\n\n\
+         But what the operator says about the tasks comes before all of that: how many there \
+         are, what goes into which, and in what order. Then cut it exactly like they say, also \
+         where you would do it in another way. Every task has to change something, and QA reads \
+         each of them by itself already. So when the operator wants everything checked at the \
+         end, make the last task one that writes tests for how all of it works together.\n\n\
+         `tasks_asked_for` is how many tasks the operator asked for in their own words, all of \
+         them counted. It is 0 when they said nothing about that, which is nearly always. \
+         `why_another_number` is empty, unless you have another number of tasks than that. Then \
+         it is one plain sentence to the operator that says why.\n\n\
+         Each task:\n\n\
          - `title`: one short line that says what will be there afterwards.\n\
          - `parts`: the places that change. For each the `file`; the `kind`, which is `tests` for \
            anything that only tests, `declaration` for a line that only makes something known \

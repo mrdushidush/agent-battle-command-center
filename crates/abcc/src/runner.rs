@@ -235,10 +235,25 @@ impl Runner {
 
     fn go_on(&self, task: i64) -> Result<(), AppError> {
         let id = TaskId::at(Seq::new(task));
-        if !matches!(self.row(id)?.1, TaskState::Holding { .. }) {
-            return Err(AppError::Refused(
-                "Only a paused task can go on.".to_owned(),
-            ));
+        let (mut store, state) = self.row(id)?;
+        match state {
+            TaskState::Holding { .. } => {}
+            // It was stuck, and this is the answer to its question. Whoever goes on
+            // from there is told what stopped the work.
+            TaskState::AwaitingOrders { prompt, .. } => {
+                let checkpoint = left(&store, id)?;
+                store.append(Event::OperatorAnswered {
+                    task: id,
+                    prompt,
+                    answer: "Try it again.".to_owned(),
+                })?;
+                ops::command(&mut store, id, Command::Hold { checkpoint })?;
+            }
+            _ => {
+                return Err(AppError::Refused(
+                    "Only a task that is paused or stuck can go on.".to_owned(),
+                ));
+            }
         }
         locked(&self.0.desk).request(id, Control::Resume)?;
         self.start_soon();
@@ -254,6 +269,8 @@ impl Runner {
         let control = Control::Redirect {
             prompt: prompt.to_owned(),
         };
+        // The new words may ask for what was refused before.
+        self.0.questions.forget_refusals(id);
         if self.0.in_flight.flying() == Some(id) {
             return self.steer(task, control);
         }

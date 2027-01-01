@@ -40,6 +40,8 @@ pub(crate) struct Model {
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
+    pub quantization: Option<Quantization>,
+    #[serde(default)]
     pub size_bytes: u64,
     #[serde(default)]
     pub max_context_length: u32,
@@ -47,6 +49,13 @@ pub(crate) struct Model {
     pub loaded_instances: Vec<Instance>,
     #[serde(default)]
     pub capabilities: Capabilities,
+}
+
+/// How small its numbers were made.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Quantization {
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// A model in memory. The same one can be there twice, under two ids.

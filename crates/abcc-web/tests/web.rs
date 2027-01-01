@@ -87,6 +87,13 @@ impl Projects for Two {
     fn create(&self, _folder: &str, name: &str, _kind: &str) -> Result<Place, String> {
         Ok(self.place(name))
     }
+
+    fn folders(&self, at: &str) -> Result<serde_json::Value, String> {
+        if at.is_empty() {
+            return Err("There is no such folder.".to_owned());
+        }
+        Ok(serde_json::json!({ "at": at }))
+    }
 }
 
 struct Server {
@@ -465,6 +472,12 @@ fn a_page_turns_to_another_repository_and_an_old_tab_reaches_nothing() {
     assert_eq!(count(), before);
     // Nor can it turn the page away from what the other tab shows.
     assert_eq!(post("/api/projects", "a", turn).0, 410);
+    // Looking around is about the computer and not about a project.
+    let (status, listed) = post("/api/folders", "a", r#"{"path": "/x"}"#);
+    assert_eq!((status, listed.as_str()), (200, r#"{"at":"/x"}"#));
+    assert_eq!(post("/api/folders", "a", r#"{"path": ""}"#).0, 409);
+    assert_eq!(post("/api/folders", "a", "{}").0, 400);
+
     for path in [
         "/api/result/7",
         "/api/events/0",

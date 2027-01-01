@@ -112,6 +112,8 @@ export class Battle {
   /** The place every task ever had. In a replay some are gone for a while, and they come back to it. */
   private readonly known = new Map<string, number>();
   private hand = 0;
+  /** Somebody put the camera where it is, so only a fight takes it from there */
+  private placed = false;
   private held = 0;
   private started = false;
   private coming: (Hit & { slot: number })[] = [];
@@ -237,8 +239,14 @@ export class Battle {
   }
 
   // ---------- the camera
+  /** The camera is not on the whole land */
+  get away() {
+    return this.focus >= 0 || this.aim.zoom > this.frame.overview * 1.01;
+  }
+
   /** Brings the camera to this fortress; -1 shows all of the land */
   lookAt(slot: number, byHand = false) {
+    this.placed = byHand || (this.placed && slot === this.focus);
     this.focus = slot;
     if (byHand) this.hand = HOLD_AFTER_HAND;
     this.held = 0;
@@ -265,6 +273,7 @@ export class Battle {
     Object.assign(this.aim, to);
     Object.assign(this.camera, to);
     this.hand = HOLD_AFTER_HAND;
+    this.placed = true;
   }
 
   zoomBy(factor: number) {
@@ -272,6 +281,7 @@ export class Battle {
     const zoom = clamp(this.aim.zoom * factor, overview, Math.max(close * 1.25, 3.2));
     this.aim.zoom = zoom;
     this.hand = HOLD_AFTER_HAND;
+    this.placed = true;
     Object.assign(this.aim, zoom <= overview ? { x: 0, y: 0 } : this.inside(this.aim.x, this.aim.y, zoom));
   }
 
@@ -279,12 +289,12 @@ export class Battle {
     this.hand = Math.max(0, this.hand - dt);
     this.held = Math.max(0, this.held - dt);
     if (this.hand > 0 || this.held > 0) return;
-    // a task with somebody on it, also one that asks something, comes before one that was left for the operator
-    const rank = (t?: WarTask) => (!t ? 0 : (t.phase === 'help' || t.phase === 'paused') && !t.agentId ? 1 : isActive(t) ? 2 : 0);
-    let next = this.focus;
-    for (const [slot, t] of this.tasks) if (rank(t) > rank(this.tasks.get(next))) next = slot;
-    if (!rank(this.tasks.get(next))) next = -1;
-    if (next !== this.focus) this.lookAt(next);
+    // only to where somebody is at work: a task that waits for the operator may wait for days
+    const busy = (t?: WarTask) => !!t?.agentId && isActive(t);
+    if (busy(this.tasks.get(this.focus))) return;
+    const fight = [...this.tasks].find(([, t]) => busy(t))?.[0];
+    if (fight !== undefined) this.lookAt(fight);
+    else if (!this.placed && this.focus >= 0) this.lookAt(-1);
   }
 
   // ---------- one step of time

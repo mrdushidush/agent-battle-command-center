@@ -14,7 +14,9 @@ use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::process::{Command, Stdio};
+use std::sync::{Once, OnceLock};
+use std::{fs, io, thread};
 
 use abcc_engine::provider::{Hundredths, Sampling, Temperature, Thinking};
 use abcc_engine::turn::Limits;
@@ -306,6 +308,55 @@ pub(crate) fn set(server: &Server, model: &str, settings: Settings) -> Result<()
 // the server
 // ---------------------------------------------------------------------------
 
+/// The names for people. Two files of one model have the same one, and then it
+/// takes what makes them different: how small their numbers were made.
+fn told_apart(models: &[Model]) -> Vec<String> {
+    let twice = |m: &Model| models.iter().filter(|o| o.name() == m.name()).count() > 1;
+    let named = |m: &Model| m.quantization.as_ref().and_then(|q| q.name.clone());
+    // Also that can be the same. The key never is.
+    let kind = |m: &Model| {
+        let same = |o: &&Model| o.name() == m.name() && named(o) == named(m);
+        named(m).filter(|_| models.iter().filter(same).count() == 1)
+    };
+    models
+        .iter()
+        .map(|m| match (twice(m), kind(m)) {
+            (false, _) => m.name().to_owned(),
+            (true, Some(kind)) => format!("{} {kind}", m.name()),
+            (true, None) => format!("{} ({})", m.name(), m.key),
+        })
+        .collect()
+}
+
+/// How much memory the graphics card has, in bytes. `None` until the driver has
+/// said it, and for good where nobody can be asked.
+fn card() -> Option<u64> {
+    static ASKED: Once = Once::new();
+    static SAID: OnceLock<u64> = OnceLock::new();
+    // Beside the page's question: a driver that hangs must not keep the list away.
+    ASKED.call_once(|| {
+        thread::spawn(|| {
+            let out = Command::new("nvidia-smi")
+                .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            if let Some(bytes) = out.ok().and_then(|o| memory_of(&o.stdout)) {
+                let _ = SAID.set(bytes);
+            }
+        });
+    });
+    SAID.get().copied()
+}
+
+/// One line for each card, in MiB. LM Studio spreads a model over all of them.
+fn memory_of(said: &[u8]) -> Option<u64> {
+    let lines = String::from_utf8_lossy(said);
+    let each = lines.lines().map(|l| l.trim().parse::<u64>().ok());
+    let all = each.collect::<Option<Vec<u64>>>()?.into_iter().sum::<u64>();
+    (all > 0).then_some(all * 1024 * 1024)
+}
+
 /// Everything the page shows about models.
 pub(crate) fn overview(server: &Server) -> Result<Value, AppError> {
     let Some(models) = server.models()? else {
@@ -313,14 +364,16 @@ pub(crate) fn overview(server: &Server) -> Result<Value, AppError> {
     };
     let kept = Kept::read()?;
     let limits = Limits::default();
+    let names = told_apart(&models);
     let models: Vec<Value> = models
         .iter()
-        .map(|m| {
+        .zip(names)
+        .map(|(m, name)| {
             let settings = kept.of(&m.key);
             let thinking = m.capabilities.reasoning.as_ref();
             json!({
                 "key": m.key,
-                "name": m.name(),
+                "name": name,
                 "size": m.size_bytes,
                 "largest_context": m.max_context_length,
                 "tools": m.capabilities.trained_for_tool_use,
@@ -334,6 +387,7 @@ pub(crate) fn overview(server: &Server) -> Result<Value, AppError> {
         .collect();
     Ok(json!({
         "managed": true,
+        "card": card(),
         "last": kept.last,
         "models": models,
         "ours": {
@@ -504,6 +558,42 @@ mod tests {
     fn model(max: u32) -> Model {
         serde_json::from_value(json!({"type": "llm", "key": "m", "max_context_length": max}))
             .expect("a model")
+    }
+
+    #[test]
+    fn models_with_the_same_name_can_be_told_apart() {
+        let one = |key: &str, name: &str, kind: &str| -> Model {
+            serde_json::from_value(json!({
+                "type": "llm", "key": key, "display_name": name,
+                "quantization": {"name": kind, "bits_per_weight": 4},
+            }))
+            .expect("a model")
+        };
+        let names = told_apart(&[
+            one("a@iq4_xs", "Big", "IQ4_XS"),
+            one("a@q3_k_xl", "Big", "Q3_K_XL"),
+            one("b", "Small", "Q8_0"),
+            one("x/c", "Twin", "Q8_0"),
+            one("y/c", "Twin", "Q8_0"),
+        ]);
+        assert_eq!(
+            names,
+            [
+                "Big IQ4_XS",
+                "Big Q3_K_XL",
+                "Small",
+                "Twin (x/c)",
+                "Twin (y/c)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_memory_of_the_card_is_what_the_driver_says_or_nothing() {
+        assert_eq!(memory_of(b"16376\r\n"), Some(16376 * 1024 * 1024));
+        assert_eq!(memory_of(b"8192\n8192\n"), Some(16384 * 1024 * 1024));
+        assert_eq!(memory_of(b"[N/A]\n"), None);
+        assert_eq!(memory_of(b""), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use abcc_engine::control::{ControlPoint, Watch};
-use abcc_engine::permit::{Answer, Permit, goes_nowhere, is_known, takes_lent_apart};
+use abcc_engine::permit::{self, Answer, Permit, goes_nowhere, is_known, takes_lent_apart};
 use abcc_engine::provider::ToolCall;
 use abcc_engine::tools::TOOLS;
 use abcc_engine::{ToolResult, Tools, Workspace};
@@ -236,6 +236,31 @@ fn a_refused_command_does_not_run_and_the_model_is_told() {
     let result = run(dir.path(), &yes, "bash", command);
     assert_eq!(result.exit, Some(0), "{}", result.text);
     assert!(dir.path().join("made.txt").exists());
+}
+
+/// 2027-01-01: after a no to the first of these a model asked for the second one.
+#[test]
+fn a_part_of_a_refused_command_is_the_same_question_again() {
+    let refused = "date +%Y > year.txt && cat year.txt";
+    for again in [
+        refused,
+        "date +%Y > year.txt",
+        "date  +%Y > 'year.txt'",
+        "ls; date +%Y > year.txt",
+    ] {
+        assert!(permit::is_again(again, refused), "{again}");
+    }
+    for other in [
+        "date +%Y > other.txt",
+        "date +%Y > year.txt && curl example.com",
+        "curl example.com",
+        "cat ../secret && date +%Y > year.txt",
+        "cat /etc/passwd; date +%Y > year.txt",
+    ] {
+        assert!(!permit::is_again(other, refused), "{other}");
+    }
+    assert!(permit::is_again("cat ../secret", "cat ../secret"));
+    assert!(!permit::is_again("cat ../other", "cat ../secret"));
 }
 
 /// The model guesses where the repository is. Nobody has to be asked about a

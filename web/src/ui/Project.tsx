@@ -3,6 +3,7 @@ import type { Status } from '../log/events';
 import { askChecks, askProjects, turn } from '../log/follow';
 import { type Checks, KINDS, type Projects, type Turn, folderOf, nameOf } from '../log/projects';
 import { Button, useOrder } from './Button';
+import { FolderPicker } from './Folders';
 
 /** Asks again after every run: the work itself may have changed what the repository says */
 export function useChecks(status: Status, connected: boolean) {
@@ -112,6 +113,7 @@ export function ProjectPanel({ path, checks, status, onChecks }: { path: string;
   const [folder, setFolder] = useState<string | null>(null);
   const [kind, setKind] = useState(KINDS[0][0]);
   const [turning, setTurning] = useState<'open' | 'new' | null>(null);
+  const [browsing, setBrowsing] = useState<'open' | 'new' | null>(null);
   const [trouble, setTrouble] = useState<{ open?: string; new?: string }>({});
   useEffect(() => void askProjects().then(setProjects), []);
 
@@ -154,10 +156,12 @@ export function ProjectPanel({ path, checks, status, onChecks }: { path: string;
           }}
         >
           <input aria-label="Folder of the project" className={INPUT} value={other} placeholder="Its folder" onChange={(e) => setOther(e.target.value)} />
+          <Button onClick={() => setBrowsing(browsing === 'open' ? null : 'open')}>Browse</Button>
           <Button submit disabled={disabled || !other.trim()}>
             Open
           </Button>
         </form>
+        {browsing === 'open' && <FolderPicker from={other.trim() || known?.folder || ''} use={null} disabled={disabled} onPick={(p) => void go({ open: { path: p } })} onClose={() => setBrowsing(null)} />}
         <Trouble>{trouble.open ?? ''}</Trouble>
       </Part>
       <Part title="New project">
@@ -179,10 +183,27 @@ export function ProjectPanel({ path, checks, status, onChecks }: { path: string;
               ))}
             </select>
           </div>
-          <label className="block">
-            <span className="text-gray-400">In the folder</span>
-            <input className={`${INPUT} mt-1`} value={place} onChange={(e) => setFolder(e.target.value)} />
-          </label>
+          <div>
+            <label htmlFor="new-in" className="text-gray-400">
+              In the folder
+            </label>
+            <div className="mt-1 flex gap-2">
+              <input id="new-in" className={INPUT} value={place} onChange={(e) => setFolder(e.target.value)} />
+              <Button onClick={() => setBrowsing(browsing === 'new' ? null : 'new')}>Browse</Button>
+            </div>
+          </div>
+          {browsing === 'new' && (
+            <FolderPicker
+              from={place}
+              use="Put it in this folder"
+              disabled={disabled}
+              onPick={(p) => {
+                setFolder(p);
+                setBrowsing(null);
+              }}
+              onClose={() => setBrowsing(null)}
+            />
+          )}
           <Button submit strong disabled={disabled || !name.trim() || !place.trim()}>
             {turning === 'new' ? 'Making it…' : 'Make it'}
           </Button>

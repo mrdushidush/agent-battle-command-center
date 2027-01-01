@@ -63,7 +63,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
-use abcc_core::event::{Event, Logged};
+use abcc_core::event::{Control, Event, Logged};
 use abcc_core::order::orders;
 use abcc_core::outcome::{Headline, Outcome, Why};
 use abcc_core::redact::Secrets;
@@ -145,7 +145,12 @@ pub struct Landed {
     /// rather than assumed, because the transition function is the authority on
     /// where a command lands (ADR-0004).
     pub state: TaskState,
+    /// The first phase of the attempt. That is the coder's when the scout's report
+    /// was there already. See [`Landed::scouted`].
     pub localize: PhaseReport,
+    /// `false` when nobody had to look around again: the attempt goes on from one
+    /// that was cut short after its scout had reported.
+    pub scouted: bool,
     /// `None` when the coder never started: the operator stopped the scout, or
     /// nothing worked. A scout that only comes back without a report is no reason.
     pub change: Option<PhaseReport>,
@@ -396,6 +401,10 @@ impl<'a> Driver<'a> {
         // was refused, and `Opened::continues` is the one place that says whether
         // it is.
         let refused = self.refusal_under(row.id, &opened)?;
+        if let Some(report) = self.scouted_before(row.id, &opened)? {
+            let change = self.change(&row, attempt, &opened, &report, refused.as_ref(), control)?;
+            return self.land(&row, attempt, opened, Worked::Coder(&change), control);
+        }
         let localize = self.phase(
             Call {
                 attempt,
@@ -419,17 +428,9 @@ impl<'a> Driver<'a> {
             PhaseEnded::Stopped { .. } | PhaseEnded::Unmeasured { .. } => None,
         };
         let change = match found {
-            Some(found) => Some(self.phase(
-                Call {
-                    attempt,
-                    phase: AttemptPhase::Change,
-                    head: Head::Builders,
-                    tools: &opened.workspace,
-                    schema: None,
-                },
-                brief::change(&row, &found, &self.words(refused.as_ref())),
-                control,
-            )?),
+            Some(found) => {
+                Some(self.change(&row, attempt, &opened, &found, refused.as_ref(), control)?)
+            }
             None => None,
         };
 
@@ -441,6 +442,109 @@ impl<'a> Driver<'a> {
     }
 
     // -- the pieces --------------------------------------------------------
+
+    /// The coder's turn.
+    fn change(
+        &mut self,
+        row: &TaskRow,
+        attempt: AttemptId,
+        opened: &Opened,
+        found: &str,
+        refused: Option<&brief::Refusal>,
+        control: &mut ControlPoint,
+    ) -> Result<PhaseEnded> {
+        self.phase(
+            Call {
+                attempt,
+                phase: AttemptPhase::Change,
+                head: Head::Builders,
+                tools: &opened.workspace,
+                schema: None,
+            },
+            brief::change(row, found, &self.words(refused)),
+            control,
+        )
+    }
+
+    /// What the scout reported in the attempt that was cut short before this one,
+    /// or in the one before that. A pause is no reason to look around once more:
+    /// that took 10 to 20 seconds each time somebody pressed Continue.
+    ///
+    /// ⚠ Only while the tree is the one that attempt left, which is what
+    /// [`Opened::continues`] says. Somebody who took the task over in between may
+    /// have changed what the report is about.
+    fn scouted_before(&self, task: TaskId, opened: &Opened) -> Result<Option<String>> {
+        let history = self.store.task_history(task)?;
+        let mut before = opened.continues;
+        while let Some(attempt) = before {
+            let cut_short = history.iter().any(|logged| {
+                matches!(&logged.event, Event::AttemptEnded { attempt: of, outcome, .. }
+                    if *of == attempt && outcome.was_cut_short())
+            });
+            if !cut_short {
+                break;
+            }
+            if let Some(report) = self.reported(attempt)? {
+                let changed = self
+                    .repo
+                    .changed_between(&opened.began, &opened.opening.sha)?
+                    .into_iter()
+                    .map(|change| change.path)
+                    .collect::<Vec<_>>();
+                return Ok(Some(brief::reported_before(&report, &changed)));
+            }
+            // The same question once more for the one before it. `continues` has
+            // answered it for the newest only.
+            before = None;
+            if let Some((cause, from)) = start_of(&history, attempt)
+                && let (Some(parent), Some(kept)) = (cause.goes_on_from(), resolve(&history, from))
+                && self.tree_still_theirs(&history, parent, &kept)?
+            {
+                before = Some(parent);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The scout's own words in this attempt, if it came to an end with some.
+    fn reported(&self, attempt: AttemptId) -> Result<Option<String>> {
+        let mut since = attempt.born();
+        loop {
+            let page = self.store.read_from(since, RUNGS_PAGE)?;
+            let Some(last) = page.last() else {
+                return Ok(None);
+            };
+            since = last.seq;
+            for logged in page {
+                match logged.event {
+                    Event::ClaimRecorded { attempt: of, claim }
+                        if of == attempt
+                            && claim.by == Head::Recon.to_string()
+                            && !claim.text.trim().is_empty() =>
+                    {
+                        return Ok(Some(claim.text));
+                    }
+                    Event::AttemptEnded { attempt: of, .. } if of == attempt => return Ok(None),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Everything the operator said about this task while it was worked on, the
+    /// oldest first.
+    fn said_since(&self, task: TaskId) -> Result<Vec<String>> {
+        let history = self.store.task_history(task)?.into_iter();
+        Ok(history
+            .filter_map(|logged| match logged.event {
+                Event::ControlApplied {
+                    control: Control::Redirect { prompt },
+                    ..
+                } => Some(prompt),
+                _ => None,
+            })
+            .collect())
+    }
 
     /// The files that were read in an attempt so far, each once.
     fn looked_at(&self, attempt: AttemptId) -> Result<Vec<String>> {
@@ -1167,6 +1271,7 @@ impl<'a> Driver<'a> {
             outcome: ending.outcome,
             state,
             localize: worked.first().report().clone(),
+            scouted: !matches!(worked, Worked::Coder(_)),
             change: worked.after_the_scout().map(|c| c.report().clone()),
             kept: kept.map(|k| k.sha.to_string()),
             gate,
@@ -1407,7 +1512,11 @@ impl<'a> Driver<'a> {
             },
             judge::brief(&judge::Dossier {
                 title: &row.title,
-                prompt: &brief::judged_by(&row.prompt, self.ordered.as_deref()),
+                prompt: &brief::judged_by(
+                    &row.prompt,
+                    self.ordered.as_deref(),
+                    &self.said_since(row.id)?,
+                ),
                 patch: &patch,
                 measured,
             }),
@@ -1533,7 +1642,8 @@ enum Worked<'a> {
     Scout(&'a PhaseEnded),
     /// The scout, and the coder after it.
     Both(&'a PhaseEnded, &'a PhaseEnded),
-    /// The coder alone, in a chat with the operator.
+    /// The coder alone: in a chat with the operator, or with a scout's report from
+    /// before the work was cut short.
     Coder(&'a PhaseEnded),
 }
 

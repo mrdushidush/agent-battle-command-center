@@ -2,8 +2,9 @@
  * From the log to what is going on. A plain fold: the same events always give
  * the same campaign, whether they arrive live or all at once.
  */
-import type { AttemptPhase, Control, Event, Finding, Logged, Planned, Question, Spent, TaskState } from './events';
+import type { AttemptOutcome, AttemptPhase, Control, Event, Finding, Logged, Planned, Question, Spent, TaskState } from './events';
 import { type Line, tell } from './feed';
+import { cutShort } from './stuck';
 
 export interface Check {
   name: string;
@@ -39,6 +40,7 @@ export interface TaskView {
   /** 1 to 10, or null as long as nobody rated it */
   level: number | null;
   phase: AttemptPhase | null;
+  /** One that goes on after a pause is still the same try */
   tries: number;
   model: string;
   /** Tool calls of the running attempt */
@@ -48,6 +50,10 @@ export interface TaskView {
   checks: Check[];
   /** What the attempt ended with, when it was no success */
   trouble: string;
+  /** The same as it stands in the log */
+  ended: AttemptOutcome | null;
+  /** What its tests came to */
+  tests: { run: number; failed: number } | null;
   question: string;
   /** A command that waits for a yes or no */
   asks: { seq: number; command: string } | null;
@@ -63,9 +69,11 @@ export interface TaskView {
   /** The task it comes after and builds on */
   after: number | null;
   createdAt: number;
-  /** Of the newest attempt. Null while the task waits for its turn. */
+  /** Of the newest try. Null while the task waits for its turn. The time it stood still in between is not in it. */
   startedAt: number | null;
   finishedAt: number | null;
+  /** How long the try had worked when it was cut short, in milliseconds. Null when it ended by itself. */
+  cut: number | null;
 }
 
 /** What the operator wants done, until its tasks are on the board */
@@ -170,7 +178,7 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', review: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, question: '', asks: null, ordered: null, landed: '', review: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null, cut: null,
     });
     return null;
   }
@@ -195,7 +203,7 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   }
   let feed = campaign.feeds.get(task.id);
   if (!feed) campaign.feeds.set(task.id, (feed = []));
-  tell(feed, logged, task.tries);
+  tell(feed, logged, { task, before });
   return written;
 }
 
@@ -229,7 +237,7 @@ function planning(campaign: Campaign, id: number, logged: Logged) {
   campaign.orders.set(id, { ...before, ...change() });
   let feed = campaign.feeds.get(id);
   if (!feed) campaign.feeds.set(id, (feed = []));
-  tell(feed, logged, 1);
+  tell(feed, logged);
 }
 
 function change(campaign: Campaign, task: TaskView, seq: number, now: number, event: Event): Written | null {
@@ -243,7 +251,7 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
     case 'task_transitioned':
       task.state = event.to.state;
       task.reason = event.to.state === 'aborted' && 'reason' in event.to ? event.to.reason.reason : null;
-      if (task.state === 'deployed') Object.assign(task, { startedAt: now, finishedAt: null, phase: null });
+      if (task.state === 'deployed') Object.assign(task, { startedAt: now - (task.cut ?? 0), finishedAt: null, phase: null });
       if (task.state === 'queued') Object.assign(task, { startedAt: null, finishedAt: null });
       if (task.state !== 'awaiting_orders') task.question = '';
       if (isOver(task)) task.finishedAt ??= now;
@@ -251,7 +259,7 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'attempt_started':
       campaign.attempts.set(seq, task.id);
-      Object.assign(task, { tries: task.tries + 1, steps: 0, wrote: '', checks: [], trouble: '', asks: null, ordered: null, phase: null, startedAt: now, finishedAt: null });
+      Object.assign(task, { tries: task.tries + (task.cut === null ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: null, phase: null, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
       break;
     case 'attempt_phase_entered':
       task.phase = event.phase;
@@ -270,12 +278,15 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       const { outcome } = event;
       const check = { name: outcome.rung, ok: outcome.outcome === 'measured' ? outcome.exit === 0 : null };
       task.checks = [...task.checks.filter((c) => c.name !== check.name), check];
+      if (outcome.rung === 'acceptance') task.tests = (outcome.outcome === 'measured' && outcome.counts) || null;
       break;
     }
     case 'attempt_ended': {
       const { outcome, rung, why } = event.outcome;
       task.finishedAt = now;
       task.asks = null;
+      task.ended = event.outcome;
+      task.cut = cutShort(event.outcome) ? now - (task.startedAt ?? now) : null;
       task.trouble = outcome === 'success' ? '' : (rung ?? why?.why ?? outcome).replaceAll('_', ' ');
       break;
     }

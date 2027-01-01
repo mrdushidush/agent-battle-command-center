@@ -78,6 +78,16 @@ All major changes are written down here, the newest version first.
 - **QA fires while it checks.** Before, it only had the letters the coder had left over, usually none. At first its shots were question marks, now they are rockets.
 - **`cargo run` needs no click any more** (the operator's decision). It starts the code that `cargo test` runs anyway. In both live runs the crew had stopped there. A flag that changes cargo's own setup, a path outside the project or a second command behind it still asks. A program that never ends is stopped after five minutes, like every command.
 - **Gone with step 10:** the TypeScript API, the Python agents, Postgres, Redis, the 2D map, cards, isometric view, three.js, the CTO chat, and the old benchmark scripts.
+- **Small fixes after the operator's first tour of every screen (2027-01-01).**
+  - *Start screen:* the box for a new order folds down to one line (button, Escape, or by taking hold of the land), so the whole land can be used. The camera stays where a hand put it and no longer flies to a stuck task by itself.
+  - *Graphics card:* 30 pictures a second at rest, 48 while a squad fights, 72 only while somebody moves the land. Before it drew as many as the card could: 100 % load and 166 W, now about 20 % and 57 W at rest. A second open page that finds the card overloaded stops drawing and says so.
+  - *Projects:* **Browse** looks through the folders instead of asking for a path (`POST /api/folders`, names of folders only, with the key like everything else).
+  - *Models:* **Settings** at every model. A model that does not fit on the graphics card says so and is loaded only after a second question. Two files of one model can be told apart by name.
+  - *A stuck task* says in one plain sentence what went wrong and has three buttons: **Try again** (new: it works whatever the number of tries was), **Tell it what to do**, **Remove**.
+  - *Steering:* after a redirect QA hears the new words too; before, it held the work against the old task. An attempt that goes on after a pause or a redirect takes the scout's report from before, as long as the tree is still the same, which saves 10 to 20 seconds. The page keeps the task open after Pause and Stop, and does not count an interruption as a new try.
+  - *Commands:* a question before a command says in words what the command does. A no counts for the same command and for every part of it, until the operator says something new about the task.
+  - *Plans:* how many tasks there are is the operator's word. If the plan has another number, it says why.
+  - Grok read the change and found four things: three were real and are fixed.
 
 ---
 

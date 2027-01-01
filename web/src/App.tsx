@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isReady, isRunning, latest, results } from './log/campaign';
 import { isLoaded } from './log/models';
-import { STAY, justEnded, saying, waitsForAnswer } from './log/moment';
+import { STAY, justEnded, leftStanding, saying, waitsForAnswer } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
 import { BarButton, Drop, Now } from './ui/Bar';
-import { Desk, WaitsForYou, forYou } from './ui/Desk';
+import { Desk, Folded, WaitsForYou, forYou } from './ui/Desk';
 import { Feed, Question } from './ui/Feed';
 import { useHints } from './ui/Hints';
 import { ModelPanel, modelState, useModels } from './ui/Models';
@@ -49,6 +49,10 @@ export function App() {
   /** Writing an order, or the order that is open. `after`: the one that was just given has no number yet, only a higher one than this. */
   const [ordering, setOrdering] = useState<'new' | number | { after: number } | null>(null);
   const [counting, setCounting] = useState(false);
+  /** The box for a new order is one line at the bottom, and the land is free */
+  const [folded, setFolded] = useState(false);
+  /** The task that was at work last, until somebody closes it */
+  const [last, setLast] = useState<number | null>(null);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
   const [plain, togglePlain] = useKept('abcc-plain', false);
@@ -110,11 +114,13 @@ export function App() {
   };
   const turnTo = (id: 'new' | number) => {
     close();
+    setFolded(false);
     setOrdering(id);
   };
   // the replay needs the whole room, and its crew is not the one from before
   useEffect(() => {
     setSelected(null);
+    setLast(null);
     if (replaying) close();
   }, [replaying]);
   const nextReady = ready.findLast((t) => t.id !== reading);
@@ -133,11 +139,23 @@ export function App() {
     const timer = setTimeout(() => again((n) => n + 1), Math.max(0, until + STAY - Date.now()) + 20);
     return () => clearTimeout(timer);
   }, [until]);
+  const atWork = replaying ? undefined : running?.id;
+  useEffect(() => {
+    if (atWork !== undefined) setLast(atWork);
+  }, [atWork]);
+  // it was paused or stopped, or it has a question: nobody should have to look for it
+  const left = running || replaying ? undefined : leftStanding(tasks, last);
+  useEffect(() => {
+    if (left) battle.lookAt(battle.slots.get(String(left.id)) ?? -1, true);
+  }, [left?.id]);
   // the feed follows the run, unless somebody picked a task
-  const shown = tasks.find((t) => t.id === selected) ?? running ?? ended ?? (replaying ? latest(tasks, feedOf) : undefined);
+  const shown = tasks.find((t) => t.id === selected) ?? running ?? ended ?? left ?? (replaying ? latest(tasks, feedOf) : undefined);
   const busy = !!shown || status.running || replaying;
   const desk = connected && !asked && !large && (ordering === 'new' || !busy);
-  const quiet = !!asked || !!large || desk;
+  const small = desk && folded && ordering !== 'new';
+  /** Something is on top of the land. Only a question and a large panel keep the hands off it. */
+  const dark = !!asked || !!large;
+  const quiet = dark || (desk && !small);
 
   const waiting = {
     tasks,
@@ -164,11 +182,11 @@ export function App() {
   }, [calm]);
 
   return (
-    <main className="relative h-full font-mono text-sm text-gray-300" onKeyDown={(e) => e.key === 'Escape' && ordering === 'new' && setOrdering(null)}>
-      <WarRoom volume={sound ? 0.5 : 0} quiet={quiet || replaying} loaded={isLoaded(models)} onSelect={setSelected} />
-      {quiet && <div aria-hidden="true" className={`absolute inset-0 ${desk ? 'bg-black/30' : large && large === order ? 'bg-black/50' : 'bg-black/70'}`} onPointerDown={() => (large || ordering === 'new') && close()} />}
+    <main className="relative h-full font-mono text-sm text-gray-300" onKeyDown={(e) => e.key === 'Escape' && desk && (setOrdering(null), setFolded(true))}>
+      <WarRoom volume={sound ? 0.5 : 0} quiet={dark || replaying} loaded={isLoaded(models)} onSelect={setSelected} onGrab={() => desk && (setOrdering(null), setFolded(true))} />
+      {dark && <div aria-hidden="true" className={`absolute inset-0 ${large && large === order ? 'bg-black/50' : 'bg-black/70'}`} onPointerDown={() => large && close()} />}
 
-      <header data-bar="" hidden={replaying} className="absolute inset-x-0 top-0 z-30 grid h-11 grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-4 border-b border-white/10 bg-[rgb(7_9_11/0.88)] [&[hidden]]:hidden">
+      <header data-bar="" hidden={replaying} className="absolute inset-x-0 top-0 z-30 grid h-11 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-4 border-b border-white/10 bg-[rgb(7_9_11/0.88)] [&[hidden]]:hidden">
         <div className="flex h-full min-w-0 items-center">
           <h1 className="px-4 font-display text-base text-amber-200" title="Agent Battle Command Center">
             ABCC
@@ -184,7 +202,7 @@ export function App() {
           </p>
         ) : live ? (
           <Now
-            of={saying({ running, planning, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
+            of={saying({ running, planning, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, left, held: !!held, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
             onLook={
               running || planning || open
                 ? () => {
@@ -212,8 +230,8 @@ export function App() {
           {connected && model && (
             <BarButton open={hanging === 'model'} title={model.text} onClick={() => hang('model')}>
               <span className={`h-2 w-2 shrink-0 rounded-full ${model.dot}`} />
-              <span className="max-w-44 truncate max-[1500px]:hidden">{model.text}</span>
-              <span className="min-[1500px]:hidden">Model</span>
+              <span className="max-w-44 truncate max-[1700px]:hidden">{model.text}</span>
+              <span className="min-[1700px]:hidden">Model</span>
             </BarButton>
           )}
           {live && (
@@ -289,10 +307,11 @@ export function App() {
           {!beside && shown && (
             <Feed
               task={shown}
+              brief={!!running && !replaying && !!hints.hint('battle')}
               other={running && running.id !== shown.id ? running : undefined}
               onOther={() => running && look(running.id)}
               onResult={() => openResult(shown.id)}
-              onClose={selected !== null && !replaying ? () => look(running?.id ?? null) : undefined}
+              onClose={(selected !== null || shown === left) && !replaying ? () => (setLast(null), look(running?.id ?? null)) : undefined}
             />
           )}
         </div>
@@ -303,10 +322,23 @@ export function App() {
         </div>
       )}
 
-      {desk && <Desk hint={hints.hint('order')} waiting={waiting} byHand={ordering === 'new'} onGiven={(last) => {
+      {small && <Folded needsYou={needsYou} onOpen={() => setOrdering('new')} />}
+      {desk && !small && (
+        <Desk
+          hint={hints.hint('order')}
+          waiting={waiting}
+          byHand={ordering === 'new'}
+          onFold={() => {
+            setOrdering(null);
+            setFolded(true);
+          }}
+          onGiven={(last) => {
             hints.done('order');
             setOrdering(last === null ? null : { after: last });
-          }} onAll={() => setHanging('tasks')} />}
+          }}
+          onAll={() => setHanging('tasks')}
+        />
+      )}
       {asked && <Question key={asked.asks?.seq} task={asked} mine hint={hints.hint('question')} />}
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
       {!asked && order && !beside && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}

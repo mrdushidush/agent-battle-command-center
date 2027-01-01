@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Settings, Status } from '../log/events';
 import { askModels } from '../log/follow';
-import { FIELDS, type Field, type Model, type Models, facts, inOrder, sameSettings, unset, withField } from '../log/models';
+import { FIELDS, type Field, type Model, type Models, cardText, facts, inOrder, isTooBig, sameSettings, unset, withField } from '../log/models';
 import { Button, useOrder } from './Button';
 
 /** Asks again when something happened to a model, and now and then: LM Studio has buttons of its own */
@@ -58,6 +58,11 @@ function Input({ field, model, models, draft, onChange }: { field: Field; model:
   );
 }
 
+const TOO_BIG = (card: number) => `It does not fit on your graphics card (${cardText(card)}). The rest of it runs from the computer's own memory: that is very slow, and the whole computer can get slow with it.`;
+
+/** A question that opens at the end of the list must not stay out of sight */
+const intoView = (e: HTMLElement | null) => e?.scrollIntoView({ block: 'nearest' });
+
 /** The settings of one model */
 function OneModel({ model, models, status, draft, onDraft, onDone }: { model: Model; models: Models; status: Status; draft: Settings; onDraft: (settings: Settings) => void; onDone: () => Promise<void> }) {
   const { busy, trouble, press } = useOrder();
@@ -77,6 +82,7 @@ function OneModel({ model, models, status, draft, onDraft, onDone }: { model: Mo
         <p className="text-gray-400" title={model.key}>
           {facts(model)}
         </p>
+        {isTooBig(model, models.card) && <p className="text-amber-200">{TOO_BIG(models.card!)}</p>}
         {!model.tools && <p className="text-amber-200">The crew works with tools. This model was not made for them, so it may not get anything done.</p>}
         {model.loaded && !model.as_set && !changed && status.loading === null && <p className="text-amber-200">It is loaded with other settings. The next start loads it again with these.</p>}
         {status.running && <p>A task is running. New settings count from the next start.</p>}
@@ -135,8 +141,18 @@ function OneModel({ model, models, status, draft, onDraft, onDone }: { model: Mo
 export function ModelPanel({ models, status, onDone }: { models: Models | string | null; status: Status; onDone: () => Promise<void> }) {
   const [open, setOpen] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Settings>>({});
+  /** One that does not fit, and somebody pressed Load */
+  const [sure, setSure] = useState<string | null>(null);
   const { busy, trouble, press } = useOrder();
   const known = typeof models === 'object' ? models : null;
+  const load = async (m: Model) => {
+    setSure(null);
+    // what was typed for it and not saved is meant too
+    const draft = drafts[m.key];
+    const unsaved = draft && !sameSettings(draft, m.settings);
+    if (!unsaved || (await press({ order: 'settings', model: m.key, settings: draft }))) await press({ order: 'load', model: m.key });
+    await onDone();
+  };
   const list = known ? inOrder(known) : [];
   const one = list.find((m) => m.key === open);
   return (
@@ -170,28 +186,36 @@ export function ModelPanel({ models, status, onDone }: { models: Models | string
             )}
             <ul className="min-h-0 flex-1 overflow-y-auto p-2">
               {list.map((m) => (
-                <li key={m.key} className="flex items-center gap-2 rounded-sm px-1 hover:bg-white/10">
-                  <button type="button" title={m.key} onClick={() => setOpen(m.key)} className="min-w-0 flex-1 cursor-pointer px-1 py-1.5 text-left">
-                    <span className="block truncate text-gray-100">{m.name}</span>
-                    <span className="block truncate text-gray-400">{m.loaded ? <span className="text-emerald-300">loaded</span> : m.key === known?.last ? 'used last' : null}{(m.loaded || m.key === known?.last) && ' · '}{facts(m)}</span>
-                  </button>
-                  {status.loading === m.key ? (
-                    <span className="animate-pulse text-amber-200 motion-reduce:animate-none">Loading…</span>
-                  ) : m.loaded ? (
+                <li key={m.key} className="rounded-sm px-2 py-1.5 hover:bg-white/10">
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1" title={m.key}>
+                      <p className="break-words text-gray-100">{m.name}</p>
+                      <p className="truncate text-gray-400">{m.loaded ? <span className="text-emerald-300">loaded</span> : m.key === known?.last ? 'used last' : null}{(m.loaded || m.key === known?.last) && ' · '}{facts(m)}</p>
+                      {isTooBig(m, known?.card) && <p className="text-amber-200/90">Too big for your card</p>}
+                    </div>
                     <Button onClick={() => setOpen(m.key)}>Settings</Button>
-                  ) : (
-                    <Button
-                      disabled={busy || status.running || status.loading !== null}
-                      onClick={async () => {
-                        // what was typed for it and not saved is meant too
-                        const draft = drafts[m.key];
-                        const unsaved = draft && !sameSettings(draft, m.settings);
-                        if (!unsaved || (await press({ order: 'settings', model: m.key, settings: draft }))) await press({ order: 'load', model: m.key });
-                        await onDone();
-                      }}
-                    >
-                      Load
-                    </Button>
+                    {status.loading === m.key ? (
+                      <span className="animate-pulse text-amber-200 motion-reduce:animate-none">Loading…</span>
+                    ) : (
+                      !m.loaded && (
+                        <Button disabled={busy || status.running || status.loading !== null} onClick={() => (isTooBig(m, known?.card) ? setSure(m.key) : void load(m))}>
+                          Load
+                        </Button>
+                      )
+                    )}
+                  </div>
+                  {sure === m.key && known?.card && (
+                    <div ref={intoView} className="mt-2 space-y-2 rounded-sm border border-amber-300/50 p-2">
+                      <p className="font-sans leading-snug text-amber-100">{TOO_BIG(known.card)}</p>
+                      <div className="flex gap-2">
+                        <Button disabled={busy || status.running || status.loading !== null} onClick={() => void load(m)}>
+                          Load it anyway
+                        </Button>
+                        <Button strong onClick={() => setSure(null)}>
+                          Leave it
+                        </Button>
+                      </div>
+                    </div>
                   )}
                 </li>
               ))}

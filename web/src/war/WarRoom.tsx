@@ -9,25 +9,25 @@ import { type WallBoard, type WallTask, createWall, drawWall } from './wallScree
 import { WarSound } from './sound';
 import { Radio, type Spoken } from './voices';
 import { word } from './words';
-import { Sharing } from './share';
+import { Retreat, Sharing, gap } from './share';
 import { battle, connectBattle, loadTerrain, stepBattle } from './table';
 
 const css = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(Math.min(1, v) ** 0.6 * 255)).join(' ')})`;
 export const SQUAD_CSS = Object.fromEntries(CREW.map((a) => [a.id, css(SQUAD_COLOURS[SHOT_COLOURS[a.kind]])]));
 
-/** While a local model writes, pictures closer together than this are left out: 30 a second. Otherwise as many as the screen shows. */
-const SPARE_GAP = 31;
-
 /**
  * The war room: every task is a base on the hologram of a land, every member
  * of the crew a squad of its own machines, and they fire while code gets
  * written, faster when more of it comes. `volume` 0 is silent, `quiet`: something else is on top,
- * `loaded`: a local model is on the card, null when nobody can tell.
+ * `loaded`: a local model is on the card, null when nobody can tell, `onGrab`: somebody
+ * takes the land into the hand.
  */
-export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; quiet: boolean; loaded: boolean | null; onSelect: (task: number | null) => void }) {
+export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: number; quiet: boolean; loaded: boolean | null; onGrab: () => void; onSelect: (task: number | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
-  const [focus, setFocus] = useState(-1);
+  const [away, setAway] = useState(false);
+  /** Another program needs the card, and nobody is at this page */
+  const [resting, setResting] = useState(false);
   const [state, setState] = useState<'loading' | 'ready' | string>('loading');
 
   useEffect(() => connectBattle(), []);
@@ -58,6 +58,8 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
 
   const select = useRef(onSelect);
   select.current = onSelect;
+  const grab = useRef(onGrab);
+  grab.current = onGrab;
   const model = useRef(loaded);
   model.current = loaded;
 
@@ -87,7 +89,7 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
     let wallAt = -9;
     let wallKey = '';
     let last = performance.now();
-    let shown = -2;
+    let wasAway = false;
     let loading: string | null = null;
 
     const wallContent = (): WallTask | WallBoard => {
@@ -112,12 +114,23 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
     const pace = new Pace();
     const sharing = new Sharing();
     let looked = performance.now();
+    /** When a hand was on the land last */
+    let touched = -Infinity;
+    const retreat = new Retreat();
     const tick = (now: number) => {
       if (stopped) return;
       frame = requestAnimationFrame(tick);
       const share = sharing.step(Math.max(0, now - looked) / 1000, { loaded: model.current, loading: present().status.loading !== null, writing: isModelWriting() });
       looked = now;
-      if (!renderer || (share.spare && now - last < SPARE_GAP)) return;
+      const fights = [...battle.squads.values()].some((q) => q.slot >= 0);
+      if (!renderer || now - last < gap(share, (now - touched) / 1000, fights)) return;
+      const before = retreat.back;
+      if (retreat.step((now - last) / 1000, document.hasFocus())) {
+        if (!before) setResting(true);
+        last = now;
+        return;
+      }
+      if (before) setResting(false);
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       try {
@@ -163,7 +176,7 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
             if (el.textContent !== text) el.textContent = text;
           }
         }
-        if (battle.focus !== shown) setFocus((shown = battle.focus));
+        if (battle.away !== wasAway) setAway((wasAway = battle.away));
       } catch (e) {
         stop(e);
       }
@@ -177,6 +190,7 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
     };
     const down = (e: PointerEvent) => {
       if (e.button !== 0) return;
+      touched = performance.now();
       drag = { x: e.clientX, y: e.clientY, far: 0 };
       canvas.setPointerCapture(e.pointerId);
     };
@@ -184,6 +198,8 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
       if (drag) {
         const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
         Object.assign(drag, { x: e.clientX, y: e.clientY, far: drag.far + Math.abs(dx) + Math.abs(dy) });
+        touched = performance.now();
+        if (drag.far >= 6) grab.current();
         if (renderer?.ready) battle.panBy(...renderer.drag(battle, dx / box.clientWidth, dy / box.clientHeight));
         return;
       }
@@ -206,6 +222,8 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
     const wheel = (e: WheelEvent) => {
       if (!renderer?.ready || !renderer.overTable(...where(e))) return;
       e.preventDefault();
+      touched = performance.now();
+      grab.current();
       battle.zoomBy(Math.exp(-e.deltaY * 0.0012));
     };
     const lost = (e: Event) => {
@@ -257,7 +275,12 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
           <span style={{ color: SQUAD_CSS[spoken.who] }}>{CREW.find((a) => a.kind === spoken.who)?.name}</span> “{spoken.words}”
         </p>
       )}
-      {focus >= 0 && !quiet && (
+      {resting && (
+        <p role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50 font-mono text-base text-amber-100">
+          The graphics card has too much to do. Click here to go on.
+        </p>
+      )}
+      {away && !quiet && (
         <button
           type="button"
           onClick={() => {

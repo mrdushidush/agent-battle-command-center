@@ -163,6 +163,38 @@ fn read(file: &Path) -> Known {
         .unwrap_or_default()
 }
 
+/// What nobody looks for a project in: the system's own folders, and those that
+/// programs keep their things in.
+fn is_hidden(entry: &fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN: u32 = 0x2;
+        if entry
+            .metadata()
+            .is_ok_and(|m| m.file_attributes() & HIDDEN != 0)
+        {
+            return true;
+        }
+    }
+    name.starts_with(['.', '$'])
+}
+
+/// Where looking around begins: the drives, or the one root there is.
+fn top() -> Value {
+    if !cfg!(windows) {
+        return json!({ "at": "", "up": null, "folders": [{ "path": "/", "project": false }] });
+    }
+    let drives = ('A'..='Z').map(|letter| format!("{letter}:\\"));
+    let drives = drives.filter(|drive| Path::new(drive).is_dir());
+    let folders: Vec<Value> = drives
+        .map(|path| json!({ "path": path, "project": false }))
+        .collect();
+    json!({ "at": "", "up": null, "folders": folders })
+}
+
 impl abcc_web::Projects for Projects {
     fn list(&self, at: &str) -> Value {
         self.overview(Path::new(at))
@@ -187,6 +219,34 @@ impl abcc_web::Projects for Projects {
             ));
         }
         self.place(repo.root()).map_err(|e| e.to_string())
+    }
+
+    fn folders(&self, at: &str) -> Result<Value, String> {
+        let at = at.trim().trim_matches('"');
+        if at.is_empty() {
+            return Ok(top());
+        }
+        let path = Path::new(at);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(format!("There is no folder {at}."));
+        }
+        let inside = fs::read_dir(path).map_err(|e| format!("{at} can't be opened: {e}"))?;
+        let mut all: Vec<PathBuf> = inside
+            .flatten()
+            .filter(|entry| !is_hidden(entry))
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        all.sort_by_key(|path| path.as_os_str().to_string_lossy().to_lowercase());
+        let folders: Vec<Value> = all
+            .iter()
+            .map(|path| json!({ "path": shown(path), "project": path.join(".git").exists() }))
+            .collect();
+        Ok(json!({
+            "at": shown(path),
+            "up": path.parent().map_or_else(String::new, shown),
+            "folders": folders,
+        }))
     }
 
     fn create(&self, folder: &str, name: &str, kind: &str) -> Result<Place, String> {

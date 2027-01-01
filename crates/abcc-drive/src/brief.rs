@@ -11,6 +11,8 @@
 //! be sent; repeating any of them here would be paying for the same tokens twice
 //! and, worse, would put two versions of one instruction in front of the model.
 
+use std::fmt::Write as _;
+
 use abcc_core::outcome::Why;
 use abcc_store::TaskRow;
 
@@ -126,20 +128,50 @@ fn ordered(words: Option<&str>) -> String {
     })
 }
 
-/// What QA is told about it: the same words, and what to do with them.
+/// What QA is told: the task, the operator's order, and everything the operator
+/// said while the work was going on.
+///
+/// 2027-01-01: after a redirect only the coder knew the new words. QA held the
+/// work against the old task, where doing what the operator had just asked for is
+/// a defect.
 #[must_use]
-pub fn judged_by(prompt: &str, words: Option<&str>) -> String {
-    words.map_or_else(
-        || prompt.to_owned(),
-        |words| {
-            format!(
-                "{prompt}\n\n## What the operator ordered, in their own words\n\n{words}\n\n\
-                 The task above is one part of that, and the other parts are not your business. \
-                 But work that follows the task to the letter and does not give what the operator \
-                 asked for here has a defect."
-            )
-        },
-    )
+pub fn judged_by(prompt: &str, order: Option<&str>, since: &[String]) -> String {
+    let mut text = prompt.to_owned();
+    if let Some(words) = order {
+        let _ = write!(
+            text,
+            "\n\n## What the operator ordered, in their own words\n\n{words}\n\n\
+             The task above is one part of that, and the other parts are not your business. \
+             But work that follows the task to the letter and does not give what the operator \
+             asked for here has a defect."
+        );
+    }
+    if !since.is_empty() {
+        let _ = write!(
+            text,
+            "\n\n## What the operator said about this task since then\n\n{}\n\n\
+             The last of it is the newest, and where it differs from anything above, it wins. \
+             Work that does what it says is no defect, also where the task says something else, \
+             and work that leaves it out has one.",
+            since.join("\n\n")
+        );
+    }
+    text
+}
+
+/// The scout's report in an attempt that goes on from one that was cut short.
+#[must_use]
+pub fn reported_before(report: &str, changed: &[String]) -> String {
+    let since = if changed.is_empty() {
+        "Nothing has been changed since then.".to_owned()
+    } else {
+        format!(
+            "Since then these files were changed for this task, and that work is in the tree: {}. \
+             Read it first, and go on from there.",
+            changed.join(", ")
+        )
+    };
+    format!("{report}\n\n(Recon wrote this before the work was interrupted. {since})")
 }
 
 /// What Recon is asked, opening the Localize phase.

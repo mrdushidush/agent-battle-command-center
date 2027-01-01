@@ -14,7 +14,7 @@ export function Words({ label, busy, trouble, onSend, onCancel }: { label: strin
       }}
     >
       <label className="block space-y-2 text-gray-200">
-        <span>{label}</span>
+        <span className="block">{label}</span>
         <textarea
           autoFocus
           rows={3}
@@ -30,7 +30,7 @@ export function Words({ label, busy, trouble, onSend, onCancel }: { label: strin
               send();
             }
           }}
-          className="w-full resize-y rounded-sm border border-white/20 bg-black/60 p-2 text-gray-100"
+          className="block w-full resize-y rounded-sm border border-white/20 bg-black/60 p-2 text-gray-100"
         />
       </label>
       <div className="flex gap-2">

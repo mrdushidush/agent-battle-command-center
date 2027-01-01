@@ -446,6 +446,14 @@ pub fn limits_for(run: &cli::Run) -> Limits {
 /// What the attempt was, what it cost, and what is owed to a person.
 pub(crate) fn report(landed: &Landed, out: &mut impl Write) -> Result<(), AppError> {
     writeln!(out, "\n{} ended {:?}", landed.attempt, landed.outcome)?;
+    if !landed.scouted {
+        writeln!(
+            out,
+            "localize  not again — the scout had reported before the work was cut short"
+        )?;
+        phase(out, "change  ", &landed.localize)?;
+        return end_of(landed, out);
+    }
     phase(out, "localize", &landed.localize)?;
     match &landed.change {
         Some(change) => phase(out, "change  ", change)?,
@@ -453,6 +461,11 @@ pub(crate) fn report(landed: &Landed, out: &mut impl Write) -> Result<(), AppErr
         // the attempt, and a blank line would read as a phase that cost nothing.
         None => writeln!(out, "change    did not run — Localize produced no artifact")?,
     }
+    end_of(landed, out)
+}
+
+/// What is owed to a person after any attempt of a run.
+fn end_of(landed: &Landed, out: &mut impl Write) -> Result<(), AppError> {
     ending(landed, out)?;
     if let TaskState::AwaitingOrders { .. } = landed.state {
         writeln!(
@@ -655,6 +668,7 @@ mod tests {
                 },
             },
             state: TaskState::Queued,
+            scouted: true,
             localize: PhaseReport::default(),
             change: None,
             kept: Some("fd78ae9".to_owned()),

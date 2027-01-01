@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { type OrderView, type TaskView, isRunning } from '../log/campaign';
 import type { Status } from '../log/events';
+import { stuckWords } from '../log/stuck';
 import { clockText } from '../war/wallScreen';
 import { Button, useOrder } from './Button';
 import type { ModelState } from './Models';
@@ -97,9 +98,6 @@ export function WaitsForYou({ tasks, orders, missions, status, model, unchecked,
   );
 }
 
-/** The rest of it stands in the feed, next to the buttons */
-export const firstSentence = (text: string) => /^.*?[.?!:](?=\s|$)/.exec(text)?.[0].replace(/:$/, '.') ?? text.split('\n')[0];
-
 /** How many results the desk names */
 const MOST = 5;
 
@@ -120,7 +118,7 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
             <span className="min-w-0 flex-1 truncate" title={t.title}>
               {t.title}
             </span>
-            <span className="max-w-[45%] shrink-0 truncate text-amber-200">{firstSentence(t.question) || 'needs your answer'}</span>
+            <span className="max-w-[45%] shrink-0 truncate text-amber-200">{stuckWords(t)}</span>
           </Row>
         ))}
         {newest.slice(0, MOST - open.length).map((t, i) => (
@@ -136,13 +134,27 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
   );
 }
 
+/** The box for a new order as one line, so that the land is free */
+export function Folded({ needsYou, onOpen }: { needsYou: number; onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen} className="glass absolute inset-x-0 bottom-4 z-10 mx-auto flex w-[min(36rem,calc(100%-22rem))] cursor-pointer items-center gap-3 bg-[rgb(7_9_11/0.88)] px-5 py-3 text-base text-amber-100 hover:bg-black">
+      <span className="min-w-0 flex-1 truncate text-left">What do you want done?</span>
+      {needsYou > 0 && <span className="shrink-0 rounded-full bg-amber-300/25 px-2 text-sm text-amber-200">{needsYou} for you</span>}
+      <span aria-hidden="true">▴</span>
+    </button>
+  );
+}
+
 /** The quiet moment: what do you want done, and what waits for you */
-export function Desk({ hint, waiting, byHand, onGiven, onAll }: { hint: ReactNode; waiting: Waiting; /** The operator asked for it, so the cursor goes there */ byHand: boolean; onGiven: (last: number | null) => void; onAll: () => void }) {
+export function Desk({ hint, waiting, byHand, onFold, onGiven, onAll }: { hint: ReactNode; waiting: Waiting; /** The operator asked for it, so the cursor goes there */ byHand: boolean; onFold: () => void; onGiven: (last: number | null) => void; onAll: () => void }) {
   const card = 'glass bg-[rgb(7_9_11/0.88)]';
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 top-[34%] z-10 [@media(max-aspect-ratio:2/1)]:top-[41%] mx-auto flex w-[min(60rem,calc(100%-2rem))] flex-col justify-start gap-3 *:pointer-events-auto">
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 top-[34%] z-10 [@media(max-aspect-ratio:2/1)]:top-[41%] has-[>aside]:top-[24%]! mx-auto flex w-[min(60rem,calc(100%-2rem))] flex-col justify-start gap-3 *:pointer-events-auto">
       {hint}
-      <section aria-label="New order" className={`${card} shrink-0 p-5`}>
+      <section aria-label="New order" className={`${card} relative shrink-0 p-5`}>
+        <div className="absolute right-5 top-4 text-sm">
+          <Button onClick={onFold}>Show the land ▾</Button>
+        </div>
         <OrderForm eager={byHand} onGiven={onGiven} />
       </section>
       <section aria-label="Before the crew can go on" className={`${card} shrink-0 px-5 py-1.5 has-[ul:empty]:hidden`}>

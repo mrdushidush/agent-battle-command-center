@@ -360,25 +360,38 @@ describe('the battle', () => {
     expect(Math.abs(second.s - second.to)).toBeLessThan(0.02);
   });
 
-  it('looks at the work before a task that waits for an answer', () => {
+  it('goes to where somebody is at work, and not to a task that waits for an answer', () => {
     const at = (phase: WarTask['phase'], agentId = phase === 'help' ? null : 'coder') => ({ phase, agentId });
     const now = (a: WarTask['phase'], b: WarTask['phase'], asks = false) => battle.update([war('a', 2, at(a)), war('b', 8, asks ? at(b, 'coder') : at(b))], [coder]);
     const looksAt = () => [...battle.slots].find(([, slot]) => slot === battle.focus)?.[0];
     now('help', 'waiting');
-    run(6);
-    expect(looksAt()).toBe('a');
+    run(30);
+    expect(looksAt()).toBeUndefined();
     now('help', 'fighting');
     run(6);
     expect(looksAt()).toBe('b');
     now('fighting', 'fighting'); // and stays there while that one is at work
     run(6);
     expect(looksAt()).toBe('b');
-    now('help', 'taken');
+    now('help', 'taken'); // then back to the whole land
     run(10);
-    expect(looksAt()).toBe('a');
+    expect(looksAt()).toBeUndefined();
     now('help', 'help', true); // the crew itself asks something
     run(6);
     expect(looksAt()).toBe('b');
+  });
+
+  it('stays where a hand has put it, until somebody is at work', () => {
+    attack({ phase: 'taken' });
+    battle.lookAt(battle.slots.get('a')!, true);
+    run(60);
+    expect(battle.focus).toBe(battle.slots.get('a'));
+    battle.lookAt(-1, true);
+    battle.zoomBy(2);
+    run(60);
+    expect([battle.focus, battle.away]).toEqual([-1, true]);
+    battle.zoomBy(0.1);
+    expect(battle.away).toBe(false);
   });
 
   it('leaves the camera to the hand for a while', () => {

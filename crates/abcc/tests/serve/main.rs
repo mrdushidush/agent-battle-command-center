@@ -684,12 +684,17 @@ fn a_task_that_needs_the_operator_goes_on_with_their_words() {
     };
     let before = tries(&page);
 
-    // Going on without a word would only ask the same thing again.
-    let (status, why) = page.press(&json!({"order": "continue", "task": id}));
-    assert_eq!(
-        (status, why.as_str()),
-        (409, "Only a paused task can go on.")
-    );
+    // Once more, just like that. The budget of tries is not in the way.
+    page.do_press(&json!({"order": "continue", "task": id}));
+    wait("another try", || (tries(&page) > before).then_some(()));
+    wait("the same question", || {
+        matches!(page.state(task), TaskState::AwaitingOrders { .. }).then_some(())
+    });
+    assert_eq!(page.over(), None);
+    assert!(page.events().iter().any(|(_, e)| {
+        matches!(e, Event::OperatorAnswered { answer, .. } if answer == "Try it again.")
+    }));
+    let before = tries(&page);
 
     page.do_press(&json!({"order": "redirect", "task": id, "prompt": "write it in notes.txt"}));
     wait("the words to arrive", || {
@@ -1684,6 +1689,51 @@ fn a_typed_in_check_decides_about_the_work() {
 
     page.do_press(&json!({"order": "checks", "line": " "}));
     assert_eq!(page.ask("checks"), json!({"commands": [], "typed": null}));
+}
+
+/// Finding a project by looking instead of typing where it is.
+#[test]
+fn the_page_looks_through_the_folders() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let look = |path: &str| {
+        let answer = page
+            .client
+            .post(format!("{}/api/folders", page.at.0))
+            .header("Authorization", format!("Bearer {}", page.at.1))
+            .body(json!({ "path": path }).to_string())
+            .send()
+            .expect("answer");
+        (answer.status().as_u16(), answer.text().expect("text"))
+    };
+    let root = page.root().display().to_string();
+    let beside = page.root().parent().expect("folder").to_path_buf();
+    std::fs::create_dir(beside.join(".secret")).expect("folder");
+    std::fs::create_dir(beside.join("empty")).expect("folder");
+
+    let (status, list) = look(&beside.display().to_string());
+    assert_eq!(status, 200, "{list}");
+    let list: Value = serde_json::from_str(&list).expect("json");
+    assert_eq!(list["at"], json!(beside.display().to_string()));
+    let of = |path: &str| {
+        let all = list["folders"].as_array().expect("folders");
+        all.iter().find(|f| f["path"] == json!(path)).cloned()
+    };
+    assert_eq!(of(&root).expect("the project")["project"], json!(true));
+    let empty = beside.join("empty").display().to_string();
+    assert_eq!(of(&empty).expect("the empty one")["project"], json!(false));
+    assert!(!list.to_string().contains(".secret"));
+
+    let (status, why) = look(&beside.join("nowhere").display().to_string());
+    assert_eq!(status, 409);
+    assert!(why.contains("There is no folder"), "{why}");
+    assert_eq!(look("relative").0, 409);
+    // The top of the computer: something to begin with.
+    let (status, top) = look("");
+    assert_eq!(status, 200);
+    let top: Value = serde_json::from_str(&top).expect("json");
+    assert_eq!(top["up"], Value::Null);
+    assert_ne!(top["folders"], json!([]));
 }
 
 /// A new project from the page: made, opened, with its own log, and remembered.

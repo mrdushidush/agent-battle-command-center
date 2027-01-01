@@ -17,6 +17,15 @@ export interface Projects {
   folder: string | null;
 }
 
+/** The folders in one folder of this computer. The Rust side is `folders` in `crates/abcc/src/projects.rs`. */
+export interface Folders {
+  /** Empty at the very top, where the drives are */
+  at: string;
+  /** The folder it is in, or null when there is nothing above it */
+  up: string | null;
+  folders: readonly { path: string; /** The crew can work in it */ project: boolean }[];
+}
+
 export type Turn = { open: { path: string } } | { new: { folder: string; name: string; kind: string } };
 
 export const KINDS: readonly (readonly [kind: string, label: string])[] = [

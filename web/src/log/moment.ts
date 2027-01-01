@@ -29,6 +29,10 @@ export const STAY = 5000;
 export const justEnded = (tasks: readonly TaskView[], now: number): TaskView | undefined =>
   tasks.findLast((t) => (isReady(t) || t.state === 'failed') && t.finishedAt !== null && now - t.finishedAt < STAY);
 
+/** The task that was at work last, when it stands still now: paused, stopped, or waiting for an answer. The page stays with it until somebody closes it. */
+export const leftStanding = (tasks: readonly TaskView[], last: number | null): TaskView | undefined =>
+  tasks.find((t) => t.id === last && (t.state === 'holding' || t.state === 'awaiting_orders' || t.state === 'aborted'));
+
 /** An order that can't go on before the operator has answered */
 export const waitsForAnswer = (orders: readonly OrderView[]): OrderView | undefined => orders.findLast((o) => o.state === 'asks' || o.state === 'planned');
 
@@ -39,13 +43,17 @@ interface Now {
   open: OrderView | undefined;
   /** How the task ended that has just ended, in one word */
   ended: string | null;
+  /** The task that was left standing and is still open on the page */
+  left: TaskView | undefined;
+  /** A task is paused */
+  held: boolean;
   status: Status;
   /** The name of the model that is being loaded */
   loading: string | null;
 }
 
 /** What happens right now, in one line */
-export function saying({ running, planning, open, ended, status, loading }: Now): Saying {
+export function saying({ running, planning, open, ended, left, held, status, loading }: Now): Saying {
   if (running?.asks) return { who: null, text: 'A command waits for your answer', tone: 'ask', since: null };
   if (running) {
     const [who, does] = WORK[running.phase ?? 'localize'] ?? WORK.localize;
@@ -58,5 +66,8 @@ export function saying({ running, planning, open, ended, status, loading }: Now)
   const reader = status.reviewing[0]?.by;
   if (reader) return { who: null, text: `${reader} reads the result`, tone: 'busy', since: null };
   if (open) return { who: null, text: open.state === 'asks' ? 'The CTO has a question for you' : 'A plan waits for your answer', tone: 'ask', since: null };
+  if (left?.state === 'awaiting_orders') return { who: null, text: 'The crew waits for your answer', tone: 'ask', since: null };
+  if (left?.state === 'aborted') return { who: null, text: 'Stopped', tone: 'plain', since: null };
+  if (held) return { who: null, text: 'Paused', tone: 'ask', since: null };
   return { who: null, text: 'The crew is free', tone: 'plain', since: null };
 }

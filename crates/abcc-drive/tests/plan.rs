@@ -179,6 +179,55 @@ fn tests_and_declarations_are_no_tasks_of_their_own() {
     assert_eq!(plan(&["code", "code"]), "code 1, code 1");
 }
 
+/// 2027-01-01: three tasks were asked for and a fourth for QA, and the plan had two
+/// without a word about it.
+#[test]
+fn the_operator_says_how_many_tasks_there_are() {
+    let tests = r#"{"title": "Tests for all of it", "parts": [{"file": "tests/all.rs", "kind": "tests", "name": "all"}], "level": 2}"#;
+    let answer = |wanted: u32, why: &str| {
+        let code = r#"{"title": "Add two", "parts": [{"file": "src/lib.rs", "kind": "code", "name": "two()"}], "level": 2}"#;
+        Script::says(&format!(
+            r#"{{"questions": [], "tasks_asked_for": {wanted}, "they_will_get": "You will get two.", "tasks": [{code}, {tests}], "why_another_number": "{why}"}}"#
+        ))
+    };
+    let plan = |words: &str, script: Script| {
+        let mut desk = desk();
+        desk.plan(vec![Script::says("found"), Script::says(QUESTIONS)], None);
+        desk.reply(words);
+        desk.plan(vec![Script::says("found"), script], None);
+        let order = desk.order();
+        let Some(Said::Planned { summary, tasks }) = order.said.last() else {
+            panic!("no plan: {:?}", order.said);
+        };
+        (summary.clone(), tasks.len())
+    };
+    let usual = "You will get two.".to_owned();
+    // The last one only tests, and stays a task because they asked for it.
+    assert_eq!(
+        plan("Two tasks, the last one tests it", answer(2, "")),
+        (usual.clone(), 2)
+    );
+    assert_eq!(
+        plan("Make it 4 tasks", answer(4, "There is  not more to do.")).0,
+        "You will get two. You asked for 4 tasks, and these are 2. There is not more to do."
+    );
+    assert!(
+        plan("Make it 4 tasks", answer(4, ""))
+            .0
+            .contains("does not say why")
+    );
+    // Nobody spoke of a number: the model made it up, and the usual cut counts.
+    for words in ["Red", "A button for this task", "Support Python 5"] {
+        assert_eq!(plan(words, answer(5, "")), (usual.clone(), 1), "{words}");
+    }
+    let asked = "break it into 3 tasks. Then one qa task to review all of them";
+    assert!(
+        plan(asked, answer(4, "No."))
+            .0
+            .contains("You asked for 4 tasks")
+    );
+}
+
 #[test]
 fn it_asks_once_and_plans_with_the_answer() {
     let mut desk = desk();

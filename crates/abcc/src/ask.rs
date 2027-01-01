@@ -8,7 +8,7 @@ use abcc_core::event::{Event, Logged};
 use abcc_core::redact::Secrets;
 use abcc_core::seq::{Seq, TaskId};
 use abcc_engine::control::{InFlight, Watch};
-use abcc_engine::permit::{Answer, Permit};
+use abcc_engine::permit::{self, Answer, Permit};
 use abcc_store::{Store, StoreError};
 
 /// How often a waiting command looks whether the attempt was stopped.
@@ -27,6 +27,9 @@ struct Desk {
     /// Said yes to once is yes for that task: a second try starts in a clean
     /// folder and needs the same command again.
     allowed: HashSet<(TaskId, String)>,
+    /// And no is no: a model that was refused a command often asks for a part of
+    /// it a few seconds later.
+    refused: Vec<(TaskId, String)>,
 }
 
 struct Open {
@@ -44,6 +47,7 @@ impl Questions {
                 log,
                 open: None,
                 allowed: HashSet::new(),
+                refused: Vec::new(),
             }),
             answered: Condvar::new(),
         }
@@ -70,6 +74,12 @@ impl Questions {
         Ok(true)
     }
 
+    /// The operator said something new about this task, so what they refused may
+    /// be asked again.
+    pub(crate) fn forget_refusals(&self, task: TaskId) {
+        self.locked().refused.retain(|(of, _)| *of != task);
+    }
+
     fn locked(&self) -> MutexGuard<'_, Desk> {
         self.desk.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -84,6 +94,10 @@ impl Permit for Questions {
         let said = (task, command.to_owned());
         if desk.allowed.contains(&said) {
             return Answer::Allowed;
+        }
+        let mut refused = desk.refused.iter();
+        if refused.any(|(of, before)| *of == task && permit::is_again(command, before)) {
+            return Answer::Refused;
         }
         let question = Event::PermissionAsked {
             task,
@@ -116,8 +130,10 @@ impl Permit for Questions {
                 .0;
         };
         desk.open = None;
-        if answer == Answer::Allowed {
-            desk.allowed.insert(said);
+        match answer {
+            Answer::Allowed => drop(desk.allowed.insert(said)),
+            Answer::Refused => desk.refused.push(said),
+            Answer::Stopped => {}
         }
         answer
     }

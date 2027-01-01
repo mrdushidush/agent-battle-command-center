@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { OrderView, TaskView } from '../src/log/campaign';
 import type { Status } from '../src/log/events';
-import { STAY, justEnded, saying, waitsForAnswer } from '../src/log/moment';
-import { firstSentence, forYou } from '../src/ui/Desk';
+import { STAY, justEnded, leftStanding, saying, waitsForAnswer } from '../src/log/moment';
+import { firstSentence } from '../src/log/stuck';
+import { forYou } from '../src/ui/Desk';
 import { seenHints } from '../src/ui/Hints';
 
 const status = (now: Partial<Status> = {}) => ({ running: false, loading: null, reviewing: [], ...now }) as unknown as Status;
 const task = (now: Partial<TaskView>) => ({ id: 1, state: 'engaged', phase: 'change', wrote: '', asks: null, startedAt: 5, ...now }) as TaskView;
 const order = (state: OrderView['state']) => ({ id: 1, state }) as OrderView;
-const say = (now: Partial<Parameters<typeof saying>[0]>) => saying({ running: undefined, planning: undefined, open: undefined, ended: null, status: status(), loading: null, ...now });
+const say = (now: Partial<Parameters<typeof saying>[0]>) => saying({ running: undefined, planning: undefined, open: undefined, ended: null, left: undefined, held: false, status: status(), loading: null, ...now });
 
 describe('the line in the bar', () => {
   it('puts a question before everything else', () => {
@@ -48,6 +49,19 @@ it('stays with a base that has just fallen, and with no other', () => {
   expect(justEnded([{ ...won, landed: 'abc' }], 1001)).toBeUndefined();
   expect(justEnded([{ ...won, state: 'aborted' }], 1001)).toBeUndefined();
   expect(justEnded([{ ...won, state: 'awaiting_orders' }], 1001)).toBeUndefined();
+});
+
+it('stays with the task that was at work last when it is paused, stopped or asks', () => {
+  for (const state of ['holding', 'aborted', 'awaiting_orders'] as const) {
+    const left = task({ state });
+    expect(leftStanding([task({ id: 2, state }), left], 1)).toBe(left);
+  }
+  expect(leftStanding([task({ state: 'holding' })], null)).toBeUndefined();
+  expect(leftStanding([task({ state: 'accomplished' })], 1)).toBeUndefined();
+  expect(say({ held: true }).text).toBe('Paused');
+  expect(say({ left: task({ state: 'aborted' }) }).text).toBe('Stopped');
+  expect(say({ left: task({ state: 'awaiting_orders' }) })).toMatchObject({ tone: 'ask', text: 'The crew waits for your answer' });
+  expect(say({ held: true, status: status({ running: true }) }).text).toBe('Getting the model ready…');
 });
 
 it('counts what only the operator can move on', () => {

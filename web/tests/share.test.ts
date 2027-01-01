@@ -3,7 +3,7 @@ import type { Logged } from '../src/log/events';
 import { isLoaded } from '../src/log/models';
 import { hear, isModelWriting, takeAll } from '../src/log/store';
 import { quality } from '../src/war/renderer';
-import { Sharing } from '../src/war/share';
+import { Retreat, Sharing, gap } from '../src/war/share';
 
 const none = { loaded: false, loading: false, writing: false };
 
@@ -54,6 +54,32 @@ describe('sharing the card with a model', () => {
     expect(isLoaded({ managed: false })).toBeNull();
     expect(isLoaded({ managed: true, models: [model] })).toBe(false);
     expect(isLoaded({ managed: true, models: [model, { loaded: {} } as never] })).toBe(true);
+  });
+});
+
+describe('how often the land is drawn', () => {
+  const [alone, spare] = [{ tight: false, spare: false }, { tight: true, spare: true }];
+  it('is often only while a hand moves it, and seldom while nothing happens', () => {
+    expect(gap(alone, Infinity, false)).toBe(31);
+    expect(gap(alone, Infinity, true)).toBe(19);
+    expect(gap(alone, 1, true)).toBe(12);
+    expect(gap(spare, 0, true)).toBe(31);
+  });
+
+  it('stops when the card can not keep up and nobody is at this page, until somebody is', () => {
+    const page = new Retreat();
+    const run = (dt: number, seconds: number, used = false) => {
+      for (let t = 0; t < seconds; t += dt) page.step(dt, used);
+      return page.back;
+    };
+    expect(run(0.033, 60)).toBe(false);
+    expect(run(0.4, 60, true)).toBe(false);
+    expect(run(0.4, 2)).toBe(false);
+    expect(run(0.4, 3)).toBe(true);
+    expect(run(0.033, 5)).toBe(true);
+    expect(page.step(0.033, true)).toBe(false);
+    for (let i = 0; i < 20; i++) page.step(30, false); // woken up again and again
+    expect(page.back).toBe(false);
   });
 });
 

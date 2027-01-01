@@ -89,6 +89,16 @@ describe('what becomes of a task', () => {
     expect(after(...tried, to({ state: 'queued' }), to({ state: 'deployed' }))).toMatchObject({ startedAt: 7000, finishedAt: null });
   });
 
+  it('takes what goes on after a pause for the same try, and leaves the pause out of its time', () => {
+    const start: Event = { kind: 'attempt_started', task: 1 };
+    const paused: Event = { kind: 'attempt_ended', task: 1, attempt: 2, outcome: { outcome: 'uncertain', why: { why: 'cancelled' } } };
+    const before = [to({ state: 'deployed' }), start, paused, to({ state: 'holding' })];
+    expect(after(...before)).toMatchObject({ tries: 1, startedAt: 3000, finishedAt: 4000, cut: 1000 });
+    expect(after(...before, to({ state: 'deployed' }))).toMatchObject({ startedAt: 5000, finishedAt: null });
+    expect(after(...before, to({ state: 'deployed' }), start)).toMatchObject({ tries: 1, startedAt: 6000, cut: null });
+    expect(after(...before, start, { ...paused, outcome: { outcome: 'refused', rung: 'structural' } }, start).tries).toBe(2);
+  });
+
   it('does not count a check that could not run as passed', () => {
     const open: Event = { kind: 'rung_recorded', attempt: 2, outcome: { outcome: 'unmeasured', rung: 'acceptance', why: { why: 'checker_not_on_host' } } };
     expect(after({ kind: 'attempt_started', task: 1 }, open).checks).toEqual([{ name: 'acceptance', ok: null }]);

@@ -21,6 +21,8 @@ export interface Model {
 }
 
 export interface Models {
+  /** The memory of the graphics card in bytes. Not there when nobody could tell. */
+  card?: number | null;
   /** false: a server that does not let anybody choose */
   managed: boolean;
   /** The key of the model that worked last */
@@ -88,12 +90,18 @@ export function withField(settings: Settings, name: keyof Settings, value: strin
 
 export const sameSettings = (a: Settings, b: Settings) => FIELDS.every(({ name }) => a[name] === b[name]);
 
+/** What a model needs besides its own size, in bytes: room to think, this page, and the rest of the screen */
+const BESIDES = 2.5e9;
+/** It does not fit on the graphics card as a whole. The rest of it then works from the computer's own memory, many times slower. */
+export const isTooBig = (model: Model, card: number | null | undefined) => !!card && model.size + BESIDES > card;
+export const cardText = (card: number) => `${Math.round(card / 2 ** 30)} GB`;
+
 /** "13.6 GB · up to 262,144 tokens" */
 export const facts = (model: Model) =>
   [`${(model.size / 1e9).toFixed(1)} GB`, model.largest_context > 0 && `up to ${number(model.largest_context)} tokens`, !model.tools && 'not made for tools'].filter(Boolean).join(' · ');
 
-/** The loaded one first, then the one that worked last, then the ones that can use tools */
-export function inOrder({ models = [], last }: Models): readonly Model[] {
-  const rank = (m: Model) => (m.loaded ? 0 : m.key === last ? 1 : m.tools ? 2 : 3);
+/** The loaded one first, then the one that worked last, then the ones that can use tools, and those that fit before those that don't */
+export function inOrder({ models = [], last, card }: Models): readonly Model[] {
+  const rank = (m: Model) => (m.loaded ? 0 : m.key === last ? 1 : (m.tools ? 2 : 4) + (isTooBig(m, card) ? 1 : 0));
   return [...models].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }

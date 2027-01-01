@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { type TaskView, isOver, isRunning, results } from '../log/campaign';
 import { feedOf, useCampaign, watch } from '../log/store';
+import { commandWords } from '../log/command';
+import { stuckWords } from '../log/stuck';
 import { taskPhase } from '../war/board';
 import { clockText, phaseLook } from '../war/wallScreen';
 import { word } from '../war/words';
@@ -26,7 +28,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   if (asking === 'redirect') {
     return (
       <Words
-        label={`${asks ? 'What should it do?' : 'What should it do instead?'} ${running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}`}
+        label={`${asks ? 'What should the crew do?' : 'What should it do instead?'} ${running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}`}
         busy={busy}
         trouble={trouble}
         onCancel={() => setAsking(null)}
@@ -50,6 +52,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   }
   return (
     <div className="space-y-2">
+      {asks && <p className="font-sans leading-snug text-amber-200">{stuckWords(task)}</p>}
       <div className="flex flex-wrap gap-2">
         {running && (
           <Button disabled={busy || task.ordered !== null} onClick={() => void press({ order: 'pause', task: task.id })}>
@@ -61,11 +64,12 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
             Continue
           </Button>
         )}
-        {(running || held || asks) && (
-          <Button strong={asks} onClick={() => setAsking('redirect')}>
-            {asks ? 'Answer' : 'Redirect'}
+        {asks && (
+          <Button strong disabled={busy} onClick={() => void press({ order: 'continue', task: task.id })}>
+            Try again
           </Button>
         )}
+        {(running || held || asks) && <Button onClick={() => setAsking('redirect')}>{asks ? 'Tell it what to do' : 'Redirect'}</Button>}
         <Button onClick={() => setAsking('stop')}>{running ? 'Stop' : 'Remove'}</Button>
       </div>
       {trouble && <p className="text-rose-300">{trouble}</p>}
@@ -82,6 +86,7 @@ export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; 
   useEffect(() => box.current?.focus(), []);
   if (!task.asks || !mine) return null;
   const { seq, command } = task.asks;
+  const does = commandWords(command);
   const answer = (allowed: boolean) => void press({ order: 'answer', asked: seq, allowed });
   return (
     <section ref={box} tabIndex={-1} role="alertdialog" aria-label="A command needs your answer" className="glass absolute inset-x-0 top-[34%] z-20 mx-auto max-h-[62%] w-[min(50rem,calc(100%-2rem))] space-y-3 overflow-y-auto border-amber-300/60! bg-[rgb(7_9_11/0.95)] p-6 text-sm outline-none!">
@@ -89,6 +94,13 @@ export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; 
       <p className="truncate text-gray-300" title={task.title}>
         For: {task.title}
       </p>
+      {does.length > 0 && (
+        <ul className="font-sans text-base leading-snug text-gray-100">
+          {does.map((says) => (
+            <li key={says}>{says}</li>
+          ))}
+        </ul>
+      )}
       <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-white/15 bg-black/60 p-3 text-base text-gray-100">{command}</pre>
       {hint}
       <p className="text-gray-400">It is not one of the commands that only read, build or test. The task waits until you answer.</p>
@@ -128,7 +140,7 @@ export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; 
 }
 
 /** One task from close up: its buttons, what happened to it, and what happens right now */
-export function Feed({ task, other, onOther, onResult, onClose }: { task: TaskView; other: TaskView | undefined; onOther: () => void; onResult: () => void; onClose: (() => void) | undefined }) {
+export function Feed({ task, brief, other, onOther, onResult, onClose }: { task: TaskView; /** There is little room: leave out what the model says */ brief: boolean; other: TaskView | undefined; onOther: () => void; onResult: () => void; onClose: (() => void) | undefined }) {
   const { status, tasks, replaying } = useCampaign();
   const running = isRunning(task);
   const now = useNow(running);
@@ -167,7 +179,7 @@ export function Feed({ task, other, onOther, onResult, onClose }: { task: TaskVi
         )}
       </header>
       <Story of={task} lines={lines} empty={running ? '' : 'Nothing has happened to this task yet.'} />
-      {running && status.running && !task.asks && <Speech key={task.id} idle={taskPhase(task) === 'testing' ? 'Checking' : 'Reading what it has so far'} />}
+      {running && status.running && !task.asks && !brief && <Speech key={task.id} idle={taskPhase(task) === 'testing' ? 'Checking' : 'Reading what it has so far'} />}
     </section>
   );
 }

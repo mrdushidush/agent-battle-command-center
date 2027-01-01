@@ -7,7 +7,7 @@
  */
 import type { Logged, Order, Piece, Status } from './events';
 import type { Models } from './models';
-import type { Checks, Projects, Turn } from './projects';
+import type { Checks, Folders, Projects, Turn } from './projects';
 import type { Result } from './result';
 import type { Reviewers } from './reviewer';
 
@@ -134,9 +134,9 @@ export function follow(key: string, listener: Listener, onAbout: (about: About) 
 }
 
 /** The answer, or the reason why there is none */
-async function ask<T>(path: string): Promise<T | string> {
+async function ask<T>(path: string, more?: RequestInit): Promise<T | string> {
   try {
-    const answer = await request(path);
+    const answer = await request(path, more);
     return answer.ok ? ((await answer.json()) as T) : await answer.text();
   } catch {
     return 'abcc serve is not running.';
@@ -153,6 +153,8 @@ export const askChecks = () => ask<Checks>('/api/checks');
 export const askReviewers = () => ask<Reviewers>('/api/reviewer');
 /** The repositories that can be opened */
 export const askProjects = () => ask<Projects>('/api/projects');
+/** What folders there are in this one; none is the top of the computer */
+export const askFolders = (path: string) => ask<Folders>('/api/folders', { method: 'POST', body: JSON.stringify({ path }) });
 
 /** Presses a button. The answer is why it did not work, or null. */
 export const send = (order: Order) => post('/api/order', order);

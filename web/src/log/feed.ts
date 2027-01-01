@@ -2,8 +2,10 @@
  * What happened to a task, line by line, in words. Folded from the same events
  * as the campaign, so the lines are the same live and after a reload.
  */
+import type { TaskView } from './campaign';
 import type { AttemptPhase, Control, Finding, Logged, Spent } from './events';
 import { plainText, sentences } from './sentences';
+import { endedWords } from './stuck';
 
 export interface Line {
   seq: number;
@@ -86,6 +88,7 @@ function step(tool: string, output: string, ok: boolean | null, ran: boolean): S
   if (wrote) return { text: `${wrote[1] === 'created' ? 'Wrote' : 'Changed'} ${wrote[2]}`, more: more.replace(/^lines \d+-\d+ now read:\n/, '') };
   if (first.startsWith('abcc: duplicate tool result')) return { text: 'Looked at the same thing again', more: '', quiet: true };
   if (/^(?:bash: )?there is no folder /.test(first)) return { text: 'Looked for a folder that is not there', more: output, quiet: true };
+  if (/^(?:\w+: )?the operator said no to this command/.test(first)) return { text: 'It did not run, because you said no', more: output, quiet: true };
   const missed = /^(?:edit_file|write_file|apply_patch): (?:([^:\s]+): )?/.exec(first);
   if (missed && !ran) return { text: `The change${missed[1] ? ` to ${missed[1]}` : ''} did not fit. It tries again.`, more: output };
   const command = /^\$ (.+)$/.exec(first)?.[1];
@@ -122,13 +125,6 @@ function report(text: string): { text: string; more: string } {
   return { text: first.length > SHORT ? `${first.slice(0, SHORT).trimEnd()}…` : first, more: text };
 }
 
-/** The question is written for a log. What stopped the work is in it, and that is what matters here. */
-function asked(question: string): string {
-  // the first is how older logs say it
-  const said = question.split(/what the check said:|The check says:/)[1]?.trim().split('\n')[0];
-  return said ? `It stopped and needs your answer. The check said: ${said}` : report(question).text;
-}
-
 /** How a task comes to rest. Waiting for the operator has its own line, with the question. */
 const REST: Record<string, [string, boolean | null]> = {
   accomplished: ['Won: every check passed', true],
@@ -136,12 +132,13 @@ const REST: Record<string, [string, boolean | null]> = {
   holding: ['Paused. The work so far is kept.', null],
 };
 
-/** Adds what this event has to say, if anything. `tries` counts the task's attempts so far. */
-export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number) {
+/** Adds what this event has to say, if anything. `of`: the task it happened to, before and after it. */
+export function tell(feed: Line[], { seq, at_ms, event }: Logged, of?: { task: TaskView; before: TaskView }) {
   const add = (kind: Line['kind'], text: string, more = '', ok: boolean | null = null) => feed.push({ seq, at: at_ms, kind, text, more, ok });
   switch (event.kind) {
     case 'attempt_started':
-      if (tries > 1) add('part', `Try ${tries}`);
+      if (of?.before.cut != null) add('part', 'The crew goes on from there');
+      else if (of && of.task.tries > 1) add('part', `Try ${of.task.tries}`);
       break;
     case 'mission_phase_entered':
       if (event.phase === 'plan') add('part', 'CTO reads the repository');
@@ -217,14 +214,17 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       add('you', event.control.control === 'redirect' ? `You said: ${event.control.prompt}` : YOU[event.control.control]);
       break;
     case 'attempt_ended': {
-      const { outcome, rung, why } = event.outcome;
-      const reason = (rung ?? why?.why ?? outcome).replaceAll('_', ' ');
-      if (outcome !== 'success' && why?.why !== 'cancelled') add('end', `This try ended: ${reason}`, event.outcome.detail ?? why?.detail ?? '', false);
+      const { outcome, rung, why, detail } = event.outcome;
+      if (outcome === 'success' || why?.why === 'cancelled') break;
+      const words = endedWords(event.outcome, of?.task.tests) || `This try ended: ${(rung ?? why?.why ?? outcome).replaceAll('_', ' ')}`;
+      add('end', words, detail ?? why?.detail ?? '', false);
       break;
     }
     case 'operator_prompted': {
-      const text = asked(event.question);
-      add('ask', text, text === event.question ? '' : event.question);
+      // why it stopped stands in the line before this one, and a short question stands for itself
+      const short = report(event.question);
+      if (short.more) add('ask', 'It waits for you now.', event.question);
+      else add('ask', short.text);
       break;
     }
     case 'task_transitioned': {
@@ -233,8 +233,8 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
         const byHand = 'reason' in to && to.reason.reason === 'completed_by_operator';
         // work that passed and was turned down, or that nobody finished
         add('end', byHand ? 'Accepted by you' : event.from?.state === 'accomplished' ? 'You turned it down' : 'Stopped', '', byHand);
-      } else if (to.state === 'holding' && event.from && event.from.state !== 'engaged') {
-        // on its way back to work, with the answer that comes next
+      } else if (to.state === 'holding' && ((event.from && event.from.state !== 'engaged') || of?.before.ordered === 'redirect')) {
+        // on its way back to work, with the words that were just said
       } else if (REST[to.state]) add('end', REST[to.state][0], '', REST[to.state][1]);
       break;
     }
