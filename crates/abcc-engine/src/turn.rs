@@ -66,6 +66,24 @@ const RECOVERED: &str = "Your last turn wrote its tool call inside the reasoning
                          result is above. Only the reply is visible to anyone. If you already know \
                          enough, say the answer now, in the reply itself.";
 
+/// What a phase says to a model that asks for the same things in a circle.
+///
+/// Measured 2027-01-01: a scout read one file of 3,329 bytes eighteen times in a
+/// row, was told every time that it had it already, and ran out of rounds without
+/// a word. [`duplicate_note`] answers the call; this answers the habit.
+const CIRCLING: &str = "Your last calls returned only what you have already, and nothing in the \
+                        tree has changed since. Asking again returns the same. Go on with what \
+                        you know: make the change if that is your job here, or say your answer \
+                        now, in the reply itself, without another tool.";
+
+/// How many rounds in a row may bring nothing new before [`CIRCLING`] is said.
+const CIRCLING_AFTER: u32 = 3;
+
+/// What a unit that only reads is told before its last round. Without it, all it
+/// has found is lost with the round.
+const LAST_ROUND: &str = "This is your last turn, and no tool runs after it. Say now, in the \
+                          reply itself, what you have found so far.";
+
 // ---------------------------------------------------------------------------
 // The re-read guard
 // ---------------------------------------------------------------------------
@@ -687,6 +705,7 @@ impl<'a> TurnLoop<'a> {
         let started = Instant::now();
         let mut report = PhaseReport::default();
         let mut nudges = self.limits.nudges;
+        let mut circling = 0;
 
         for round in 0..self.limits.rounds {
             // B3: abcc decides what leaves the context before the server has to.
@@ -783,32 +802,10 @@ impl<'a> TurnLoop<'a> {
                 });
             }
 
-            // F849: calls recovered from the reply text. The markup comes off
-            // the transcript, so the call is on the body once, as the call the
-            // server's parser should have returned. No push follows it: the
-            // phase did not stop short of an answer, its call was lost.
-            let from_reply = turn
-                .tool_calls
-                .iter()
-                .filter(|c| c.id.starts_with(openai::FROM_REPLY))
-                .count();
-            let turn = if from_reply > 0 {
-                journal.record(Event::Note {
-                    text: format!(
-                        "F849: {from_reply} tool call(s) recovered from the reply text of a \
-                         stop turn by {}",
-                        posting.call_sign()
-                    ),
-                });
-                Turn {
-                    text: openai::reply_before_calls(&turn.text).to_owned(),
-                    ..turn
-                }
-            } else {
-                turn
-            };
+            let turn = without_markup(turn, posting, journal);
 
-            self.tool_round(posting, attempt, &turn, body, journal, &mut report);
+            let news = self.tool_round(posting, attempt, &turn, body, journal, &mut report);
+            circling = if news { 0 } else { circling + 1 };
 
             // 🧪 F841 probe (a'): keep the push the nudge used to give. F841's
             // addendum: on `edit_10` the NO_ANSWER nudge at an empty stop is what
@@ -817,6 +814,18 @@ impl<'a> TurnLoop<'a> {
             // by the same kind of sentence, naming what happened.
             if recovered > 0 {
                 body.append(Message::user(RECOVERED));
+            } else if round + 2 == self.limits.rounds && posting.only_reads() {
+                body.append(Message::user(LAST_ROUND));
+            } else if circling >= CIRCLING_AFTER {
+                journal.record(Event::Note {
+                    text: format!(
+                        "{attempt} {} asked {circling} times in a row for what it has already; \
+                         told to go on",
+                        posting.call_sign()
+                    ),
+                });
+                circling = 0;
+                body.append(Message::user(CIRCLING));
             }
         }
 
@@ -902,8 +911,9 @@ impl<'a> TurnLoop<'a> {
     /// Decide what an inspecting tool's result should say when this body already
     /// carries it, byte for byte.
     ///
-    /// `None` means serve the bytes. `Some((note, occurrence))` is the
-    /// back-reference to send instead, and the occurrence number for the log.
+    /// The number is which occurrence of this result it is, 1 for a new one.
+    /// `None` beside it means serve the bytes, and a text is the back-reference to
+    /// send instead.
     ///
     /// 🚨 **The state is the [`Body`], and that is what makes it phase-correct
     /// by construction.** A `Body` is fresh per phase — this module's own opening
@@ -940,17 +950,18 @@ impl<'a> TurnLoop<'a> {
         call: &ToolCall,
         output: &Scrubbed,
         body: &Body,
-    ) -> Option<(Scrubbed, usize)> {
+    ) -> (usize, Option<Scrubbed>) {
         if !matches!(spec.reach, Reach::Inspects) {
-            return None;
+            return (1, None);
         }
         let header = format!("{DUPLICATE_HEADER} {}", fingerprint(output.as_str()));
         let occurrence = duplicates_so_far(body, output.as_str(), &header) + 1;
         if occurrence == 1 || occurrence.is_multiple_of(DUPLICATE_ESCAPE_EVERY) {
-            return None;
+            return (occurrence, None);
         }
+        // After a failed edit the exact bytes are what it needs next.
         if edit_failed_since(body, output.as_str(), call) {
-            return None;
+            return (1, None);
         }
         // ⚠ Scrubbed like any other result even though the text is ours, for the
         // reason the denial below is: the type is what makes *every* path to the
@@ -965,10 +976,11 @@ impl<'a> TurnLoop<'a> {
         // would refuse forever with no escape valve. Serving the bytes is the
         // safe side of that, so it is the fallback.
         let usable = note.as_str().starts_with(&header) && note.len() < output.len();
-        usable.then_some((note, occurrence))
+        (occurrence, usable.then_some(note))
     }
 
-    /// Admit, run and append every tool the turn asked for.
+    /// Admit, run and append every tool the turn asked for, and say whether any of
+    /// it was new.
     fn tool_round(
         &self,
         posting: Posting,
@@ -977,7 +989,8 @@ impl<'a> TurnLoop<'a> {
         body: &mut Body,
         journal: &mut dyn Journal,
         report: &mut PhaseReport,
-    ) {
+    ) -> bool {
+        let mut news = false;
         // The assistant's own turn goes on the body before its tool results, so
         // the transcript reads in the order it happened — and it carries the
         // calls it asked for, not only whatever it said alongside them. A tool
@@ -1022,8 +1035,10 @@ impl<'a> TurnLoop<'a> {
                     // saving on the two `SEC-06` attempts is ~29,000 and
                     // ~36,000 prompt tokens, both before their `prompt_cut`
                     // even fired.
-                    let shown = match self.already_have(spec, call, &output.text, body) {
-                        Some((note, occurrence)) => {
+                    let (occurrence, instead) = self.already_have(spec, call, &output.text, body);
+                    news |= occurrence == 1;
+                    let shown = match instead {
+                        Some(note) => {
                             // ⚠ A `Note` and not a field: nothing branches on
                             // it, and the *measurement* the falsifier needs is
                             // already in `ToolCallEnded::output` — the duplicate
@@ -1071,6 +1086,7 @@ impl<'a> TurnLoop<'a> {
                     body.append(Message::tool_result(&call.id, shown));
                 }
                 Err(denied) => {
+                    news = true;
                     report.denials += 1;
                     // ⚠ Scrubbed like any other result even though the text is
                     // ours: the type is what makes *every* path to the context
@@ -1109,6 +1125,7 @@ impl<'a> TurnLoop<'a> {
                 }
             }
         }
+        news
     }
 
     /// Read one turn out of a stream, sampling the control channel between deltas
@@ -1208,6 +1225,31 @@ impl<'a> TurnLoop<'a> {
         });
 
         Drained::Turn(turn)
+    }
+}
+
+/// F849: calls recovered from the reply text. The markup comes off the
+/// transcript, so the call is on the body once, as the call the server's parser
+/// should have returned. No push follows it: the phase did not stop short of an
+/// answer, its call was lost.
+fn without_markup(turn: Turn, posting: Posting, journal: &mut dyn Journal) -> Turn {
+    let from_reply = turn
+        .tool_calls
+        .iter()
+        .filter(|c| c.id.starts_with(openai::FROM_REPLY))
+        .count();
+    if from_reply == 0 {
+        return turn;
+    }
+    journal.record(Event::Note {
+        text: format!(
+            "F849: {from_reply} tool call(s) recovered from the reply text of a stop turn by {}",
+            posting.call_sign()
+        ),
+    });
+    Turn {
+        text: openai::reply_before_calls(&turn.text).to_owned(),
+        ..turn
     }
 }
 

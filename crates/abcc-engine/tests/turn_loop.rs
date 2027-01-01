@@ -2322,6 +2322,72 @@ fn drive(provider: &Scripted, tools: &dyn Tools, head: Head) -> (Body, Vec<Event
     (body, log)
 }
 
+/// The last message of every request, as the model found it.
+fn last_words(provider: &Scripted) -> Vec<(Role, String)> {
+    let last = |seen: &abcc_engine::scripted::Seen| {
+        let message = seen.messages.last().expect("a message");
+        (message.role, message.content.clone())
+    };
+    provider.seen().iter().map(last).collect()
+}
+
+/// 2027-01-01: a scout read one file eighteen times in a row and ran out of
+/// rounds without a word. After three rounds that bring nothing new it is told.
+#[test]
+fn a_unit_that_reads_in_circles_is_told_to_go_on() {
+    let provider = Scripted::new(reads(&["c1", "c2", "c3", "c4"]));
+    let (_, log) = drive(&provider, &Canned::of(3_000), Head::Builders);
+    let words = last_words(&provider);
+    assert_eq!(
+        words.iter().map(|(role, _)| *role).collect::<Vec<_>>(),
+        [Role::User, Role::Tool, Role::Tool, Role::Tool, Role::User],
+        "{words:?}"
+    );
+    assert!(words[4].1.contains("only what you have already"));
+    let told = |e: &&Event| matches!(e, Event::Note { text } if text.contains("told to go on"));
+    assert_eq!(log.iter().filter(told).count(), 1);
+
+    // Something new in between, and it is not a circle.
+    let provider = Scripted::new(reads(&["c1", "c2", "c3", "c4"]));
+    drive(&provider, &Canned::varying(3_000), Head::Builders);
+    assert!(
+        last_words(&provider)[1..]
+            .iter()
+            .all(|(role, _)| *role == Role::Tool)
+    );
+}
+
+/// What a scout says is all it leaves, so it is asked before its last round. The
+/// coder leaves its tree and is not.
+#[test]
+fn a_scout_is_asked_what_it_found_before_its_last_round() {
+    for (head, asked) in [(Head::Recon, true), (Head::Builders, false)] {
+        let provider = Scripted::new(reads(&["c1", "c2"]));
+        let (mut control, _handle) = ControlPoint::new();
+        let ended = TurnLoop::new(&provider, &Canned::varying(3_000), MODEL)
+            .limits(Limits {
+                rounds: 3,
+                ..Limits::default()
+            })
+            .run(
+                head,
+                ATTEMPT,
+                None,
+                &mut Body::opening("look"),
+                &mut control,
+                &mut |_: Event| {},
+            );
+        assert!(matches!(ended, PhaseEnded::Answered { .. }), "{ended:?}");
+        let words = last_words(&provider);
+        assert_eq!(words[1].0, Role::Tool, "{head:?} was asked too early");
+        assert_eq!(
+            words[2].1.contains("This is your last turn"),
+            asked,
+            "{head:?}"
+        );
+    }
+}
+
 /// 🚨 **The claim F828 is about.** Thirteen byte-identical whole-file reads
 /// filled a 40,960 window inside one attempt and it died having changed nothing.
 /// The second identical read of an unchanged file is answered with a

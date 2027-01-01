@@ -25,7 +25,8 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Planned {
     pub title: String,
-    /// What the coder is told. It sees this and the repository, and no more.
+    /// What the coder is told. It sees this, the repository, and
+    /// [`Order::words`], but not the other tasks.
     pub prompt: String,
     /// How hard it looks, from 1 to 10. For the map and the statistics.
     pub level: u8,
@@ -73,6 +74,28 @@ impl Order {
             Some(Said::Planned { tasks, .. }) if self.standing == Standing::Operator => Some(tasks),
             _ => None,
         }
+    }
+
+    /// Everything the operator said about it: the order, and their answers with
+    /// what they were asked.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let mut text = self.text.trim().to_owned();
+        let mut asked: &[Question] = &[];
+        for said in &self.said {
+            match said {
+                Said::Asked(questions) => asked = questions,
+                Said::Replied(words) if !words.trim().is_empty() => {
+                    for question in asked {
+                        text = text + "\n\nThey were asked: " + question.text.trim();
+                    }
+                    text = text + "\n\nThey said: " + words.trim();
+                    asked = &[];
+                }
+                _ => {}
+            }
+        }
+        text
     }
 }
 

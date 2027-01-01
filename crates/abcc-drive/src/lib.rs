@@ -62,6 +62,7 @@ use std::sync::Arc;
 
 use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Event, Logged};
+use abcc_core::order::orders;
 use abcc_core::outcome::{Headline, Outcome, Why};
 use abcc_core::redact::Secrets;
 use abcc_core::run::AttemptPhase;
@@ -244,6 +245,8 @@ pub struct Driver<'a> {
     redirect: Option<String>,
     /// What a reviewer found in the work this attempt goes on from.
     review: Option<String>,
+    /// The order this task came out of, in the operator's words.
+    ordered: Option<String>,
 }
 
 impl<'a> Driver<'a> {
@@ -273,6 +276,7 @@ impl<'a> Driver<'a> {
             permit: None,
             redirect: None,
             review: None,
+            ordered: None,
         }
     }
 
@@ -358,6 +362,7 @@ impl<'a> Driver<'a> {
         control: &mut ControlPoint,
     ) -> Result<Landed> {
         let row = self.row(task)?;
+        self.ordered = self.order_of(&row)?;
         self.rescue(&row)?;
         // 🚨 **F646: the way onto a slot depends on where the task was.**
         // `Deploy` is `Queued -> Deployed` and `Resume` is `Holding -> Deployed`;
@@ -425,10 +430,36 @@ impl<'a> Driver<'a> {
 
     fn words<'w>(&'w self, refused: Option<&'w brief::Refusal>) -> brief::Words<'w> {
         brief::Words {
+            order: self.ordered.as_deref(),
             redirect: self.redirect.as_deref(),
             review: self.review.as_deref(),
             refused,
         }
+    }
+
+    /// What the operator said before there was a task: the order this task came
+    /// out of, if it says more than the task does.
+    fn order_of(&self, row: &TaskRow) -> Result<Option<String>> {
+        let mission = row.mission;
+        let mut since = mission.born();
+        let mut log: Vec<Logged> = Vec::new();
+        loop {
+            let page = self.store.read_from(since, RUNGS_PAGE)?;
+            let Some(last) = page.last() else { break };
+            since = last.seq;
+            let closed = |l: &Logged| matches!(&l.event, Event::OrderClosed { mission: m, .. } if *m == mission);
+            let done = page.iter().any(closed);
+            log.extend(page);
+            // The order is the first thing in its mission, or there is none.
+            let given = |l: &Logged| matches!(&l.event, Event::OrderGiven { mission: m, .. } if *m == mission);
+            if done || !log.first().is_some_and(given) {
+                break;
+            }
+        }
+        let order = orders(&log).into_iter().find(|o| o.mission == mission);
+        Ok(order
+            .map(|order| order.words())
+            .filter(|words| !row.prompt.contains(words.as_str())))
     }
 
     /// Keep what an attempt left on the disk when the program ended under it.
@@ -485,8 +516,7 @@ impl<'a> Driver<'a> {
         let mut cause = cause.clone();
         while let Some(parent) = cause.goes_on_from() {
             let answered = matches!(cause, Cause::Edit { .. });
-            // A reviewer can be wrong, and then the work is right as it is.
-            let reviewed = matches!(cause, Cause::Review { .. });
+            let reviewed = for_a_reviewer(&history, &cause);
             let owed = history.iter().any(|logged| {
                 matches!(&logged.event, Event::AttemptEnded { attempt, outcome, .. }
                     if *attempt == parent
@@ -497,15 +527,7 @@ impl<'a> Driver<'a> {
             if owed_only && !owed {
                 break;
             }
-            let started = history.iter().find_map(|logged| match &logged.event {
-                Event::AttemptStarted {
-                    cause,
-                    checkpoint_from: Some(from),
-                    ..
-                } if logged.seq == parent.born() => Some((cause.clone(), *from)),
-                _ => None,
-            });
-            let Some((earlier, from)) = started else {
+            let Some((earlier, from)) = start_of(&history, parent) else {
                 break;
             };
             let Some(kept) = resolve(&history, from) else {
@@ -1023,7 +1045,9 @@ impl<'a> Driver<'a> {
             // review that times out or says nothing leaves this `Accomplished`.
             // What it buys is that the tree a person will never be asked about
             // has been read by something.
-            (Some(measured), Some(closing), PhaseEnded::Unmeasured { .. }) if green => {
+            (Some(measured), Some(closing), PhaseEnded::Unmeasured { .. })
+                if green && change.is_some() =>
+            {
                 self.judge(row, attempt, &opened, closing, measured, control)?
             }
             // ⚠ Stated rather than omitted, like every other absence here — a
@@ -1046,6 +1070,7 @@ impl<'a> Driver<'a> {
         let spent = self.attempts_so_far(task)?;
         let ending = ending(
             last,
+            change.is_some(),
             attempt,
             kept.as_ref(),
             gate.as_ref(),
@@ -1242,7 +1267,7 @@ impl<'a> Driver<'a> {
             },
             judge::brief(&judge::Dossier {
                 title: &row.title,
-                prompt: &row.prompt,
+                prompt: &brief::judged_by(&row.prompt, self.ordered.as_deref()),
                 patch: &patch,
                 measured,
             }),
@@ -1403,6 +1428,31 @@ struct Opened {
     /// this system does, and it would be the one place an operator's verb goes
     /// unanswered.
     watch: Watch,
+}
+
+/// Why an attempt was started, and the checkpoint it opened on.
+fn start_of(history: &[Logged], attempt: AttemptId) -> Option<(Cause, CheckpointId)> {
+    history.iter().find_map(|logged| match &logged.event {
+        Event::AttemptStarted {
+            cause,
+            checkpoint_from: Some(from),
+            ..
+        } if logged.seq == attempt.born() => Some((cause.clone(), *from)),
+        _ => None,
+    })
+}
+
+/// Whether this is about what a reviewer found, in the first try or a later one.
+/// A reviewer can be wrong, and then the work is right as it is.
+fn for_a_reviewer(history: &[Logged], cause: &Cause) -> bool {
+    let mut cause = cause.clone();
+    while let Cause::Retry { of } = cause {
+        let Some((earlier, _)) = start_of(history, of) else {
+            return false;
+        };
+        cause = earlier;
+    }
+    matches!(cause, Cause::Review { .. })
 }
 
 /// The most recent checkpoint this task has, whoever took it.
@@ -1593,6 +1643,7 @@ fn accomplished() -> Ending {
 
 fn ending(
     last: &PhaseEnded,
+    coded: bool,
     attempt: AttemptId,
     kept: Option<&Kept>,
     gate: Option<&Measured>,
@@ -1692,8 +1743,13 @@ fn ending(
         // [`Why::Denied`] cannot reach here at all — a refused tool call is a
         // `ToolCallEnded` and the loop carries on — and a [`Why::EngineError`]
         // over a tree every declared rung passed is still on the log as itself.
+        //
+        // ⚠ Only where the coder had its turn. 2027-01-01: a reviewer had found
+        // lost cents, the scout of the correction ran out of rounds, and the
+        // ladder was green, because it measured the work from before. That was
+        // called done with the cents still missing.
         PhaseEnded::Unmeasured { .. }
-            if matches!(gate.map(|g| &g.headline), Some(Headline::Green { .. })) =>
+            if coded && matches!(gate.map(|g| &g.headline), Some(Headline::Green { .. })) =>
         {
             accomplished()
         }

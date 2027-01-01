@@ -285,6 +285,12 @@ impl Posting {
         self.head.budget()
     }
 
+    /// Whether it can look and nothing else, so that what it says is all it leaves.
+    #[must_use]
+    pub const fn only_reads(self) -> bool {
+        matches!(self.ceiling, Tier::NoTools | Tier::Read)
+    }
+
     /// The policy this posting enforces. The refusal names the call-sign, so an
     /// operator reads *Recon may not run bash* rather than a rule number.
     #[must_use]

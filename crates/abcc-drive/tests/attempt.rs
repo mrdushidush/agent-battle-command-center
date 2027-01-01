@@ -2828,6 +2828,126 @@ fn work_that_was_sent_back_has_to_change() {
     );
 }
 
+/// A reviewer found something in work that had passed, and the scout of the
+/// correction came to nothing. The checks are still green, because they measure
+/// the work from before, and until 2027-01-01 that was called done.
+#[test]
+fn a_correction_that_never_reached_the_coder_is_not_done() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let mut scripts = changing();
+    scripts.push(Script::says(REVIEWED));
+    let first = driven(&subject, &mut store, task, scripts, Some(PASSING));
+    goes_back(&mut store, task, |checkpoint| Command::SendBack {
+        checkpoint,
+    });
+
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(vec![
+        Script::truncated_at_cap(Head::Recon.budget()),
+        Script::says("never reached"),
+    ]);
+    let repo = Repo::open(&subject.root).expect("open");
+    let of = first.attempt;
+    let second = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+        .toolchain(PASSING)
+        .retry_available(true)
+        .run(task, UnitId(0), Cause::Review { of }, &mut control)
+        .expect("run");
+
+    assert!(
+        second.gate.is_some_and(|g| g.headline.is_pass()),
+        "the old work still passes, or this shows nothing"
+    );
+    assert!(
+        matches!(second.state, TaskState::Queued),
+        "{:?}",
+        second.state
+    );
+    assert_eq!(provider.remaining(), 1, "QA read a correction nobody made");
+
+    // The next one may still find that the reviewer was wrong.
+    let of = second.attempt;
+    let (third, _) = goes_on_and_adds_nothing(&subject, &mut store, task, Cause::Retry { of });
+    assert!(
+        matches!(third.state, TaskState::Accomplished { .. }),
+        "{:?}",
+        third.state
+    );
+}
+
+/// The CTO writes the task, and can write down a way that doesn't give what was
+/// ordered. So the crew sees the operator's own words beside it.
+#[test]
+fn the_crew_sees_what_the_operator_ordered() {
+    let order = "Split an amount so that no cent gets lost.";
+    for (prompt, shown) in [(PROMPT, true), (order, false)] {
+        let subject = subject();
+        let mut store = Store::in_memory().expect("store");
+        let born = store
+            .append(Event::MissionCreated {
+                title: "money".into(),
+            })
+            .expect("mission");
+        let mission = MissionId::at(born.seq);
+        let question = abcc_core::order::Question {
+            text: "Who gets the odd cent?".into(),
+            suggestions: vec![],
+        };
+        for event in [
+            Event::OrderGiven {
+                mission,
+                text: order.into(),
+            },
+            Event::PlanAsked {
+                mission,
+                questions: vec![question],
+            },
+            // Somebody else's work in between is not part of it.
+            Event::Note {
+                text: "elsewhere".into(),
+            },
+            Event::PlanReplied {
+                mission,
+                text: "The first one.".into(),
+            },
+        ] {
+            store.append(event).expect("append");
+        }
+        let prompt = if shown {
+            prompt.to_owned()
+        } else {
+            format!(
+                "{order}\n\nThey were asked: Who gets the odd cent?\n\nThey said: The first one."
+            )
+        };
+        let created = store
+            .append(Event::TaskCreated {
+                mission,
+                title: "split_amount".into(),
+                prompt,
+            })
+            .expect("task");
+        let mut scripts = changing();
+        scripts.push(Script::says(REVIEWED));
+        let task = TaskId::at(created.seq);
+        driven(&subject, &mut store, task, scripts, Some(PASSING));
+
+        let told = briefs_on_the_log(&store);
+        assert_eq!(told.len(), 3, "scout, coder and QA");
+        for brief in &told {
+            assert_eq!(
+                brief.contains("in their own words"),
+                shown,
+                "a task that says it all needs no second copy: {brief}"
+            );
+            assert!(brief.contains("no cent gets lost"));
+            assert!(brief.contains("Who gets the odd cent?\n\nThey said: The first one."));
+        }
+    }
+}
+
 /// The program ended in the middle of an attempt. Its worktree is still on the
 /// disk with work in it: the work is kept, and the folder is not in the way.
 #[test]

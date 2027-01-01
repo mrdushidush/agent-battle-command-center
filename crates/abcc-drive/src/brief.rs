@@ -70,6 +70,8 @@ fn refused_before(refusal: Option<&Refusal>) -> String {
 /// What was said about the work since the task was written.
 #[derive(Clone, Copy, Default)]
 pub struct Words<'a> {
+    /// By the operator, before there was a task. See [`ordered`].
+    pub order: Option<&'a str>,
     /// By the operator.
     pub redirect: Option<&'a str>,
     /// By a reviewer, about work that had passed.
@@ -80,8 +82,44 @@ pub struct Words<'a> {
 
 impl Words<'_> {
     fn text(&self) -> String {
-        redirected(self.redirect) + &reviewed(self.review) + &refused_before(self.refused)
+        ordered(self.order)
+            + &redirected(self.redirect)
+            + &reviewed(self.review)
+            + &refused_before(self.refused)
     }
+}
+
+/// What the operator asked for, beside what the CTO made of it.
+///
+/// 2027-01-01: an order said that no cent may get lost. The CTO wrote down how to
+/// calculate that, the recipe lost cents, and the coder followed it, because it
+/// had never seen the order.
+fn ordered(words: Option<&str>) -> String {
+    words.map_or_else(String::new, |words| {
+        format!(
+            "\n## What the operator ordered, in their own words\n\n{words}\n\n\
+             The task above is one part of that, written by somebody who did not try it out. Do \
+             only this part. But if it tells you a way that does not give what the operator asked \
+             for, or that does not fit its own examples, the operator's words and the examples \
+             count: do it right, and say where you went another way.\n"
+        )
+    })
+}
+
+/// What QA is told about it: the same words, and what to do with them.
+#[must_use]
+pub fn judged_by(prompt: &str, words: Option<&str>) -> String {
+    words.map_or_else(
+        || prompt.to_owned(),
+        |words| {
+            format!(
+                "{prompt}\n\n## What the operator ordered, in their own words\n\n{words}\n\n\
+                 The task above is one part of that, and the other parts are not your business. \
+                 But work that follows the task to the letter and does not give what the operator \
+                 asked for here has a defect."
+            )
+        },
+    )
 }
 
 /// What Recon is asked, opening the Localize phase.

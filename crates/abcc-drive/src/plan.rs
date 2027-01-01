@@ -391,7 +391,9 @@ fn looking(order: &Order) -> String {
          Work out one small example by hand for everything that calculates or changes something, \
          with real values, and check it against the words of the order. This is the place to \
          think and to change your mind: afterwards you only write down what is decided here. \
-         What only the operator can know, keep as a question. Write no code.\n",
+         What only the operator can know, keep as a question. Write no code, and do not plan how \
+         it is calculated: you can't try it out here, and a recipe that nobody tried is often \
+         wrong. Say what has to be true of the result instead.\n",
     );
     text
 }
@@ -413,11 +415,13 @@ fn planning(order: &Order, found: &str) -> String {
          Then split the order into tasks, in the order in which they are done. Use as few as it \
          takes, and one is fine. Each task:\n\n\
          - `title`: one short line that says what will be there afterwards.\n\
-         - `what`: everything the coder has to know. It sees this text and the repository, and \
-           neither the order nor the other tasks. Name the files, the functions, how they \
-           behave, also in the odd cases, and the tests to write. By now you have made up your \
-           mind: it holds what is to be done, and not how you got there, no other way \
-           that you thought of, and no \"maybe\", \"actually\" or \"I will assume\".\n\
+         - `what`: everything the coder has to know. It sees this text, the order and the \
+           repository, but not the other tasks. Name the files, the functions, how they \
+           behave, also in the odd cases, and the tests to write. Say what goes in and what has \
+           to come out, with examples. Do not say how to calculate it, and give no steps: the \
+           coder has more time to think than you, and finds the way. By now you have made up \
+           your mind: no other way that you thought of, and no \"maybe\", \"actually\" or \"I \
+           will assume\".\n\
          - `level`: how hard it is, from 1 (a line or two) to 10 (few people could do it).\n\n\
          `summary` is for the operator, who reads it before anybody starts and then says yes or \
          no. Nothing of it exists yet, so write what they will get, not what was done: one or two \
