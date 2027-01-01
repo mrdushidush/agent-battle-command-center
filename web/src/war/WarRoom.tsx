@@ -274,6 +274,7 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
           <span style={{ color: phaseLook.taken.colour }}>{count((t) => t.phase === 'taken')} {word('taken').toLowerCase()}</span>
           <span style={{ color: phaseLook.lost.colour }}>{campaign.tasks.filter((t) => t.state === 'failed').length} {word('lost').toLowerCase()}</span>
           <span style={{ color: phaseLook.waiting.colour }}>{count((t) => t.phase === 'waiting' || t.phase === 'paused')} waiting</span>
+          {count((t) => t.phase === 'help') > 0 && <span style={{ color: phaseLook.help.colour }}>{count((t) => t.phase === 'help')} {count((t) => t.phase === 'help') === 1 ? 'needs' : 'need'} you</span>}
         </p>
         {focus >= 0 && (
           <button

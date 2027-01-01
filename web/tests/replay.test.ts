@@ -63,14 +63,27 @@ it('finds a task that was given without an order', () => {
 
 it('counts what the log says', () => {
   const all = statistics(order);
-  expect(all.all).toEqual({ won: 1, lost: 1, stopped: 0, atOnce: 1, times: [20_000, 30_000] });
+  expect(all.all).toEqual({ won: 1, lost: 1, stopped: 0, open: 0, atOnce: 1, times: [20_000, 30_000] });
   expect([all.accepted, all.worked, all.read, all.written]).toEqual([1, 50_000, 50, 400]);
   expect([...all.levels.keys()]).toEqual([2, 0]);
   // ten seconds, of which it took two to begin
-  expect(all.models).toEqual([{ name: 'qwen', won: 1, lost: 0, stopped: 0, atOnce: 1, times: [20_000], written: 400, writing: 8000 }]);
+  expect(all.models).toEqual([{ name: 'qwen', won: 1, lost: 0, stopped: 0, open: 0, atOnce: 1, times: [20_000], written: 400, writing: 8000 }]);
   expect(all.reviewers).toEqual([{ name: 'Grok', read: 1, clean: 0, sentBack: 1, failed: 0, ms: 90_000, tokens: 1200, microDollars: 20_000 }]);
   expect(all.orders).toEqual([{ id: 1, title: 'Two files', endedAt: 744_000, worked: 50_000, tries: 3, tasks: 2, end: 'lost', accepted: false }]);
   expect([median([]), median([3, 1, 2]), median([1, 2, 3, 4])]).toEqual([null, 2, 2.5]);
+});
+
+it('does not hide a task that used up its tries and asks', () => {
+  const asks = log(
+    [0, { kind: 'mission_created', title: 'Too hard' }],
+    [0, { kind: 'task_created', mission: 1, title: 'Too hard', prompt: '' }],
+    [1, { kind: 'attempt_started', task: 2 }],
+    [31, { kind: 'attempt_ended', task: 2, attempt: 3, outcome: { outcome: 'refused' } }],
+    [31, to(2, 'awaiting_orders')],
+  );
+  const all = statistics(asks);
+  expect(all.all).toEqual({ won: 0, lost: 0, stopped: 0, open: 1, atOnce: 0, times: [] });
+  expect(all.orders[0].end).toBe('open');
 });
 
 it('has the same wins as the page on a real run', () => {

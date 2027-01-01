@@ -10,6 +10,8 @@ export interface Tally {
   lost: number;
   /** Ended by the operator, without a win */
   stopped: number;
+  /** All its tries are used up, and the crew asks the operator what to do. Not lost, and no win either. */
+  open: number;
   /** Won with the first try */
   atOnce: number;
   /** What the won and the lost ones took, in milliseconds of work */
@@ -63,14 +65,14 @@ export interface Statistics {
   orders: Past[];
 }
 
-const tally = (): Tally => ({ won: 0, lost: 0, stopped: 0, atOnce: 0, times: [] });
+export const tally = (): Tally => ({ won: 0, lost: 0, stopped: 0, open: 0, atOnce: 0, times: [] });
 
-const end = (t: TaskView): 'won' | 'lost' | 'stopped' => (isWon(t) ? 'won' : t.state === 'failed' ? 'lost' : 'stopped');
+const end = (t: TaskView): Past['end'] => (!isOver(t) ? 'open' : isWon(t) ? 'won' : t.state === 'failed' ? 'lost' : 'stopped');
 
 function count(to: Tally, task: TaskView, worked: number) {
   const how = end(task);
   to[how]++;
-  if (how === 'stopped') return;
+  if (how === 'stopped' || how === 'open') return;
   if (how === 'won' && task.tries === 1) to.atOnce++;
   // one that the operator ended by hand before anybody worked on it took no time
   if (worked > 0) to.times.push(worked);
@@ -135,7 +137,7 @@ export function statistics(log: readonly Logged[]): Statistics {
     const ms = worked.get(task.id) ?? 0;
     if (task.tries > 0) {
       const before = orders.get(task.order);
-      const how = isOver(task) ? end(task) : 'open';
+      const how = end(task);
       const rank = { won: 0, stopped: 1, lost: 2, open: 3 };
       orders.set(task.order, {
         id: task.order,
@@ -149,7 +151,7 @@ export function statistics(log: readonly Logged[]): Statistics {
         accepted: (before?.accepted ?? true) && task.landed !== '',
       });
     }
-    if (!isOver(task)) continue;
+    if (!isOver(task) && task.state !== 'awaiting_orders') continue;
     count(all, task, ms);
     const level = task.level ?? 0;
     levels.set(level, levels.get(level) ?? tally());

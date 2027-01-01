@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo, useState } from 'react';
-import { type Past, type Tally, median, statistics } from '../log/statistics';
+import { type Past, type Tally, median, statistics, tally as none } from '../log/statistics';
 import { allEvents, useCampaign, watch } from '../log/store';
 import { clockText } from '../war/wallScreen';
 import { word } from '../war/words';
@@ -13,12 +13,12 @@ const ENDS = {
   stopped: { colour: '#6f7f8a', sign: '–' },
   open: { colour: '#ffb454', sign: '…' },
 };
-const PARTS = ['won', 'lost', 'stopped'] as const;
-const name = (end: keyof typeof ENDS) => (end === 'stopped' ? 'Stopped by you' : end === 'open' ? 'Not finished' : word(end));
+const PARTS = ['won', 'lost', 'open', 'stopped'] as const;
+const name = (end: keyof typeof ENDS) => (end === 'stopped' ? 'Stopped by you' : end === 'open' ? 'Waits for you' : word(end));
 
 const time = (ms: number | null) => (ms === null ? '' : clockText(ms / 1000));
 const many = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : n >= 1e4 ? `${Math.round(n / 1000)} thousand` : String(n));
-const sum = (t: Tally) => t.won + t.lost + t.stopped;
+const sum = (t: Tally) => t.won + t.lost + t.open + t.stopped;
 const long = (ms: number) => {
   const minutes = Math.round(ms / 60000);
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
@@ -34,7 +34,7 @@ function Tile({ name, children, more }: { name: string; children: ReactNode; mor
   );
 }
 
-/** One row as a bar: how many were won, lost and stopped, all rows to one scale */
+/** One row as a bar: how many ended which way, all rows to one scale */
 function Bar({ tally, most }: { tally: Tally; most: number }) {
   return (
     <div className="flex h-3 gap-[2px]" style={{ width: `${(sum(tally) / most) * 100}%` }} title={PARTS.filter((p) => tally[p]).map((p) => `${tally[p]} ${name(p).toLowerCase()}`).join(', ')}>
@@ -128,8 +128,8 @@ export function StatisticsPanel({ onClose }: { onClose: () => void }) {
   const { about, tasks } = useCampaign();
   // the list of tasks is a new one whenever something happened
   const all = useMemo(() => statistics(allEvents()), [tasks]);
-  const decided = all.all.won + all.all.lost;
-  const rated = Array.from({ length: 10 }, (_, i) => ({ name: `Level ${i + 1}`, tally: all.levels.get(i + 1) ?? { won: 0, lost: 0, stopped: 0, atOnce: 0, times: [] } }));
+  const decided = all.all.won + all.all.lost + all.all.open;
+  const rated = Array.from({ length: 10 }, (_, i) => ({ name: `Level ${i + 1}`, tally: all.levels.get(i + 1) ?? none() }));
   const unrated = all.levels.get(0);
   return (
     <Panel label="Statistics" title="Statistics" subject={about?.repo} hint={about?.path} onClose={onClose}>
