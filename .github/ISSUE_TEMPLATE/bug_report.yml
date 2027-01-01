@@ -31,9 +31,9 @@ body:
       label: Steps to reproduce
       description: How can we reproduce the issue?
       placeholder: |
-        1. Start services with `docker compose up`
-        2. Create a task with complexity 5
-        3. Observe error in...
+        1. Start `abcc serve` in a repository with...
+        2. Give the order...
+        3. See...
     validations:
       required: true
 
@@ -43,12 +43,12 @@ body:
       label: Component
       description: Which part of the system is affected?
       options:
-        - UI (React frontend)
-        - API (Express backend)
-        - Agents (Python/CrewAI)
-        - Ollama (local model)
-        - Docker / Infrastructure
-        - Task Routing
+        - The war room (abcc serve)
+        - The commands in the terminal
+        - LM Studio and models
+        - The checks of my project
+        - Reviewers (Grok, Claude)
+        - Building and installing
         - Other
     validations:
       required: true
@@ -59,10 +59,10 @@ body:
       label: Environment
       description: Your setup details
       placeholder: |
-        - OS: Windows 11 / Ubuntu 22.04 / macOS
-        - GPU: RTX 3060 Ti 8GB (or none)
-        - Docker version: 24.x
-        - RAM: 16GB
+        - abcc --version
+        - Windows 11 / Ubuntu 24.04 / macOS
+        - Graphics card and its memory
+        - Model and LM Studio version
     validations:
       required: false
 
@@ -70,7 +70,7 @@ body:
     id: logs
     attributes:
       label: Relevant logs
-      description: Paste any error logs, container logs, or browser console output.
+      description: What the page said, or the output of `abcc replay <task>`. Read it before you paste it, because it holds your order and parts of your code.
       render: shell
     validations:
       required: false

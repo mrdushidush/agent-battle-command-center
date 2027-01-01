@@ -1,38 +1,21 @@
 {
   "name": "agent-battle-command-center",
-  "version": "0.13.1",
+  "version": "1.0.0",
   "private": true,
-  "description": "Strategy-game inspired UI for managing AI agents",
+  "description": "An order, a crew of AI agents on your own computer, and a battle you can watch",
+  "license": "MIT OR Apache-2.0",
   "scripts": {
-    "dev": "concurrently \"pnpm --filter @abcc/api dev\" \"pnpm --filter @abcc/ui dev\"",
-    "dev:api": "pnpm --filter @abcc/api dev",
-    "dev:ui": "pnpm --filter @abcc/ui dev",
-    "dev:agents": "pnpm --filter @abcc/agents dev",
-    "build": "pnpm -r build",
-    "lint": "pnpm -r lint",
-    "test": "pnpm -r --workspace-concurrency=1 test",
-    "test:api": "pnpm --filter @abcc/api test",
-    "test:ui": "pnpm --filter @abcc/ui test",
-    "prepare": "husky",
-    "db:generate": "pnpm --filter @abcc/api db:generate",
-    "db:push": "pnpm --filter @abcc/api db:push",
-    "db:migrate": "pnpm --filter @abcc/api db:migrate",
-    "db:studio": "pnpm --filter @abcc/api db:studio",
-    "docker:up": "docker-compose up -d",
-    "docker:down": "docker-compose down",
-    "docker:logs": "docker-compose logs -f",
-    "security:scan": "trivy fs . --format table",
-    "security:report": "pwsh ./scripts/security-scan.ps1 -Format html",
-    "security:ci": "trivy fs . --format sarif --output security-reports/trivy.sarif",
-    "security:audit": "pnpm audit && trivy fs . --severity HIGH,CRITICAL --exit-code 1"
+    "dev": "pnpm --filter @abcc/web dev",
+    "build": "pnpm --filter @abcc/web build",
+    "lint": "pnpm --filter @abcc/web lint",
+    "test": "pnpm --filter @abcc/web test",
+    "prepare": "husky"
   },
   "devDependencies": {
-    "concurrently": "^8.2.2",
-    "husky": "^9.1.7",
-    "typescript": "^5.3.3"
+    "husky": "^9.1.7"
   },
   "engines": {
-    "node": ">=18.0.0",
+    "node": ">=22.0.0",
     "pnpm": ">=10.0.0"
   }
 }

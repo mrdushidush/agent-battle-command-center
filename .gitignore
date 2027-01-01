@@ -36,13 +36,6 @@ pnpm-debug.log*
 coverage/
 .nyc_output/
 
-# Docker
-.docker/
-
-# Prisma
-packages/api/prisma/*.db
-packages/api/prisma/*.db-journal
-
 # Python
 *.egg-info/
 .eggs/
@@ -50,25 +43,13 @@ packages/api/prisma/*.db-journal
 .pytest_cache/
 .claude/
 
-# Workspace (agent-generated files)
-workspace/
+# Left on the disk by the first ABCC (tag legacy-final)
+/packages/
+/scripts/
+/workspace/
 
 # Security reports (contain vulnerability details)
 security-reports/
-
-# Scripts temporary/internal files
-scripts/results-archive/
-scripts/results-*.json
-scripts/*-report-*.json
-scripts/temp_tasks.json
-scripts/execution-results.json
-scripts/diagnostic-data/
-scripts/json_logs_archive/
-scripts/ollama-stress-results.json
-scripts/DIAGNOSTIC_SUITE_README.md
-scripts/IMPLEMENTATION_SUMMARY.md
-scripts/LOAD_TEST_RESULTS.md
-scripts/README_LOAD_TESTS.md
 
 # Internal docs (private planning/tracking, not for public repo)
 PROMOTION_CONTENT.md
@@ -79,8 +60,6 @@ docs/archive/
 docs/SCREENSHOT_GUIDE.md
 docs/PHASE_MCP_COLLABORATION.md
 docs/UI_FEATURE_SHOWCASE.md
-packages/agents/TEST_TOOLS.md
-packages/api/prisma/migrations/*/CODE_CHANGES.md
 
 # Archive (source sprite sheets, extraction scripts, old assets)
 archive/

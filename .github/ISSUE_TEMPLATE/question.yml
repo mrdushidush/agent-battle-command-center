@@ -22,13 +22,11 @@ body:
       label: Topic
       description: What area is your question about?
       options:
-        - Setup / Installation
-        - Configuration
-        - Ollama / Local Models
-        - Claude API
-        - Task Routing
-        - UI / Dashboard
-        - Architecture
+        - Installing
+        - Models and LM Studio
+        - My project and its checks
+        - Reviewers
+        - How it works inside
         - Contributing
         - Other
     validations:

@@ -31,29 +31,6 @@ Every test in this workspace is an integration test under `tests/`, which
 asserted nothing. It is dropped rather than repaired, because clippy over
 `--all-targets` already compiles every test target.
 
-When you want tests inside the middle rung, name them:
-`cargo test --workspace --test assets --test battlefield --test breaker --test cli --test confirm --test control --test corpus_review --test desk --test durability --test endings --test feed --test films --test frame_cost --test fun --test heads --test home --test http --test journal --test judge --test keys --test lifecycle --test lines --test patch --test policy --test properties --test pulse --test reading --test redact --test roster --test screen --test sixel --test theme --test turn_loop --test view --test weights --test workspace`
-covers everything that does not start a process: **36 names of the 49**, 412
-tests, re-derived 2026-09-11 when Posture added `redact` and `weights`.
-
-🚨 **That list is derived, not remembered — check it against `crates/*/tests/`
-whenever a test file is added.** It has now drifted twice. The first time it
-omitted five process-free targets and 57 tests; **re-derived 2026-09-07 it was
-24 names against 47 targets and omitted ten of them and 92 tests** — `assets`,
-`battlefield`, `breaker`, `corpus_review`, `films`, `frame_cost`, `fun`,
-`pulse`, `roster` and `sixel`. **A list of names does not fail when the
-workspace grows; it just stops covering things**, and the number beside it
-(251, then 291 when the same list was re-run) goes on looking like a
-measurement.
-
-The process bucket is exactly `attempt`, `child`, `corpus`, `cycle_cost`,
-`durability_rate`, `exec`, `isolation`, `ladder`, `live`, `operator`, `paint`,
-`replay` and `sortie` — thirteen of the forty-nine named targets, so the
-subset is the other thirty-six. ⚠ **`replay` is in the bucket for a reason
-that is not about processes**: two crates have a target of that name
-(`abcc-core` and `abcc`, and the same is true of `fun`), and `--test replay`
-runs both, so the pair is as cheap as its more expensive half.
-
 The full suite is **575 tests** (19 ignored), and almost all of the time is in
 seven targets:
 `ladder` 3.5 s, `attempt` 2.7 s, `sortie` 2.5 s, `exec` 2.5 s, `child` 2.3 s,

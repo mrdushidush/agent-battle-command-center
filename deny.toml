@@ -82,9 +82,6 @@ skip = [
     # lru and widgets. Two halves of the console and the store, and neither is
     # ours to converge.
     { crate = "hashbrown" },
-    # 0.8 through png, 0.9 through the flate2 png itself depends on — one
-    # crate's tree carrying two versions of one decoder.
-    { crate = "miniz_oxide" },
     # The long-running proc-macro 2.x/3.x split.
     { crate = "syn" },
     # The 0.60/0.61 split that drags two copies of the windows-targets family.

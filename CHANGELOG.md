@@ -4,6 +4,28 @@ All notable changes to Agent Battle Command Center.
 
 ---
 
+## [1.0.0] - not released yet
+
+A new program under the old name. The first ABCC (TypeScript, Python, Docker) is complete under the tag `legacy-final`.
+
+### New
+
+- **One program** in Rust, without Docker, a database server or an account. `abcc serve` opens the war room in the browser. Everything that happens is an event in one log per project.
+- **The war room is the screen**: full size, with a live feed, a task list, a small map, the result with its change line by line, and one page of statistics.
+- **Orders in your own words.** The CTO reads the repository, asks if it has to, and shows its plan before anybody starts. The whole crew sees your words, and not only what the CTO made of them.
+- **Work in your own repositories**, each try in a git worktree of its own. Your tests decide. What you accept becomes one commit on your branch.
+- **Rust, Python, JavaScript and TypeScript**, or a check command of your own. New projects from a template.
+- **Pause, redirect, stop**, and a question before a command that ABCC doesn't know.
+- **Models and their settings** on the page: pick, load, unload, context length, longest answer, thinking, temperature, and more. Never more than one loaded model.
+- **A reviewer if you want one**: Grok or Claude reads a finished order once. Off until you turn it on.
+- **Replay** of every order, the 96 radio voices on real events, and a switch for plain words.
+
+### Gone
+
+- The TypeScript API, the Python agents, Postgres, Redis, Docker, Ollama (comes back later), routing by level, the chat with the CTO, the 2D map, the cards, the isometric and three.js views, the burn rate and alert panels, and the old benchmark scripts.
+
+---
+
 ## [War room, LM Studio, LangGraph] - 2026-12-31
 
 ### Added

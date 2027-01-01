@@ -1,6 +1,6 @@
 # Credits
 
-## The people who contributed to ABCC v1
+## The people who contributed to the first ABCC
 
 Four people outside the project sent work to
 [`agent-battle-command-center`](https://github.com/mrdushidush/agent-battle-command-center)
@@ -15,10 +15,11 @@ community"*. That was an omission, and naming them here is the correction.
 | **Ayush Joshi** | The task queue component |
 | **Karel Švancar** | The top bar and task card |
 
-**None of their code is in this repository, and that is not a slight.** ABCC 2.0
-is a clean-room rewrite in Rust with a terminal console: v1's React front end is
-not carried across at all, and the three files that *were* on the carry path were
-reimplemented from their behaviour rather than translated — a decision taken on
+**Version 1.0 has none of their code any more, and that is not a slight.** Its
+engine is a rewrite in Rust that began in a repository of its own, and its web
+screen is new. What they built is in this repository's history, and complete
+under the tag `legacy-final`. The three files with contributed lines whose
+behaviour lives on were written again from what they do, a decision taken on
 2026-08-27 so that no copyright question arises, before anyone measured how small
 the affected surface was.
 
@@ -34,20 +35,22 @@ because it is deserved, not because it is owed.
 
 ## Assets
 
-The 96 voice lines, the sprite art and the identity are David's own work,
-generated or drawn for v1. ⚠ **None of it is in this repository.** The sprite
-corpus is 35 MB, of which 34.3 MB is the four animations that are the only art
-the field will draw, and embedding those would put binary assets permanently
-into this history for art that is expected to be replaced; `abcc paint` is
-pointed at the corpus with `--sprites` or `ABCC_SPRITES` instead. So *carried
-into 2.0 unchanged* describes the provenance and not the packaging.
+The 96 voice lines and the identity are David's own work, generated or drawn for
+v1 (the voices with [Bark](https://github.com/suno-ai/bark), on a graphics card at
+home). They are in `web/public/voices/` as MP3; the originals and the scripts that
+made them are under the tag `legacy-final`. The pictures of the war room in
+`web/public/room/` were made for it in December 2026.
+
+The two fonts, [Orbitron](https://github.com/theleagueof/orbitron) and
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), are under the SIL
+Open Font License. Its text is beside them in `web/public/fonts/`.
 
 The voice packs are `tactical`, `mission-control` and `field-command`; no
 franchise naming from the original pull request survives, and none is used.
 
 ## Upstream
 
-ABCC 2.0 depends on the Rust ecosystem, and on llama.cpp and LM Studio for local
+ABCC depends on the Rust ecosystem, and on llama.cpp and LM Studio for local
 model serving. Its architecture was informed by reading three predecessor
 codebases — ABCC v1, Claudette and battle-command-forge — as specification and as
 a source of test cases. Where a design here is better than theirs, it is usually

@@ -1,1 +1,0 @@
-"""Authentication for MCP clients."""

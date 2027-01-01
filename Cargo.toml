@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 # 🚨 Nothing here goes to crates.io, and saying so is what makes the copied
 # dependency gate pass honestly (ADR-0014 §6). `cargo deny`'s `wildcards =
 # "deny"` counts a `{ path = ... }` dependency as a wildcard — correctly, it has
@@ -26,8 +26,8 @@ publish = false
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/mrdushidush/abcc"
-authors = ["David <mrdushidush@gmail.com>"]
+repository = "https://github.com/mrdushidush/agent-battle-command-center"
+authors = ["mrdushidush"]
 
 [workspace.dependencies]
 abcc-core = { path = "crates/abcc-core" }

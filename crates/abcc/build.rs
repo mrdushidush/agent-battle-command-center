@@ -1,5 +1,5 @@
 //! The commit this binary was built from, as semver build metadata:
-//! `0.1.0+52f7bd0`. `abcc --version` prints it and every `RunStarted` on the log
+//! `1.0.0+52f7bd0`. `abcc --version` prints it and every `RunStarted` on the log
 //! carries it, so a log says which build wrote it. Before this, every build
 //! since the first said `0.1.0`, and the bench pins binaries by commit.
 //!

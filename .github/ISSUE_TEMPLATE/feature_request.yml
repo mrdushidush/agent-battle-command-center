@@ -31,14 +31,12 @@ body:
       label: Area
       description: Which part of the system would this affect?
       options:
-        - UI / UX
-        - Task Routing / Complexity
-        - Agent System
-        - Ollama / Local Models
-        - Claude API Integration
-        - Cost Tracking
-        - Audio / Voice Packs
-        - Docker / Deployment
+        - The war room
+        - The crew
+        - Models
+        - Checks and languages
+        - Reviewers
+        - The commands in the terminal
         - Documentation
         - Other
     validations:
