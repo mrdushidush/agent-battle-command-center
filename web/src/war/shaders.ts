@@ -37,7 +37,7 @@ vec4 safe(vec4 c){return dot(abs(c),vec4(1.))<1e4?max(c,0.):vec4(0.);}
 float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 // the hologram ends at the rim of the table and under the glass, and fades out at the top
 float oval(vec3 w){return length(vec2(w.x,w.y/${DEPTH.toFixed(3)}))/TB.x;}
-float cut(vec3 w){float r=oval(w);if(r>1.06||w.z<TB.y)discard;return smoothstep(TB.w,TB.w-.42,w.z);}
+float cut(vec3 w){float r=oval(w);if(r>1.06||w.z<TB.y)discard;return smoothstep(TB.w,TB.w-.2,w.z);}
 float rim(vec3 w){float r=oval(w);return smoothstep(.030,.0,abs(r-1.045))+smoothstep(.022,.0,w.z-TB.y)*.5*step(1.001,FO.w);}
 float wave(vec2 l){float s=0.;for(int i=0;i<3;i++){float d=length(l-WV[i].xy)-WV[i].z;s+=WV[i].w*(smoothstep(.035,.0,abs(d))+.25*smoothstep(.0,-.14,d)*step(d,0.));}return s;}
 float beam(vec3 w){return (.86+.14*sin(w.z*230.-T*5.))*(.94+.06*hash(vec2(floor(T*24.),floor(w.z*60.))));}

@@ -3,6 +3,7 @@ import { waitsForAnswer } from '../log/moment';
 import { clock, current, onCut, onNews } from '../log/store';
 import { CREW } from './board';
 import { SHOT_COLOURS } from './battle';
+import { Pace } from './pace';
 import { QUALITY, SQUAD_COLOURS, WarRoomRenderer } from './renderer';
 import { type WallBoard, type WallTask, createWall, drawWall } from './wallScreen';
 import { WarSound } from './sound';
@@ -104,6 +105,7 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
       };
     };
 
+    const pace = new Pace();
     const tick = (now: number) => {
       if (stopped) return;
       frame = requestAnimationFrame(tick);
@@ -126,7 +128,8 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
         }
         battle.calm = reduced.matches;
         stepBattle(now);
-        renderer.resize(w, h, window.devicePixelRatio || 1, QUALITY[mode]);
+        pace.step(dt, renderer.canvas.width * renderer.canvas.height);
+        renderer.resize(w, h, window.devicePixelRatio || 1, { ...QUALITY[mode], pixels: Math.min(QUALITY[mode].pixels, pace.pixels) });
         box.dataset.small = String(h < 420);
 
         // the wall screen: smoothly while code is written, otherwise once a second
@@ -216,7 +219,7 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
         renderer = new WarRoomRenderer(canvas);
         renderer.setLand(land, trees);
         renderer.loadModels().catch(stop);
-        if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall } });
+        if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall, quality: QUALITY } });
       })
       .catch(stop);
     frame = requestAnimationFrame(tick);

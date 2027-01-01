@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Battle, TANK_SCALE } from '../src/war/battle';
+import { Battle, SHOT_COLOURS, TANK_SCALE } from '../src/war/battle';
 import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
 import { buildContours } from '../src/war/contours';
 import { CORNER_BYTES, MODELS } from '../src/war/models';
+import { Pace } from '../src/war/pace';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from '../src/war/territory';
 import { DEPTH, LAND_EDGE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, TREE_STRIDE, buildLand, buildTrees, fortSize, heightAt, road, slotLevel, spots } from '../src/war/land';
 import { CREWS, baseModel } from '../src/war/units';
@@ -156,6 +157,28 @@ describe('which slot a task gets', () => {
   });
 });
 
+describe('the size of the picture', () => {
+  const draw = (pace: Pace, pictures: number, dt: number) => {
+    for (let i = 0; i < pictures; i++) pace.step(dt, Math.min(5e6, pace.pixels));
+  };
+
+  it('stays as it is on a card that keeps up, also after a break', () => {
+    const pace = new Pace();
+    draw(pace, 300, 0.033);
+    draw(pace, 5, 0.1);
+    draw(pace, 300, 0.033);
+    expect(pace.pixels).toBe(Infinity);
+  });
+
+  it('shrinks in steps on a card that does not, down to a smallest one', () => {
+    const pace = new Pace();
+    draw(pace, 50, 0.09);
+    expect(pace.pixels).toBe(3e6);
+    draw(pace, 2000, 0.09);
+    expect(pace.pixels).toBe(1.1e6);
+  });
+});
+
 describe('the wall screen', () => {
   it('writes a clock', () => {
     expect([0, 65, 3725, -4].map(clockText)).toEqual(['0:00', '1:05', '1:02:05', '0:00']);
@@ -195,6 +218,22 @@ describe('the battle', () => {
     vi.restoreAllMocks();
     expect(letters.join('')).toBe('x=[1,2]');
     expect(allFinite(battle.shots)).toBe(true);
+  });
+
+  it('lets QA fire in salvos while it checks, and nobody else', () => {
+    const qa: WarAgent = { id: 'qa', name: 'QA', kind: 'qa' };
+    attack();
+    run(6);
+    battle.write('a', 'a.py', 'x');
+    run(2);
+    battle.update([war('a', 5, { phase: 'testing', agentId: 'qa', progress: 0.85 })], [coder, qa]);
+    run(8);
+    battle.shots.length = 0;
+    run(5);
+    const fired = [];
+    for (let i = 0; i < battle.shots.length; i += 12) fired.push([String.fromCharCode(32 + battle.shots[i + 8]), battle.shots[i + 11]]);
+    expect(fired.length).toBeGreaterThan(5);
+    expect(fired.every(([letter, colour]) => letter === '?' && colour === SHOT_COLOURS.qa)).toBe(true);
   });
 
   it('celebrates a fortress once', () => {

@@ -331,6 +331,8 @@ export class Battle {
       }
     } else if (task.phase === 'fighting' && Math.random() < dt * 2.6) {
       this.shoot(q, 46); // the model is still thinking: a dot now and then
+    } else if (task.phase === 'testing' && this.clock % 1.7 < 0.55 && Math.random() < dt * 15) {
+      this.shoot(q, 63); // the work is being checked, in salvos: how it ends nobody knows yet
     }
   }
 
@@ -344,11 +346,12 @@ export class Battle {
     const u = fortSize(this.tasks.get(q.slot)?.level ?? p.level, q.slot);
     const a = Math.atan2(tank.y - p.y, tank.x - p.x) + between(-0.5, 0.5);
     const r = u * 1.75 * 0.86;
-    const flight = between(0.48, 0.62);
+    const rocket = q.kind === 'qa';
+    const flight = rocket ? between(0.75, 0.95) : between(0.48, 0.62);
     this.shots.push(
       tank.x + Math.cos(gun) * muzzle[0] * unit, tank.y + Math.sin(gun) * muzzle[0] * unit, tank.z + muzzle[1] * unit, this.clock,
       p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.z + between(0.25, 1.5) * u, flight,
-      letter > 32 && letter < 127 ? letter - 32 : 14, between(0.035, 0.075), Math.random(), SHOT_COLOURS[q.kind],
+      letter > 32 && letter < 127 ? letter - 32 : 14, rocket ? between(0.08, 0.12) : between(0.035, 0.075), Math.random(), SHOT_COLOURS[q.kind],
     );
     this.coming.push({ at: this.clock + flight, slot: q.slot, dir: [Math.cos(a) * 0.86, Math.sin(a) * 0.86, 0.5] });
     tank.kick = 1;

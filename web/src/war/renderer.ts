@@ -28,8 +28,10 @@ export interface Room {
   /** How the camera of the battle frames a target here */
   frame: Frame;
 }
-/** How high the light over the table goes */
-const TOP = 0.95;
+/** How high the hologram goes over the glass: the tower of the last target, seen from close by, is 1.91 high */
+const TOP = 2.1;
+/** How high the beam over a taken base goes */
+const BEAM = 0.95;
 const MAX_SHOTS = 1024;
 
 /** Squad colours: coder, qa, cto, one for shots that go wrong, scout. In the order of SHOT_COLOURS. */
@@ -42,8 +44,8 @@ export interface Quality {
   samples: number;
 }
 export const QUALITY: Record<'full' | 'saver', Quality> = {
-  full: { pixels: 3.2e6, samples: 4 },
-  saver: { pixels: 1.1e6, samples: 2 },
+  full: { pixels: 5.2e6, samples: 4 },
+  saver: { pixels: 5.2e6, samples: 2 },
 };
 
 interface Program { program: WebGLProgram; u: (name: string) => WebGLUniformLocation | null }
@@ -109,7 +111,7 @@ export class WarRoomRenderer {
   wallHeight = WALL_HEIGHT;
   private gone = false;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('This browser has no WebGL2');
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) {
@@ -609,7 +611,7 @@ export class WarRoomRenderer {
     for (const r of battle.rays) {
       const at = spots[r.slot];
       gl.uniform4f(p.u('AT'), at.x, at.y, at.z, 0);
-      gl.uniform2f(p.u('WH'), 0.3 * Math.sqrt(cam.zoom), TOP);
+      gl.uniform2f(p.u('WH'), 0.3 * Math.sqrt(cam.zoom), BEAM);
       gl.uniform1f(p.u('ASP'), aspect);
       gl.uniform4f(p.u('RC'), ...r.colour, Math.min(1, r.t * 5) * clamp((5 - r.t) / 3) * 0.9);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
