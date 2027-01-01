@@ -1,6 +1,6 @@
 [package]
 name = "abcc-tui"
-description = "The plain-text reader over the event log. Console extends it; the battlefield lands there."
+description = "The event log as plain text in a terminal: `abcc watch` and `abcc replay`."
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
@@ -12,8 +12,8 @@ authors.workspace = true
 [dependencies]
 abcc-core = { workspace = true }
 crossterm = { workspace = true }
-image = { workspace = true }
 ratatui = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

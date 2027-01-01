@@ -41,9 +41,6 @@ anthropic = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-# The paint player is tested against a GIF the test writes, so the encoder is
-# a test dependency here even though the binary only ever decodes.
-image = { workspace = true }
 tempfile = "3"
 
 [lints]

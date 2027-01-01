@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use abcc::cli::{self, CliError, Command, Paint};
+use abcc::cli::{self, CliError, Command};
 use abcc_engine::{Temperature, Tier};
 use abcc_tui::Theme;
 
@@ -321,7 +321,7 @@ fn every_verb_the_parser_accepts_is_in_the_usage_text() {
     // Check it against the `match` in `cli::parse` when a verb is added.
     for verb in [
         "where", "task", "board", "replay", "fun", "run", "fleet", "watch", "serve", "check",
-        "breaker", "review", "accept", "reject", "paint", "take", "release",
+        "breaker", "review", "accept", "reject", "take", "release",
     ] {
         // The verb is known to the parser: whatever else it complains about, it
         // never complains that this is not a command.
@@ -387,105 +387,6 @@ fn take_and_release_each_name_one_task_and_take_no_flags() {
             "{line} took something it does not have"
         );
     }
-}
-
-/// `paint` defaults, and the two flags that can be spelled wrong.
-///
-/// ⚠ The sprite directory has **no default here** and is not required here
-/// either: the parse records what the operator said and `paint` resolves the
-/// environment. A parser that read `ABCC_SPRITES` would make this test depend on
-/// the machine it runs on.
-#[test]
-fn paint_defaults_to_a_hundred_and_twenty_pixel_sprite_on_a_640_by_360_field() {
-    let Command::Paint(Paint {
-        sprites,
-        px,
-        size,
-        corpus,
-        play,
-        cell,
-    }) = parse("paint").expect("paint").command
-    else {
-        panic!("not paint");
-    };
-    assert_eq!(sprites, None);
-    assert_eq!(play, None, "the default is one frame, not an animation");
-    assert_eq!(
-        cell, 16,
-        "the assumed cell height moved. It is short on purpose (F730): a cell \
-         taller than the terminal's real rows reserves too few of them and the \
-         picture is clipped in silence, which is the failure nobody can see"
-    );
-    assert!(
-        !corpus,
-        "the default is the fleet; the art is behind --corpus"
-    );
-    assert_eq!(
-        px, 120,
-        "120 is David's judgement over the art that is actually drawn (F565), \
-         and unlike the 150 it replaces it is inside F143's measured 75-120 band"
-    );
-    assert_eq!(size, (640, 360));
-
-    let Command::Paint(Paint {
-        sprites,
-        px,
-        size,
-        corpus,
-        ..
-    }) = parse("paint --sprites D:/art --px 75 --size 320x200 --corpus")
-        .expect("flags")
-        .command
-    else {
-        panic!("not paint");
-    };
-    assert!(corpus, "--corpus was dropped");
-    assert_eq!(sprites.as_deref(), Some("D:/art"));
-    assert_eq!(px, 75);
-    // 320x200 is VGA mode 13h, which is where the 256-colour palette comes from.
-    assert_eq!(size, (320, 200));
-}
-
-/// 🚨 **`--play` takes seconds and refuses everything that is not a length of
-/// time**, because the alternative is a loop whose end nobody can predict.
-///
-/// Fractions are allowed on purpose: a two-second run is the one an operator
-/// uses to check that the picture moves at all, and `0.5` is a legitimate
-/// answer to *did it draw anything*.
-#[test]
-fn play_takes_seconds_and_cell_takes_pixels() {
-    let Command::Paint(Paint { play, cell, .. }) =
-        parse("paint --play 2.5 --cell 24").expect("play").command
-    else {
-        panic!("not paint");
-    };
-    assert_eq!(play, Some(Duration::from_millis(2_500)));
-    assert_eq!(cell, 24);
-
-    for line in [
-        "paint --play",
-        "paint --play soon",
-        "paint --play 0",
-        "paint --play -3",
-        "paint --play nan",
-        "paint --cell 0",
-        "paint --cell tall",
-    ] {
-        assert!(parse(line).is_err(), "{line} was accepted");
-    }
-}
-
-/// A misspelled size says what the shape is, rather than only that it is wrong.
-#[test]
-fn a_size_that_is_not_wxh_is_refused_with_an_example() {
-    let err = parse("paint --size 640").expect_err("should refuse");
-    assert!(err.to_string().contains("640x360"), "{err}");
-
-    let err = parse("paint --size widexhigh").expect_err("should refuse");
-    assert!(err.to_string().contains("640x360"), "{err}");
-
-    let err = parse("paint --px many").expect_err("should refuse");
-    assert!(err.to_string().contains("--px"), "{err}");
 }
 
 /// 🚨 **F831: a stop that cannot be taken out of the path cannot be measured.**

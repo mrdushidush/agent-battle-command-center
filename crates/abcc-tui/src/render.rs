@@ -1,10 +1,7 @@
 //! Drawing. Plain text, and deliberately so.
 //!
-//! ADR-0012 makes the sixel battlefield the flagship and puts it at the **Console**
-//! milestone, on a read path already proven. This is that read path: the fallback
-//! ladder's bottom rung, which every terminal answers, and the thing Console
-//! extends rather than replaces. There are no sprites here and adding one is a
-//! milestone, not a patch.
+//! Every terminal can show this, also over SSH. The pictures are in the browser
+//! (`web/`).
 //!
 //! What the screen is arranged around is the operator's question *"is anything
 //! happening, and can I still do something about it?"* — so the silence clock is

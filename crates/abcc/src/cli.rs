@@ -154,48 +154,6 @@ pub enum Command {
     /// The operator hands a task they took over back to the fleet, snapshotting
     /// whatever they did in it first.
     Release { task: TaskRef },
-    /// 🚨 One frame of the battlefield, as a sixel, straight to stdout.
-    ///
-    /// ADR-0012's flagship, made visible before it is wired to the log. It is
-    /// deliberately a **still** and deliberately not a screen: what it answers is
-    /// *does this terminal draw our composite*, which is the question the whole
-    /// Console milestone rests on and the one the W5 spike could only answer for
-    /// the spike's own encoder.
-    ///
-    /// ⚠ It takes a sprite directory rather than knowing one. The corpus lives
-    /// outside this repository and a path compiled in here would be a path that
-    /// is wrong on every other machine.
-    Paint(Paint),
-}
-
-/// Everything `paint` takes. Its own struct for the reason [`Run`] is: six
-/// values that travel together, and a function that took them one by one would
-/// be past the argument count clippy allows and past the one a reader can hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Paint {
-    pub sprites: Option<String>,
-    /// Sprite height in pixels, defaulting to 120. 75-120 is the band David
-    /// judged reads as C&C at arm's length (F143), and 120 is the top of it.
-    pub px: u32,
-    /// Field size in pixels.
-    pub size: (u32, u32),
-    /// Draw the art instead of the fleet.
-    pub corpus: bool,
-    /// 🚨 Play the field for this long instead of drawing one frame, and
-    /// report what it achieved. The four pictures the corpus can draw are
-    /// all animations (F642) and a still shows none of it.
-    pub play: Option<Duration>,
-    /// How tall a terminal cell is, in pixels. **Told rather than asked:**
-    /// `crossterm::terminal::window_size` is `Unsupported` on Windows and
-    /// the alternative is a DA-style probe, which this command refuses to
-    /// do for the reason `paint.rs` gives — a probe that waits for an answer
-    /// can hang, and the operator can already see whether a picture arrived.
-    ///
-    /// ⚠ **The operator can see a gap; they cannot see a clipped frame**
-    /// (F730), so the default is short rather than accurate. Both the number
-    /// and the argument for it live at `paint::CELL`, beside the arithmetic
-    /// that spends them.
-    pub cell: u32,
 }
 
 /// Everything `run` takes. Boxed in [`Command`] because it is much the largest
@@ -303,7 +261,6 @@ abcc — the command center. One attempt at a time, over one repository.
   abcc take <task>                    take the keyboard: a worktree of your own, and the
                                       fleet will not admit it while you hold it
   abcc release <task>                 hand it back queued, snapshotting your work first
-  abcc paint [--sprites DIR]          the fleet on the battlefield, as a sixel
 
 Everywhere:
   --version         the version of this binary
@@ -326,34 +283,6 @@ run, chat and fleet:
                     it to the server
   --evict           stub stale tool results at 60% of the server's window,
                     rather than let the server cut the middle
-
-paint:
-  --sprites <dir>   the sprite corpus (default: $ABCC_SPRITES)
-  --px <n>          sprite height in pixels (default: 120)
-  --size <WxH>      the field, in pixels (default: 640x360)
-  --corpus          draw the art itself, not the fleet -- every distinct image
-                    fit to stand on a field. The diagnostic for when the picture
-                    looks wrong, or when new art arrives.
-  --play <seconds>  play the field for that long instead of drawing one frame,
-                    then report the frame rate it achieved. All four pictures
-                    the corpus can draw are animations; a still shows none of
-                    it. The roster is read once -- this plays the ART, not the
-                    log.
-  --cell <px>       how tall one terminal cell is (default: 16), which is all
-                    that decides how many rows the picture is given. Windows
-                    reports no pixel size and this command does not probe for
-                    one, so the default is deliberately short: too short leaves
-                    a gap under the picture, too tall makes the terminal cut the
-                    bottom off it without saying so. If you see a gap, say what
-                    your rows really are.
-
-  The field is one building per mission and one unit per live task, ranked back
-  to front: base, reserve, the line (positioned by slot), and the tasks waiting
-  on you. Finished tasks are off it. The legend under the picture names them,
-  because the field cannot.
-
-  Run it in a terminal with sixel. Windows Terminal has had it since 1.22;
-  tmux and Zellij strip it, and it does not survive most SSH multiplexers.
 
 Both run and fleet read control verbs from stdin, and they differ in one thing:
 
@@ -442,7 +371,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, CliE
                 fingerprint,
             }
         }
-        "paint" => paint_args(&mut args)?,
         "breaker" => {
             let model = take_flag(&mut args, "--model")?;
             let base_url = take_flag(&mut args, "--url")?;
@@ -493,7 +421,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, CliE
 /// The verbs whose whole argument is one task, and at most a note.
 ///
 /// Their own function because they are one shape, and because `parse` is at
-/// clippy's line ceiling; `paint_args` is here for the same reason. ⚠ It is a
+/// clippy's line ceiling. ⚠ It is a
 /// *shape*, not a role: five of these are the operator acting on a task and
 /// `diff` only looks at one, so nothing may be inferred here about who is
 /// allowed to type them. [`Command::Diff`] says why that distinction matters.
@@ -772,90 +700,10 @@ fn no_positionals(args: &[String], verb: &str) -> Result<(), CliError> {
 
 /// The one switch `board` takes.
 ///
-/// Its own function for the reason stated on `paint_args`, which is measured
-/// rather than stylistic: `parse` sits on clippy's 100-line ceiling, so a
+/// Its own function for a measured reason: `parse` sits on clippy's 100-line ceiling, so a
 /// four-line match arm is a lint error where a one-line one is not.
 fn board_args(args: &mut Vec<String>) -> Result<Command, CliError> {
     let all = take_switch(args, "--all");
     no_positionals(args, "board")?;
     Ok(Command::Board { all })
-}
-
-/// Everything `paint` takes. Its own function because the parse is three flags
-/// with three different shapes and `parse` is already at clippy's line ceiling —
-/// a subcommand's arguments live beside the subcommand, not inside a match arm
-/// that keeps growing.
-fn paint_args(args: &mut Vec<String>) -> Result<Command, CliError> {
-    let sprites = take_flag(args, "--sprites")?;
-    let px = match take_flag(args, "--px")? {
-        Some(v) => v
-            .parse()
-            .map_err(|_| CliError::Usage(format!("--px takes a number of pixels, not {v:?}")))?,
-        // 🚨 **120, and the number is a judgement rather than a measurement.**
-        // The W5 spike put the C&C band at 75-120 (F143) and David first chose
-        // 100 from it — while looking at the `cto` poses, which are 161 px
-        // across at that height. Those turned out to be unusable art (F565) and
-        // the four that replaced them are 67 px across at the same setting, so
-        // the same number drew a huddle in an empty field. Re-judged at the
-        // corpus that is actually drawn: 200 too big, 100 too small — and the
-        // 150 that came out of that pair was itself never looked at against
-        // either of them. **120** is between the two the eye did reject and
-        // inside the only measured band there is. ▶ It moves again when the
-        // art does, and it is still a judgement.
-        None => 120,
-    };
-    let size = match take_flag(args, "--size")? {
-        Some(v) => {
-            let bad = || CliError::Usage(format!("--size takes WxH, like 640x360, not {v:?}"));
-            let (w, h) = v.split_once('x').ok_or_else(bad)?;
-            (
-                w.parse::<u32>().map_err(|_| bad())?,
-                h.parse::<u32>().map_err(|_| bad())?,
-            )
-        }
-        None => (640, 360),
-    };
-    let corpus = take_switch(args, "--corpus");
-    let play = match take_flag(args, "--play")? {
-        Some(v) => {
-            let seconds: f64 = v.parse().map_err(|_| {
-                CliError::Usage(format!("--play takes a number of seconds, not {v:?}"))
-            })?;
-            if !(seconds.is_finite() && seconds > 0.0) {
-                return Err(CliError::Usage(format!(
-                    "--play takes a number of seconds greater than zero, not {v:?}"
-                )));
-            }
-            Some(Duration::from_secs_f64(seconds))
-        }
-        None => None,
-    };
-    let cell = match take_flag(args, "--cell")? {
-        Some(v) => v.parse().map_err(|_| {
-            CliError::Usage(format!("--cell takes a cell height in pixels, not {v:?}"))
-        })?,
-        // 🚨 **Short on purpose, and `paint::CELL` owns both the number
-        // and the argument.** The guess used to be 20 — Windows Terminal at
-        // 100% scale with its default font — described here as failing
-        // visibly whichever way it was wrong. It does not: at David's 19 px
-        // rows it reserved one row too few and the terminal clipped 18 px off
-        // every frame in silence (F730). A guess is allowed to stand where a
-        // probe that could hang is not, but only while the way it fails is the
-        // one the operator can see.
-        None => crate::paint::CELL,
-    };
-    if cell == 0 {
-        return Err(CliError::Usage(
-            "--cell takes a cell height in pixels, and a cell is not 0 px tall".to_owned(),
-        ));
-    }
-    no_positionals(args, "paint")?;
-    Ok(Command::Paint(Paint {
-        sprites,
-        px,
-        size,
-        corpus,
-        play,
-        cell,
-    }))
 }

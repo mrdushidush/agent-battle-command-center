@@ -13,7 +13,7 @@
 
 use abcc_core::attempt::AttemptOutcome;
 use abcc_core::event::{Event, Logged};
-use abcc_core::outcome::{Outcome, Why};
+use abcc_core::outcome::{Claim, Outcome, Why};
 use abcc_core::redact::Secrets;
 use abcc_core::seq::{AttemptId, Seq, TaskId};
 use abcc_tui::line::CLIP;
@@ -353,4 +353,24 @@ fn a_cut_prompt_says_so_and_names_both_numbers() {
             "a cut prompt's line is missing {want}: {text}"
         );
     }
+}
+
+/// QA and the CTO answer in a form whose first field is where they think. The
+/// line is for what they say.
+#[test]
+fn a_claim_in_a_form_shows_what_it_says_and_not_its_notes() {
+    let claim = |text: &str| {
+        line_for(Event::ClaimRecorded {
+            attempt: AttemptId::at(Seq::new(7)),
+            claim: Claim {
+                by: "Commandos".to_owned(),
+                text: text.to_owned(),
+            },
+        })
+    };
+    let line = claim(r#"{"notes":"hmm, wait","assessment":"It counts right.","findings":[]}"#);
+    assert!(line.ends_with("claims: It counts right."), "{line}");
+    let line = claim(r#"{"notes":"hmm","summary":"Two files.","tasks":[]}"#);
+    assert!(line.ends_with("claims: Two files."), "{line}");
+    assert!(claim("All green.").ends_with("claims: All green."));
 }

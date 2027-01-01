@@ -53,7 +53,6 @@ mod lmstudio;
 mod lock;
 mod models;
 pub mod ops;
-mod paint;
 mod projects;
 pub mod pulse;
 pub mod replay;
@@ -180,7 +179,6 @@ pub fn dispatch(invocation: &Invocation, out: &mut impl Write) -> Result<(), App
         }
         Command::Watch { theme } => ops::watch(invocation, *theme),
         Command::Serve { port, open, run } => serve::serve(invocation, *port, *open, run, out),
-        Command::Paint(args) => paint::paint(invocation, args, out),
         Command::Check {
             model,
             base_url,

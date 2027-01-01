@@ -262,7 +262,7 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
             claim.by,
             // A claim is what the model said about its own work. It is shown, and
             // there is deliberately no path from here to an `Outcome`.
-            clip(&claim.text)
+            clip(&said(&claim.text))
         ),
         Event::CheckpointTaken { sha, git_ref, .. } => {
             format!("checkpoint {} held by {git_ref}", short(sha))
@@ -400,6 +400,16 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
         task: logged.event.task(),
         text,
     }
+}
+
+/// What a claim says. QA and the CTO answer in a form, and the first field of it
+/// is where they think, which is for nobody.
+fn said(claim: &str) -> String {
+    let form: Option<serde_json::Value> = serde_json::from_str(claim).ok();
+    let words = ["assessment", "summary"]
+        .iter()
+        .find_map(|field| form.as_ref()?.get(field)?.as_str().map(str::to_owned));
+    words.unwrap_or_else(|| claim.to_owned())
 }
 
 /// Cut free text to one line's worth, marking that it was cut, and flattening

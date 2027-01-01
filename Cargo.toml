@@ -81,11 +81,6 @@ regex = "1"
 # the assembly backends -- this hashes a 12.67 GiB file at 250 MB/s, where
 # the bottleneck is the disk and not the compression function.
 sha2 = { version = "0.11", default-features = false }
-# The sprite corpus is PNG and GIF and nothing else (28 files, checked), so the
-# decoder is cut to those two. `default-features = false` drops fifteen other
-# formats, and with them the dependency surface of a crate that parses untrusted
-# bytes -- ADR-0014's deny-the-class applied to a library rather than to a tool.
-image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

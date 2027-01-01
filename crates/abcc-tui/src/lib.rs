@@ -26,9 +26,8 @@
 //!    Replay is the live view at a different position, running the same code.
 //!    See [`feed`] and [`reader`].
 //!
-//! What is deliberately not here: **sprites**. The sixel battlefield is ADR-0012's
-//! flagship and it lands at the Console milestone, on this read path once it is
-//! proven. Adding one here is a milestone, not a patch.
+//! What is not here any more: the battlefield in the terminal. The pictures are
+//! drawn by the war room in the browser (`web/`), over the same log.
 //!
 //! ```no_run
 //! use abcc_tui::{Replay, Theme, run};
@@ -38,24 +37,16 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
-pub mod assets;
-pub mod battlefield;
 pub mod feed;
 pub mod line;
 pub mod reader;
 pub mod render;
-pub mod roster;
-pub mod sixel;
 pub mod theme;
 pub mod view;
 
-pub use assets::{AssetError, Corpus, Design, Facing, Film, Motion, Pose, Poses};
-pub use battlefield::{Battlefield, Grid, Unit};
 pub use feed::{Feed, FeedError, Replay};
 pub use line::{Line, describe};
 pub use reader::{Intent, Reader, run};
 pub use render::draw;
-pub use roster::{Placed, Post, Roster, Standing};
-pub use sixel::{Canvas, Encoder, Sprite};
 pub use theme::Theme;
 pub use view::{Card, Pulse, View};
