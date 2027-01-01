@@ -86,6 +86,37 @@ pub enum Order {
     Again {
         task: i64,
     },
+    /// Throw away the work of a task and of those it builds on that nobody has
+    /// accepted, and what was to come after it.
+    Discard {
+        task: i64,
+    },
+    /// Something the operator wants done. With `plan` the CTO makes tasks of it
+    /// first and the operator agrees to them; without it is one task, now.
+    Give {
+        text: String,
+        plan: bool,
+    },
+    /// Answers to the CTO, or what should be different in its plan. Empty after a
+    /// plan that failed: try again.
+    Reply {
+        mission: i64,
+        text: String,
+    },
+    /// Yes to the plan. `without`: the places of tasks in it that are left out.
+    Begin {
+        mission: i64,
+        #[serde(default)]
+        without: Vec<usize>,
+    },
+    /// No plan: the whole order as one task.
+    Whole {
+        mission: i64,
+    },
+    /// The order is not wanted any more.
+    Drop {
+        mission: i64,
+    },
     /// Load this model as the only one.
     Load {
         model: String,

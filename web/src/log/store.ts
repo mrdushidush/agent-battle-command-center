@@ -1,12 +1,16 @@
 /** The one campaign this page shows, and who wants to hear about it. */
 import { useSyncExternalStore } from 'react';
-import { type Campaign, type TaskView, type Written, newCampaign, take } from './campaign';
+import { type Campaign, type OrderView, type TaskView, type Written, newCampaign, take } from './campaign';
 import { type About, type Listener, follow, readKey } from './follow';
 import type { Logged, Piece, Status } from './events';
 import type { Line } from './feed';
 
 export interface Snapshot {
   tasks: readonly TaskView[];
+  /** Orders whose tasks are not on the board yet */
+  orders: readonly OrderView[];
+  /** What each mission is called */
+  missions: ReadonlyMap<number, string>;
   about: About | null;
   /** False while the past is still arriving */
   live: boolean;
@@ -46,7 +50,7 @@ const IDLE: Status = { running: false, trouble: null, loading: null };
 const SILENT: Voice = { pieces: [], turn: 0, doing: null };
 
 let campaign: Campaign = newCampaign();
-const page = store<Snapshot>({ tasks: [], about: null, live: false, trouble: null, status: IDLE });
+const page = store<Snapshot>({ tasks: [], orders: [], missions: new Map(), about: null, live: false, trouble: null, status: IDLE });
 /** Apart from the page: words come ten times a second, and only the feed shows them */
 const voice = store<Voice>(SILENT);
 const writers = new Set<(w: Written) => void>();
@@ -73,7 +77,7 @@ export function takeAll(events: readonly Logged[]) {
     } else if (kind === 'tool_call_ended' || kind === 'attempt_ended') runs = null;
   }
   voice.set({ ...voice.get(), doing: doing() });
-  publish({ tasks: [...campaign.tasks.values()] });
+  publish({ tasks: [...campaign.tasks.values()], orders: [...campaign.orders.values()].filter((o) => o.state !== 'closed'), missions: campaign.missions });
   for (const written of code.values()) for (const tell of writers) tell(written);
 }
 
@@ -127,7 +131,7 @@ export const currentVoice = voice.get;
 export const { subscribe } = page;
 export const useCampaign = page.use;
 export const useVoice = voice.use;
-/** What happened to a task. The list grows in place, so read it again when the task changes. */
+/** What happened to a task or an order. The list grows in place, so read it again when that changes. */
 export const feedOf = (task: number): readonly Line[] => campaign.feeds.get(task) ?? [];
 
 /** Hears about code the moment it is written */

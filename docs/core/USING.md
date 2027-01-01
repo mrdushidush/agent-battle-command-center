@@ -93,7 +93,8 @@ recorded load state is not evidence. Check it, do not remember it.
 
 ## The loop
 
-Five words, in this order. Nothing else is needed on an ordinary day.
+On the page of `abcc serve` this is **Give an order**, **Start** and **Accept**.
+In the terminal it is five words, in this order. Nothing else is needed on an ordinary day.
 
 ```powershell
 abcc task "<what to change>" --title "<short name>"    # put it on the board

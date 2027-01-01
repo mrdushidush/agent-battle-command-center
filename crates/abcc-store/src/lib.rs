@@ -47,7 +47,7 @@ use abcc_core::attempt::{Attempt, AttemptOutcome, Cause};
 use abcc_core::event::{Event, Logged};
 use abcc_core::run::Mode;
 use abcc_core::seq::{AttemptId, CheckpointId, MissionId, Seq, TaskId};
-use abcc_core::task::{BootAction, Command, Refused, RequeueReason, TaskState};
+use abcc_core::task::{AbortReason, BootAction, Command, Refused, RequeueReason, TaskState};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// Anything that can go wrong that is *not* a refusal. A refused command is a
@@ -106,6 +106,17 @@ pub struct TaskRow {
     /// inside the variant wherever the variant has one; `Queued` has none, which
     /// is why the column exists separately.
     pub since: Seq,
+}
+
+/// What a task starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Base {
+    /// The operator's checkout, like every task that was ordered alone.
+    Checkout,
+    /// What this task left, which nobody has accepted yet.
+    Work(TaskId),
+    /// It can't start: this one is not done.
+    Waits(TaskId),
 }
 
 /// What a boot reconciliation did, so it can be shown rather than guessed at.
@@ -253,6 +264,22 @@ impl Store {
         Ok(logged)
     }
 
+    /// Several events that are only true together: all of them, or none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a write fails or an event cannot be projected.
+    pub fn append_all(&mut self, events: impl IntoIterator<Item = Event>) -> Result<()> {
+        let at_ms = now_ms();
+        let tx = self.writing()?;
+        for event in events {
+            let logged = write_event(&tx, at_ms, event)?;
+            project(&tx, &logged)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 🚨 **The one write path.** Every lifecycle transition goes through here:
     /// it appends the event and updates the status row in the same transaction,
     /// nothing else writes status, and no generic set-status endpoint exists.
@@ -398,6 +425,66 @@ impl Store {
                 task_row,
             )
             .optional()?)
+    }
+
+    /// The task that this one comes after, if it was ordered as one of several.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the query fails.
+    pub fn before(&self, task: TaskId) -> Result<Option<TaskId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT on_task FROM depends_on WHERE task = ?1 ORDER BY on_task DESC LIMIT 1",
+                params![task.born().get()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|seq| TaskId::at(Seq::new(seq))))
+    }
+
+    /// What a task that has not run yet starts from.
+    ///
+    /// A task before it that was thrown away is stepped over: the operator went
+    /// on without it, and what came before that one still counts.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a query fails or a stored value will not deserialize.
+    pub fn base(&self, task: TaskId) -> Result<Base> {
+        let mut next = self.before(task)?;
+        while let Some(before) = next {
+            if self.is_landed(before)? {
+                return Ok(Base::Checkout);
+            }
+            next = match self.task(before)?.map(|row| row.state) {
+                Some(TaskState::Accomplished { .. }) => return Ok(Base::Work(before)),
+                Some(TaskState::Aborted { reason, .. }) => match reason {
+                    // Ordered again: the new one stands in its place.
+                    AbortReason::Superseded { by } => Some(by),
+                    // The operator's own work, which is in the checkout.
+                    AbortReason::CompletedByOperator { .. } => return Ok(Base::Checkout),
+                    _ => self.before(before)?,
+                },
+                Some(_) => return Ok(Base::Waits(before)),
+                None => return Ok(Base::Checkout),
+            };
+        }
+        Ok(Base::Checkout)
+    }
+
+    /// Whether the operator took this task's work onto a branch.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the query fails.
+    pub fn is_landed(&self, task: TaskId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM event WHERE task = ?1 AND kind = 'change_landed')",
+            params![task.born().get()],
+            |r| r.get(0),
+        )?)
     }
 
     /// One attempt.

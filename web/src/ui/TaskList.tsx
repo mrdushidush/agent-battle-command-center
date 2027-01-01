@@ -1,22 +1,23 @@
-import { type TaskView, isOver, isReady, isRunning } from '../log/campaign';
+import { type TaskView, isOver, isReady, isRunning, results } from '../log/campaign';
 import { taskPhase } from '../war/board';
 import { clockText, phaseLook } from '../war/wallScreen';
 import { useNow } from './useNow';
 
-const GROUPS: { name: string; has: (t: TaskView) => boolean }[] = [
-  { name: 'Needs you', has: (t) => t.state === 'awaiting_orders' || !!t.asks || isReady(t) },
+const GROUPS: { name: string; has: (t: TaskView, ready: boolean) => boolean }[] = [
+  { name: 'Needs you', has: (t, ready) => t.state === 'awaiting_orders' || !!t.asks || ready },
   { name: 'Running', has: (t) => isRunning(t) && !t.asks },
   { name: 'Waiting', has: (t) => t.state === 'queued' || t.state === 'holding' || t.state === 'commandeered' },
-  { name: 'Done', has: (t) => isOver(t) && !isReady(t) },
+  { name: 'Done', has: (t, ready) => isOver(t) && !ready },
 ];
 /** The newest results are enough here */
 const MOST = 60;
 
 const seconds = (t: TaskView, now: number) => (t.startedAt ? ((t.finishedAt ?? now) - t.startedAt) / 1000 : null);
 
-function word(t: TaskView) {
+function word(t: TaskView, ready: boolean) {
   if (t.landed) return `Accepted, commit ${t.landed.slice(0, 7)}`;
-  if (isReady(t)) return 'Won. Look at the result';
+  if (ready) return 'Won. Look at the result';
+  if (isReady(t)) return 'Won. The next task builds on it';
   if (t.asks) return 'A command waits for your answer';
   if (t.question) return t.question;
   return t.trouble && isOver(t) ? `Lost: ${t.trouble}` : phaseLook[taskPhase(t)].word;
@@ -25,16 +26,16 @@ function word(t: TaskView) {
 /** Every task as text. Closed by default; a click turns the camera to its fortress. */
 export function TaskList({ tasks, selected, onSelect }: { tasks: readonly TaskView[]; selected: number | null; onSelect: (id: number) => void }) {
   const now = useNow(tasks.some(isRunning));
+  const ready = new Set(results(tasks));
   return (
-    <aside aria-label="Tasks" className="glass max-h-[38%] shrink-0 overflow-y-auto p-2">
+    <aside aria-label="Tasks" className="glass max-h-[34%] shrink-0 overflow-y-auto p-2">
       {tasks.length === 0 && (
         <p className="p-1">
-          No tasks yet. Put one on the board in a terminal:
-          <code className="mt-2 block rounded-sm bg-black/60 p-2 text-amber-100">abcc task &quot;what to do&quot;</code>
+          No tasks yet. Give an order.
         </p>
       )}
       {GROUPS.map(({ name, has }) => {
-        const here = tasks.filter(has).reverse();
+        const here = tasks.filter((t) => has(t, ready.has(t))).reverse();
         if (!here.length) return null;
         return (
           <section key={name} className="mb-3 last:mb-0">
@@ -55,7 +56,7 @@ export function TaskList({ tasks, selected, onSelect }: { tasks: readonly TaskVi
                       <span className="line-clamp-2 text-sm text-gray-100">{t.title}</span>
                       <span className="flex justify-between gap-3">
                         <span className="truncate" style={{ color: phaseLook[taskPhase(t)].colour }}>
-                          {word(t)}
+                          {word(t, ready.has(t))}
                         </span>
                         <span className="shrink-0 text-gray-400">
                           {t.tries > 1 && `try ${t.tries}  `}

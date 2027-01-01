@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use abcc_core::attempt::{AttemptOutcome, Cause};
 use abcc_core::event::Event;
@@ -485,6 +486,10 @@ fn a_verb_written_during_a_transition_does_not_break_it() {
             while !stop.load(Ordering::Relaxed) {
                 page.append(Event::Note { text: "x".into() }).expect("note");
                 let _ = began.send(());
+                // `SQLite` has no queue for writers. One that never pauses can
+                // keep another out for longer than `busy_timeout`, and no button
+                // is pressed that often.
+                thread::sleep(Duration::from_millis(1));
             }
         }
     });

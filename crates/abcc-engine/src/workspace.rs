@@ -326,6 +326,12 @@ impl Workspace {
         if permit::is_known(command, &self.root) {
             return Ok(());
         }
+        if let Some(folder) = permit::goes_nowhere(command) {
+            return Err(format!(
+                "there is no folder {folder}, so this did not run. Every command starts in the \
+                 folder of the repository already: leave the `cd` out."
+            ));
+        }
         match permit.ask(command, &self.watch) {
             Answer::Allowed => Ok(()),
             Answer::Refused => Err(format!(

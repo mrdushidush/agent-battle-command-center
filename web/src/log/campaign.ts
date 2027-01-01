@@ -2,7 +2,7 @@
  * From the log to what is going on. A plain fold: the same events always give
  * the same campaign, whether they arrive live or all at once.
  */
-import type { AttemptPhase, Control, Event, Logged, TaskState } from './events';
+import type { AttemptPhase, Control, Event, Logged, Planned, Question, TaskState } from './events';
 import { type Line, tell } from './feed';
 
 export interface Check {
@@ -37,10 +37,28 @@ export interface TaskView {
   ordered: Control['control'] | null;
   /** The commit, once the work is on the branch */
   landed: string;
+  /** What it was ordered with */
+  mission: number;
+  /** The task it comes after and builds on */
+  after: number | null;
   createdAt: number;
   /** Of the newest attempt. Null while the task waits for its turn. */
   startedAt: number | null;
   finishedAt: number | null;
+}
+
+/** What the operator wants done, until its tasks are on the board */
+export interface OrderView {
+  /** The number of its mission */
+  id: number;
+  title: string;
+  text: string;
+  state: 'waiting' | 'planning' | 'asks' | 'planned' | 'failed' | 'closed';
+  questions: readonly Question[];
+  summary: string;
+  plan: readonly Planned[];
+  trouble: string;
+  startedAt: number | null;
 }
 
 /** Code that has just been written, for the squad to fire */
@@ -53,19 +71,40 @@ export interface Written {
 export interface Campaign {
   seq: number;
   tasks: Map<number, TaskView>;
+  orders: Map<number, OrderView>;
+  /** What each mission is called */
+  missions: Map<number, string>;
   /** Which task an attempt belongs to */
   attempts: Map<number, number>;
-  /** What happened to each task, oldest first. These grow in place. */
+  /** What happened to each task and each order, oldest first. These grow in place. */
   feeds: Map<number, Line[]>;
 }
 
-export const newCampaign = (): Campaign => ({ seq: 0, tasks: new Map(), attempts: new Map(), feeds: new Map() });
+export const newCampaign = (): Campaign => ({ seq: 0, tasks: new Map(), orders: new Map(), missions: new Map(), attempts: new Map(), feeds: new Map() });
 
 const OVER: readonly TaskState['state'][] = ['accomplished', 'failed', 'aborted'];
 export const isOver = (t: TaskView) => OVER.includes(t.state);
 export const isRunning = (t: TaskView) => t.state === 'deployed' || t.state === 'engaged';
 /** The work is good and nobody has put it on the branch yet */
 export const isReady = (t: TaskView) => t.state === 'accomplished' && !t.landed;
+/**
+ * The work that waits for the operator: good, and nothing else of its order is
+ * still to come. Accepting the last task of an order takes all of them.
+ */
+export function results(tasks: readonly TaskView[]): TaskView[] {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const built = new Set<number>();
+  for (const t of tasks) {
+    if (t.state === 'aborted') continue;
+    // one that was thrown away is stepped over
+    for (let at = t.after; at !== null; ) {
+      built.add(at);
+      const before = byId.get(at);
+      at = before?.state === 'aborted' ? before.after : null;
+    }
+  }
+  return tasks.filter((t) => isReady(t) && !built.has(t.id));
+}
 /** The task that something happened to last, or the newest one when nothing has happened yet */
 export function latest(tasks: readonly TaskView[], feedOf: (task: number) => readonly Line[]): TaskView | undefined {
   const last = (t: TaskView) => feedOf(t.id).at(-1)?.seq ?? 0;
@@ -100,8 +139,15 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', createdAt: at_ms, startedAt: null, finishedAt: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', mission: event.mission, after: null, createdAt: at_ms, startedAt: null, finishedAt: null,
     });
+    return null;
+  }
+  if (event.kind === 'mission_created') campaign.missions.set(seq, event.title);
+  // the CTO's words are filed under the number of the mission
+  const order = 'mission' in event ? event.mission : 'attempt' in event && campaign.orders.has(event.attempt) ? event.attempt : undefined;
+  if (order !== undefined) {
+    planning(campaign, order, logged);
     return null;
   }
   const id = 'task' in event ? event.task : 'attempt' in event ? campaign.attempts.get(event.attempt) : undefined;
@@ -112,17 +158,56 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   campaign.tasks.set(task.id, task);
   const written = change(campaign, task, seq, at_ms, event);
   // ordered again: the new task stands where this one stood
-  if (task.reason === 'superseded') campaign.tasks.delete(task.id);
+  if (task.reason === 'superseded' && event.kind === 'task_transitioned' && event.to.state === 'aborted') {
+    campaign.tasks.delete(task.id);
+    for (const t of campaign.tasks.values()) if (t.after === task.id) campaign.tasks.set(t.id, { ...t, after: Number(event.to.reason.by) });
+  }
   let feed = campaign.feeds.get(task.id);
   if (!feed) campaign.feeds.set(task.id, (feed = []));
   tell(feed, logged, task.tries);
   return written;
 }
 
+/** Takes in what happened to an order */
+function planning(campaign: Campaign, id: number, logged: Logged) {
+  const { event, at_ms } = logged;
+  if (event.kind === 'order_given') {
+    const title = campaign.missions.get(id) ?? event.text;
+    campaign.orders.set(id, { id, title, text: event.text, state: 'waiting', questions: [], summary: '', plan: [], trouble: '', startedAt: null });
+  }
+  const before = campaign.orders.get(id);
+  if (!before || before.state === 'closed') return;
+  const change = (): Partial<OrderView> => {
+    switch (event.kind) {
+      case 'mission_phase_entered':
+        return event.phase === 'plan' ? { state: 'planning', startedAt: at_ms } : {};
+      case 'plan_asked':
+        return { state: 'asks', questions: event.questions };
+      case 'plan_replied':
+        return { state: 'waiting' };
+      case 'plan_made':
+        return { state: 'planned', summary: event.summary, plan: event.tasks };
+      case 'plan_failed':
+        return { state: 'failed', trouble: event.why };
+      case 'order_closed':
+        return { state: 'closed' };
+      default:
+        return {};
+    }
+  };
+  campaign.orders.set(id, { ...before, ...change() });
+  let feed = campaign.feeds.get(id);
+  if (!feed) campaign.feeds.set(id, (feed = []));
+  tell(feed, logged, 1);
+}
+
 function change(campaign: Campaign, task: TaskView, seq: number, now: number, event: Event): Written | null {
   switch (event.kind) {
     case 'task_rated':
       task.level = Math.min(10, Math.max(1, Math.round(event.level)));
+      break;
+    case 'task_depends_on':
+      task.after = event.on;
       break;
     case 'task_transitioned':
       task.state = event.to.state;

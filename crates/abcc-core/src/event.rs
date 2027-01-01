@@ -24,6 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::attempt::{AttemptOutcome, Cause};
+use crate::order::{Planned, Question};
 use crate::outcome::{Claim, Outcome};
 use crate::redact::Scrubbed;
 use crate::run::{AttemptPhase, DowngradeReason, MissionPhase, Mode};
@@ -88,7 +89,8 @@ pub enum Event {
         by: String,
     },
     /// An edge in the dependency graph. `Blocked` is derived from these rows for
-    /// display and is deliberately not a lifecycle variant.
+    /// display and is deliberately not a lifecycle variant. The task starts from
+    /// the work of the one it depends on, also while nobody has accepted that.
     TaskDependsOn {
         task: TaskId,
         on: TaskId,
@@ -96,6 +98,40 @@ pub enum Event {
     MissionPhaseEntered {
         mission: MissionId,
         phase: MissionPhase,
+    },
+
+    // -- orders ------------------------------------------------------------
+    // See [`crate::order`]. What the CTO's model calls write is filed under an
+    // attempt with the mission's number. Both are numbers of events, so there is
+    // no attempt that it could be taken for.
+    /// What the operator wants from this mission, in their own words.
+    OrderGiven {
+        mission: MissionId,
+        text: String,
+    },
+    /// The CTO can't plan before it knows this.
+    PlanAsked {
+        mission: MissionId,
+        questions: Vec<Question>,
+    },
+    /// Answers, or what should be different in the plan. Empty: just try again.
+    PlanReplied {
+        mission: MissionId,
+        text: String,
+    },
+    PlanMade {
+        mission: MissionId,
+        summary: String,
+        tasks: Vec<Planned>,
+    },
+    PlanFailed {
+        mission: MissionId,
+        why: String,
+    },
+    /// The operator agreed and the tasks are on the board, or dropped it.
+    OrderClosed {
+        mission: MissionId,
+        begun: bool,
     },
 
     // -- lifecycle ---------------------------------------------------------
@@ -869,6 +905,12 @@ impl Event {
             Event::TaskRated { .. } => "task_rated",
             Event::TaskDependsOn { .. } => "task_depends_on",
             Event::MissionPhaseEntered { .. } => "mission_phase_entered",
+            Event::OrderGiven { .. } => "order_given",
+            Event::PlanAsked { .. } => "plan_asked",
+            Event::PlanReplied { .. } => "plan_replied",
+            Event::PlanMade { .. } => "plan_made",
+            Event::PlanFailed { .. } => "plan_failed",
+            Event::OrderClosed { .. } => "order_closed",
             Event::TaskTransitioned { .. } => "task_transitioned",
             Event::CommandRefused { .. } => "command_refused",
             Event::AttemptStarted { .. } => "attempt_started",

@@ -10,6 +10,12 @@ export interface Result {
   branch: string | null;
   /** Files that were changed in the same place since the work began, so it does not fit any more */
   in_the_way: readonly string[];
+  /** Files the work adds and that are there already, without git knowing them */
+  untracked: readonly string[];
+  /** The tasks whose work this is, the first one first: this one and those it builds on */
+  parts: readonly number[];
+  /** A later task started from this work */
+  built_on: boolean;
   /** false: there are changes in the repository that nobody committed */
   clean: boolean;
   checks: readonly { name: string; ok: boolean | null; detail: string; counts: { run: number; passed: number; failed: number } | null }[];

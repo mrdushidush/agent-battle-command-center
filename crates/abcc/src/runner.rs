@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use abcc_core::event::{Control, Event, Logged};
-use abcc_core::seq::{CheckpointId, Seq, TaskId};
+use abcc_core::order::{Order as Waiting, Planned, Said, Standing, orders};
+use abcc_core::seq::{CheckpointId, MissionId, Seq, TaskId};
 use abcc_core::task::{AbortReason, Command, TaskState};
-use abcc_engine::control::InFlight;
+use abcc_engine::control::{ControlHandle, ControlPoint, InFlight};
 use abcc_fleet::StandDown;
-use abcc_store::Store;
+use abcc_store::{Base, Store};
 use abcc_vcs::VcsError;
 use abcc_web::{Crew, Live, Order, Status};
 
@@ -22,9 +23,13 @@ use crate::ask::Questions;
 use crate::confirm::{self, Listing};
 use crate::desk::{Delivered, FleetDesk};
 use crate::fleet::{self, Edge};
+use crate::fun::read_all;
 use crate::lmstudio::Server;
 use crate::lock::FleetLock;
 use crate::{AppError, Invocation, cli, land, models, operator, ops};
+
+/// As many bytes as an order may have: about ten pages.
+const LONGEST_ORDER: usize = 30_000;
 
 pub(crate) struct Runner(Arc<Inner>);
 
@@ -32,12 +37,18 @@ struct Inner {
     at: Invocation,
     args: cli::Run,
     in_flight: InFlight,
-    stand_down: StandDown,
+    /// Ends the run after the task it is on. Every run has its own.
+    stand_down: Mutex<StandDown>,
+    /// The order that is being planned, and how to stop that.
+    planning: Mutex<Option<(MissionId, ControlHandle)>>,
     questions: Arc<Questions>,
     live: Arc<Live>,
     /// Opened once, before any run, like every other console's.
     desk: Mutex<FleetDesk>,
     now: Mutex<Now>,
+    /// One order at a time. Two open pages could accept a task and send it back in
+    /// the same moment.
+    orders: Mutex<()>,
     /// Somebody chose a model on the page, which counts more than the name that
     /// `abcc serve` was started with.
     chosen: AtomicBool,
@@ -60,7 +71,6 @@ impl Runner {
     ) -> Result<Runner, AppError> {
         let log = ops::ground(at)?.home.log();
         let in_flight = InFlight::default();
-        let stand_down = StandDown::default();
         Ok(Runner(Arc::new(Inner {
             at: at.clone(),
             args: args.clone(),
@@ -72,12 +82,14 @@ impl Runner {
             desk: Mutex::new(FleetDesk::open(
                 &log,
                 in_flight.clone(),
-                stand_down.clone(),
+                StandDown::default(),
             )?),
             in_flight,
-            stand_down,
+            stand_down: Mutex::default(),
+            planning: Mutex::default(),
             live,
             now: Mutex::default(),
+            orders: Mutex::default(),
             chosen: AtomicBool::new(false),
         })))
     }
@@ -167,6 +179,7 @@ impl Runner {
             TaskState::Accomplished { .. } | TaskState::Failed { .. }
         ) {
             not_on_the_branch(&store, id)?;
+            nothing_on_top(&store, id)?;
             let reason = AbortReason::Operator { by: operator() };
             return ops::command(&mut store, id, Command::Overrule { reason }).map(drop);
         }
@@ -216,6 +229,7 @@ impl Runner {
             }
             TaskState::Accomplished { .. } | TaskState::Failed { .. } => {
                 not_on_the_branch(&store, id)?;
+                nothing_on_top(&store, id)?;
                 let checkpoint = left(&store, id)?;
                 Some(Command::SendBack { checkpoint })
             }
@@ -238,52 +252,189 @@ impl Runner {
     }
 
     /// The same order once more, for work that does not fit on the branch any
-    /// more. It is a new task with everything that was said about the old one.
+    /// more. They are new tasks with everything that was said about the old ones.
     fn again(&self, task: i64) -> Result<(), AppError> {
         let id = TaskId::at(Seq::new(task));
         let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
-        let old = ops::row(&store, id)?;
-        let over = match old.state {
-            TaskState::Accomplished { .. } | TaskState::Failed { .. } => true,
-            TaskState::AwaitingOrders { .. } | TaskState::Holding { .. } => false,
-            _ => {
-                return Err(AppError::Refused(
-                    "That task can't be ordered again now.".to_owned(),
-                ));
-            }
-        };
-        not_on_the_branch(&store, id)?;
-        let mut prompt = old.prompt;
-        let mut level = None;
-        for logged in store.task_history(id)? {
-            match logged.event {
-                Event::TaskRated { level: l, by, .. } => level = Some((l, by)),
-                Event::ControlApplied {
-                    control: Control::Redirect { prompt: more },
-                    ..
-                } => {
-                    let _ = write!(prompt, "\n\n{more}");
+        let old = undecided(&store, id)?;
+        let mission = ops::row(&store, id)?.mission;
+        let mut tasks = Vec::new();
+        for id in &old {
+            let row = ops::row(&store, *id)?;
+            let mut prompt = row.prompt;
+            let mut level = 0;
+            for logged in store.task_history(*id)? {
+                match logged.event {
+                    Event::TaskRated { level: l, .. } => level = l,
+                    Event::ControlApplied {
+                        control: Control::Redirect { prompt: more },
+                        ..
+                    } => {
+                        let _ = write!(prompt, "\n\n{more}");
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            tasks.push(Planned {
+                title: row.title,
+                prompt,
+                level,
+            });
+        }
+        let new = ops::new_tasks(&mut store, mission, &tasks, "abcc")?;
+        for (id, by) in old.into_iter().zip(new) {
+            end(&mut store, id, AbortReason::Superseded { by })?;
+        }
+        self.start()
+    }
+
+    fn discard(&self, task: i64) -> Result<(), AppError> {
+        let id = TaskId::at(Seq::new(task));
+        let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
+        // Those to come first, so that none of them starts in between.
+        let mut all: Vec<TaskId> = Vec::new();
+        for row in store.tasks()?.into_iter().rev() {
+            let mut at = row.id;
+            while let Some(before) = store.before(at)? {
+                if before == id && row.state == TaskState::Queued {
+                    all.push(row.id);
+                }
+                at = before;
             }
         }
-        let ground = ops::ground(&self.0.at)?;
-        let (new, _) = ops::new_task(&mut store, &ground, &prompt, Some(&old.title))?;
-        if let Some((level, by)) = level {
-            store.append(Event::TaskRated {
-                task: new,
-                level,
-                by,
-            })?;
+        all.extend(undecided(&store, id)?.into_iter().rev());
+        for id in all {
+            end(&mut store, id, AbortReason::Operator { by: operator() })?;
         }
-        let reason = AbortReason::Superseded { by: new };
-        let end = if over {
-            Command::Overrule { reason }
-        } else {
-            Command::Abort { reason }
-        };
-        ops::command(&mut store, id, end)?;
+        Ok(())
+    }
+
+    fn give(&self, text: &str, plan: bool) -> Result<(), AppError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::Refused("Say what you want done.".to_owned()));
+        }
+        if text.len() > LONGEST_ORDER {
+            return Err(AppError::Refused(
+                "That is too long for one order. Put the details into a file in the repository \
+                 and name it here."
+                    .to_owned(),
+            ));
+        }
+        let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
+        let mission = ops::new_order(&mut store, text)?;
+        if !plan {
+            return self.whole(mission.born().get());
+        }
+        self.plan_next()
+    }
+
+    fn reply(&self, mission: i64, text: &str) -> Result<(), AppError> {
+        let (mut store, order) = self.open_order(mission)?;
+        let failed = matches!(order.said.last(), Some(Said::Failed(_)));
+        if order.standing != Standing::Operator {
+            return Err(AppError::Refused(
+                "The CTO is still at work on that plan.".to_owned(),
+            ));
+        }
+        let text = text.trim().to_owned();
+        if text.is_empty() && !failed {
+            return Err(AppError::Refused(
+                "Say what should be different.".to_owned(),
+            ));
+        }
+        let mission = order.mission;
+        store.append(Event::PlanReplied { mission, text })?;
+        self.plan_next()
+    }
+
+    /// The CTO goes before the tasks that wait, but not into the middle of one.
+    fn plan_next(&self) -> Result<(), AppError> {
+        locked(&self.0.stand_down).order();
         self.start()
+    }
+
+    fn begin(&self, mission: i64, without: &[usize]) -> Result<(), AppError> {
+        let (mut store, order) = self.open_order(mission)?;
+        let Some(plan) = order.proposed() else {
+            return Err(AppError::Refused(
+                "There is no plan to agree to yet.".to_owned(),
+            ));
+        };
+        let left: Vec<Planned> = plan
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !without.contains(at))
+            .map(|(_, task)| task.clone())
+            .collect();
+        if left.is_empty() {
+            return Err(AppError::Refused(
+                "No task is left in that plan. Drop the order instead.".to_owned(),
+            ));
+        }
+        self.agreed(&mut store, order.mission, &left, "the CTO")
+    }
+
+    fn whole(&self, mission: i64) -> Result<(), AppError> {
+        let (mut store, order) = self.open_order(mission)?;
+        let mut prompt = order.text.clone();
+        for said in &order.said {
+            if let Said::Replied(words) = said
+                && !words.is_empty()
+            {
+                let _ = write!(prompt, "\n\n{words}");
+            }
+        }
+        let log = read_all(&store)?;
+        let title = ops::mission_title(&log, order.mission).unwrap_or_default();
+        let task = Planned {
+            title: title.to_owned(),
+            prompt,
+            level: 0,
+        };
+        self.agreed(&mut store, order.mission, &[task], "")
+    }
+
+    fn agreed(
+        &self,
+        store: &mut Store,
+        mission: MissionId,
+        tasks: &[Planned],
+        by: &str,
+    ) -> Result<(), AppError> {
+        // Closed first. A second click then finds it closed, and not a plan that
+        // is put on the board twice.
+        store.append(Event::OrderClosed {
+            mission,
+            begun: true,
+        })?;
+        ops::new_tasks(store, mission, tasks, by)?;
+        self.start()
+    }
+
+    fn drop_order(&self, mission: i64) -> Result<(), AppError> {
+        let (mut store, order) = self.open_order(mission)?;
+        let mission = order.mission;
+        store.append(Event::OrderClosed {
+            mission,
+            begun: false,
+        })?;
+        if let Some((planned, handle)) = &*locked(&self.0.planning)
+            && *planned == mission
+        {
+            // It may be done in this very moment. Then there is nothing to stop.
+            let _ = handle.request(Control::Kill);
+        }
+        Ok(())
+    }
+
+    fn open_order(&self, mission: i64) -> Result<(Store, Waiting), AppError> {
+        let store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
+        let order = orders(&read_all(&store)?)
+            .into_iter()
+            .find(|o| o.mission.born().get() == mission && o.standing != Standing::Closed)
+            .ok_or_else(|| AppError::Refused("That order is not open any more.".to_owned()))?;
+        Ok((store, order))
     }
 
     fn answer(&self, asked: i64, allowed: bool) -> Result<(), AppError> {
@@ -314,6 +465,7 @@ impl Runner {
 
 impl Crew for Runner {
     fn order(&self, order: Order) -> Result<(), String> {
+        let _one = locked(&self.0.orders);
         match order {
             Order::Start => self.start(),
             Order::Pause { task } => self.steer(task, Control::Pause),
@@ -327,6 +479,12 @@ impl Crew for Runner {
                 unchecked,
             } => land::accept(&self.0.at, task, attempt, unchecked),
             Order::Again { task } => self.again(task),
+            Order::Discard { task } => self.discard(task),
+            Order::Give { text, plan } => self.give(&text, plan),
+            Order::Reply { mission, text } => self.reply(mission, &text),
+            Order::Begin { mission, without } => self.begin(mission, &without),
+            Order::Whole { mission } => self.whole(mission),
+            Order::Drop { mission } => self.drop_order(mission),
             Order::Load { model } => self.load(model),
             Order::Unload => self.unload(),
             Order::Settings { model, settings } => serde_json::from_value(settings)
@@ -349,16 +507,55 @@ impl Inner {
     fn fly(&self) -> Result<(), AppError> {
         let ground = ops::ground(&self.at)?;
         let mut out = io::stdout();
+        // Before the orders are read: one that comes later ends this run early,
+        // so that it is planned before the tasks that wait.
+        let stand_down = StandDown::default();
+        *locked(&self.stand_down) = stand_down.clone();
         let args = self.with_model()?;
-        let ready = fleet::prepare(&ground, &args, &mut out)?;
+        let mut ready = fleet::prepare(&ground, &args, &mut out)?;
+        self.plan(&ground, &args, &mut ready)?;
         let edge = Edge {
             in_flight: self.in_flight.clone(),
-            stand_down: self.stand_down.clone(),
+            stand_down,
             live: Some(Arc::clone(&self.live)),
             permit: Some(Arc::clone(&self.questions) as _),
         };
         let sortie = fleet::fly(&ground, &args, ready, edge)?;
         fleet::report(&sortie, &mut out)
+    }
+
+    /// Plan every order that waits for the CTO.
+    fn plan(
+        &self,
+        ground: &ops::Ground,
+        args: &cli::Run,
+        ready: &mut fleet::Ready,
+    ) -> Result<(), AppError> {
+        let store = ops::open_log(&ground.home)?;
+        let waiting = || -> Result<Option<Waiting>, AppError> {
+            let all = orders(&read_all(&store)?);
+            Ok(all.into_iter().find(|o| o.standing == Standing::Plan))
+        };
+        let mut last = None;
+        while let Some(order) = waiting()? {
+            // Each of them ends up asked, planned, failed or dropped. If one does
+            // not, going on here would never end.
+            if last.replace(order.clone()).as_ref() == Some(&order) {
+                break;
+            }
+            let (mut control, handle) = ControlPoint::new();
+            *locked(&self.planning) = Some((order.mission, handle));
+            // Dropped while the model was being loaded.
+            if waiting()?.is_none_or(|o| o.mission != order.mission) {
+                *locked(&self.planning) = None;
+                continue;
+            }
+            let live = Arc::clone(&self.live);
+            let planned = fleet::plan(ground, args, ready, live, &order, &mut control);
+            *locked(&self.planning) = None;
+            planned?;
+        }
+        Ok(())
     }
 
     fn server(&self) -> Server {
@@ -447,6 +644,58 @@ impl Drop for Over {
             self.end(&mut locked(&inner.now), Some(why.to_owned()));
         }
     }
+}
+
+/// This task and those it builds on whose work nobody has decided on, the first
+/// one first. All of them are done, or stand still.
+fn undecided(store: &Store, task: TaskId) -> Result<Vec<TaskId>, AppError> {
+    let mut all = vec![task];
+    while let Base::Work(before) = store.base(all[all.len() - 1])? {
+        all.push(before);
+    }
+    for id in &all {
+        if matches!(
+            ops::row(store, *id)?.state,
+            TaskState::Queued
+                | TaskState::Deployed { .. }
+                | TaskState::Engaged { .. }
+                | TaskState::Commandeered { .. }
+                | TaskState::Aborted { .. }
+        ) {
+            return Err(AppError::Refused(
+                "That task is not done, or it was ended before.".to_owned(),
+            ));
+        }
+    }
+    not_on_the_branch(store, task)?;
+    nothing_on_top(store, task)?;
+    all.reverse();
+    Ok(all)
+}
+
+/// Work that a later task has started from stays as it is.
+fn nothing_on_top(store: &Store, task: TaskId) -> Result<(), AppError> {
+    if let Some(later) = ops::built_on(store, task)? {
+        let title = ops::row(store, later)?.title;
+        return Err(AppError::Refused(format!(
+            "A later task was built on this work: {title}. Decide on that one, and this one goes \
+             with it."
+        )));
+    }
+    Ok(())
+}
+
+fn end(store: &mut Store, task: TaskId, reason: AbortReason) -> Result<(), AppError> {
+    let over = matches!(
+        ops::row(store, task)?.state,
+        TaskState::Accomplished { .. } | TaskState::Failed { .. }
+    );
+    let command = if over {
+        Command::Overrule { reason }
+    } else {
+        Command::Abort { reason }
+    };
+    ops::command(store, task, command).map(drop)
 }
 
 /// The work a task left, which is what it goes on from.

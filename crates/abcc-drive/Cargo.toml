@@ -10,6 +10,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
 abcc-core = { workspace = true }
 abcc-engine = { workspace = true }
 abcc-gate = { workspace = true }

@@ -4,13 +4,14 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use abcc_core::event::Event;
+use abcc_core::event::{Event, Logged};
+use abcc_core::order::Planned;
 use abcc_core::redact::Secrets;
 use abcc_core::replay::Replay;
 use abcc_core::seq::{MissionId, Seq, TaskId};
 use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_engine::openai::{API_KEY_ENV, BASE_URL_ENV, DEFAULT_BASE_URL};
-use abcc_store::{Applied, Store, TaskRow};
+use abcc_store::{Applied, Base, Store, TaskRow};
 use abcc_tui::Theme;
 use abcc_vcs::Repo;
 
@@ -162,6 +163,73 @@ pub(crate) fn new_task(
         prompt: prompt.to_owned(),
     })?;
     Ok((TaskId::at(created.seq), title))
+}
+
+/// A mission of its own for something the operator ordered.
+pub(crate) fn new_order(store: &mut Store, text: &str) -> Result<MissionId, AppError> {
+    let title = first_line(text);
+    let mission = MissionId::at(store.append(Event::MissionCreated { title })?.seq);
+    let text = text.to_owned();
+    store.append(Event::OrderGiven { mission, text })?;
+    Ok(mission)
+}
+
+/// Put these tasks on the board, each one after the one before it.
+pub(crate) fn new_tasks(
+    store: &mut Store,
+    mission: MissionId,
+    tasks: &[Planned],
+    by: &str,
+) -> Result<Vec<TaskId>, AppError> {
+    let mut all: Vec<TaskId> = Vec::new();
+    for Planned {
+        title,
+        prompt,
+        level,
+    } in tasks
+    {
+        let task = TaskId::at(
+            store
+                .append(Event::TaskCreated {
+                    mission,
+                    title: title.clone(),
+                    prompt: prompt.clone(),
+                })?
+                .seq,
+        );
+        if let Some(&on) = all.last() {
+            store.append(Event::TaskDependsOn { task, on })?;
+        }
+        if *level > 0 {
+            store.append(Event::TaskRated {
+                task,
+                level: *level,
+                by: by.to_owned(),
+            })?;
+        }
+        all.push(task);
+    }
+    Ok(all)
+}
+
+pub(crate) fn mission_title(log: &[Logged], mission: MissionId) -> Option<&str> {
+    log.iter().find_map(|l| match &l.event {
+        Event::MissionCreated { title } if l.seq == mission.born() => Some(title.as_str()),
+        _ => None,
+    })
+}
+
+/// A later task that has started from this one's work and was not thrown away.
+pub(crate) fn built_on(store: &Store, task: TaskId) -> Result<Option<TaskId>, AppError> {
+    for row in store.tasks()? {
+        if row.id > task
+            && !matches!(row.state, TaskState::Queued | TaskState::Aborted { .. })
+            && store.base(row.id)? == Base::Work(task)
+        {
+            return Ok(Some(row.id));
+        }
+    }
+    Ok(None)
 }
 
 /// The board, from the projection.

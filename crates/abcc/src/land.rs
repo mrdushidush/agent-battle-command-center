@@ -73,14 +73,16 @@
 //! reason F727 gives.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::Write;
 
 use abcc_core::attempt::Cause;
-use abcc_core::event::Event;
+use abcc_core::event::{Control, Event};
 use abcc_core::outcome::{Headline, Outcome, Report};
 use abcc_core::replay::{AttemptTrace, Replay, TaskTrace};
 use abcc_core::seq::{AttemptId, Seq, TaskId};
 use abcc_core::task::{AbortReason, Command, TaskState};
+use abcc_store::{Base, Store};
 use abcc_vcs::{Repo, Sha};
 
 use crate::ops::{self, open_log};
@@ -248,8 +250,14 @@ pub fn land(
     })?;
 
     let landing = landing(trace, &checkpoints(&log)).map_err(AppError::Refused)?;
+    if let Base::Work(before) = store.base(id)? {
+        return Err(AppError::Refused(format!(
+            "{id} builds on {before}, which is not on the branch yet — `abcc land {before}` first"
+        )));
+    }
 
-    let change = bring_in(&ground.repo, trace, &landing, None)?;
+    let words = message(&trace.title, "", &landing, None);
+    let change = bring_in(&ground.repo, &words, &landing)?;
 
     store.append(Event::ChangeLanded {
         task: id,
@@ -284,12 +292,7 @@ pub fn land(
 
 /// Make one commit of the work on the branch the checkout is on, or leave the
 /// checkout exactly as it was.
-fn bring_in(
-    repo: &Repo,
-    trace: &TaskTrace,
-    landing: &Landing,
-    despite: Option<&str>,
-) -> Result<Sha, AppError> {
+fn bring_in(repo: &Repo, message: &str, landing: &Landing) -> Result<Sha, AppError> {
     let patch = repo.patch_between(&sha(&landing.from)?, &sha(&landing.to)?)?;
     refuse_unlandable(&patch)?;
     let _still = abcc_vcs::standing_still();
@@ -317,7 +320,7 @@ fn bring_in(
     // nothing in this tree that is not in `HEAD`, so resetting to `HEAD` can
     // only remove what was just written.
     repo.apply(&patch)
-        .and_then(|()| repo.commit(&message(trace, landing, despite)))
+        .and_then(|()| repo.commit(message))
         .or_else(|refused| {
             repo.restore(&repo.head()?)?;
             Err(refused.into())
@@ -367,6 +370,48 @@ fn work(log: &[abcc_core::event::Logged], trace: &TaskTrace) -> Result<Work, App
     })
 }
 
+/// What one click on Accept takes: the work of a task, and of those it builds on
+/// that nobody has accepted yet.
+struct Taken {
+    /// The first one first. The last is the one that was asked for.
+    parts: Vec<(TaskId, Work)>,
+    /// From before the first to after the last.
+    whole: Landing,
+    despite: Option<String>,
+}
+
+fn taken(
+    store: &Store,
+    log: &[abcc_core::event::Logged],
+    replay: &Replay,
+    task: TaskId,
+) -> Result<Taken, AppError> {
+    let last = work(log, traced(replay, task)?)?;
+    let mut whole = last.landing.clone();
+    let despite = last.despite.clone();
+    let mut parts = vec![(task, last)];
+    let mut at = task;
+    while let Base::Work(before) = store.base(at)? {
+        let work = work(log, traced(replay, before)?)?;
+        if work.landing.to != whole.from {
+            return Err(AppError::Refused(format!(
+                "{at} was built on other work than {before} holds now, so the two don't fit \
+                 together."
+            )));
+        }
+        whole.from.clone_from(&work.landing.from);
+        whole.rungs += work.landing.rungs;
+        parts.push((before, work));
+        at = before;
+    }
+    parts.reverse();
+    Ok(Taken {
+        parts,
+        whole,
+        despite,
+    })
+}
+
 /// A page can't show more than this in one go.
 const MOST_OF_A_PATCH: usize = 600_000;
 
@@ -377,15 +422,35 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
     let store = open_log(&ground.home)?;
     let log = crate::fun::read_all(&store)?;
     let replay = Replay::over(&log);
-    let trace = traced(&replay, task)?;
-    let Work { landing, despite } = work(&log, trace)?;
+    let trace = traced(&replay, TaskId::at(Seq::new(task)))?;
+    let accepted = landed(trace);
+    let taken = if accepted.is_some() {
+        // What it builds on is its own affair now.
+        let work = work(&log, trace)?;
+        Taken {
+            whole: work.landing.clone(),
+            despite: work.despite.clone(),
+            parts: vec![(trace.id, work)],
+        }
+    } else {
+        taken(&store, &log, &replay, trace.id)?
+    };
+    let Taken {
+        parts,
+        whole: landing,
+        despite,
+    } = taken;
     let (from, to) = (sha(&landing.from)?, sha(&landing.to)?);
     let mut patch = ground.repo.patch_between(&from, &to)?;
-    let accepted = landed(trace);
     let in_the_way = if accepted.is_some() {
         Vec::new()
     } else {
         ground.repo.conflicts(&from, &to)?
+    };
+    let untracked = if accepted.is_some() {
+        Vec::new()
+    } else {
+        ground.repo.untracked_in_the_way(&from, &to)?
     };
     let cut = patch.len() > MOST_OF_A_PATCH;
     if cut {
@@ -409,9 +474,12 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
     Ok(serde_json::json!({
         "task": task,
         "attempt": landing.attempt.born().get(),
+        "parts": parts.iter().map(|(id, _)| id.born().get()).collect::<Vec<_>>(),
+        "built_on": ops::built_on(&store, trace.id)?.is_some(),
         "despite": despite,
         "accepted": accepted,
         "in_the_way": in_the_way,
+        "untracked": untracked,
         "branch": ground.repo.branch()?,
         "clean": ground.repo.is_clean()?,
         "checks": checks,
@@ -434,7 +502,7 @@ pub(crate) fn accept(
     let mut store = open_log(&ground.home)?;
     let log = crate::fun::read_all(&store)?;
     let replay = Replay::over(&log);
-    let trace = traced(&replay, task)?;
+    let trace = traced(&replay, TaskId::at(Seq::new(task)))?;
     let refuse = |why: &str| Err(AppError::Refused(why.to_owned()));
     let state = ops::row(&store, trace.id)?.state;
     match state {
@@ -452,7 +520,14 @@ pub(crate) fn accept(
     if landed(trace).is_some() {
         return refuse("That work was accepted before. It is on the branch already.");
     }
-    let Work { landing, despite } = work(&log, trace)?;
+    if sent_on(&store, trace.id)? {
+        return refuse("You sent that work on, and the crew takes it up next. Pause it first.");
+    }
+    let Taken {
+        parts,
+        whole: landing,
+        despite,
+    } = taken(&store, &log, &replay, trace.id)?;
     if landing.attempt.born().get() != attempt {
         return refuse("There is newer work on that task. Look at it first.");
     }
@@ -464,25 +539,52 @@ pub(crate) fn accept(
     if ground.repo.branch()?.is_none() {
         return refuse("Your repository is on no branch, so a commit would get lost.");
     }
-    let in_the_way = ground
-        .repo
-        .conflicts(&sha(&landing.from)?, &sha(&landing.to)?)?;
+    let (from, to) = (sha(&landing.from)?, sha(&landing.to)?);
+    let untracked = ground.repo.untracked_in_the_way(&from, &to)?;
+    if !untracked.is_empty() {
+        return refuse(&format!(
+            "The work adds {}, and a file with that name is there already, which git does not \
+             know. Move it away first.",
+            untracked.join(", ")
+        ));
+    }
+    let in_the_way = ground.repo.conflicts(&from, &to)?;
     if !in_the_way.is_empty() {
         return refuse(&format!(
             "That work does not fit any more: {} was changed in the same place since it began.",
             in_the_way.join(", ")
         ));
     }
-    let change = bring_in(&ground.repo, trace, &landing, despite.as_deref())?;
-    store.append(Event::ChangeLanded {
-        task: trace.id,
-        attempt: landing.attempt,
-        change: change.as_str().to_owned(),
-        from: landing.from,
-        to: landing.to,
-        rungs: landing.rungs,
-        despite,
-    })?;
+    let words = match &parts[..] {
+        [_] => message(&trace.title, "", &landing, despite.as_deref()),
+        several => {
+            let mut list = String::new();
+            for (id, _) in several {
+                let _ = writeln!(list, "- {}", traced(&replay, *id)?.title);
+            }
+            let title = ops::mission_title(&log, ops::row(&store, trace.id)?.mission);
+            let title = title.unwrap_or(&trace.title);
+            message(title, &format!("\n{list}"), &landing, despite.as_deref())
+        }
+    };
+    let before = ground.repo.head()?;
+    let change = bring_in(&ground.repo, &words, &landing)?;
+    let recorded = store.append_all(parts.into_iter().map(|(task, Work { landing, despite })| {
+        Event::ChangeLanded {
+            task,
+            attempt: landing.attempt,
+            change: change.as_str().to_owned(),
+            from: landing.from,
+            to: landing.to,
+            rungs: landing.rungs,
+            despite,
+        }
+    }));
+    if let Err(e) = recorded {
+        // A commit that the log does not know would be made a second time.
+        ground.repo.take_back(&change, &before)?;
+        return Err(e.into());
+    }
     match state {
         TaskState::Accomplished { .. } => Ok(()),
         TaskState::Failed { .. } => {
@@ -499,6 +601,22 @@ pub(crate) fn accept(
     }
 }
 
+/// The operator said something about this work after it was done, and the crew
+/// has not gone on with it yet.
+fn sent_on(store: &Store, task: TaskId) -> Result<bool, AppError> {
+    let last = store.task_history(task)?.into_iter().rev().find(|l| {
+        matches!(
+            l.event,
+            Event::AttemptEnded { .. }
+                | Event::ControlRequested {
+                    control: Control::Redirect { .. } | Control::Resume,
+                    ..
+                }
+        )
+    });
+    Ok(last.is_some_and(|l| matches!(l.event, Event::ControlRequested { .. })))
+}
+
 /// The commit this task's work is in, once it was accepted.
 fn landed(trace: &TaskTrace) -> Option<&str> {
     trace
@@ -508,9 +626,9 @@ fn landed(trace: &TaskTrace) -> Option<&str> {
         .find_map(|a| a.landed.as_deref())
 }
 
-fn traced(replay: &Replay, task: i64) -> Result<&TaskTrace, AppError> {
+fn traced(replay: &Replay, task: TaskId) -> Result<&TaskTrace, AppError> {
     replay
-        .task(TaskId::at(Seq::new(task)))
+        .task(task)
         .ok_or_else(|| AppError::Refused("There is no such task.".to_owned()))
 }
 
@@ -686,16 +804,15 @@ fn sha(raw: &str) -> Result<Sha, AppError> {
 /// and W13 accepts that cost only because the trailer is machine-readable. A
 /// landing that dropped it would make the agent-authored share uncountable at
 /// exactly the moment it starts to matter.
-fn message(trace: &TaskTrace, landing: &Landing, despite: Option<&str>) -> String {
+fn message(title: &str, list: &str, landing: &Landing, despite: Option<&str>) -> String {
     let despite = despite.map_or_else(String::new, |why| {
         format!("Taken by the operator although not every check passed: {why}\n")
     });
     format!(
-        "{}\n\nMade by the abcc crew in {}: {} check(s) passed on {}.\n\
+        "{title}\n{list}\nMade by the abcc crew in {}: {} check(s) passed on {}.\n\
          Checkpoints {}..{}.\n{despite}\n\
          Co-authored-by: abcc <abcc@localhost>\n\
          Landed-by: {}\n",
-        trace.title,
         landing.attempt,
         landing.rungs,
         &landing.to[..7],
@@ -900,7 +1017,8 @@ mod tests {
     fn the_message_carries_a_machine_readable_authorship_trailer() {
         let t = trace_with(Vec::new());
         let msg = message(
-            &t,
+            &t.title,
+            "",
             &Landing {
                 attempt: AttemptId::at(Seq::new(10)),
                 from: A.to_owned(),

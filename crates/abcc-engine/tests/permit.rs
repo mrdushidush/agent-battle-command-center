@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use abcc_engine::control::{ControlPoint, Watch};
-use abcc_engine::permit::{Answer, Permit, is_known};
+use abcc_engine::permit::{Answer, Permit, goes_nowhere, is_known};
 use abcc_engine::provider::ToolCall;
 use abcc_engine::tools::TOOLS;
 use abcc_engine::{ToolResult, Tools, Workspace};
@@ -231,6 +231,39 @@ fn a_refused_command_does_not_run_and_the_model_is_told() {
     let result = run(dir.path(), &yes, "bash", command);
     assert_eq!(result.exit, Some(0), "{}", result.text);
     assert!(dir.path().join("made.txt").exists());
+}
+
+/// The model guesses where the repository is. Nobody has to be asked about a
+/// folder that is not there.
+#[test]
+fn a_command_that_goes_nowhere_is_sent_back_without_a_question() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let no = Arc::new(Says(Answer::Refused, Mutex::default()));
+    let result = run(
+        dir.path(),
+        &no,
+        "bash",
+        r#"{"command":"cd /home/nobody-here/repo && cargo test"}"#,
+    );
+    assert_eq!(*no.1.lock().expect("lock"), Vec::<String>::new());
+    assert!(
+        result.text.contains("leave the `cd` out"),
+        "{}",
+        result.text
+    );
+
+    for command in [
+        // what comes after these does run
+        "cd /home/nobody-here/repo; rm -rf x",
+        "cd /home/nobody-here/repo || rm -rf x",
+        "rm -rf x && cd /home/nobody-here/repo",
+        "cd /tmp/x && rm -rf y",
+        "cd x && rm -rf y",
+    ] {
+        assert_eq!(goes_nowhere(command), None, "{command}");
+    }
+    let here = format!("cd '{}' && rm -rf x", dir.path().display());
+    assert_eq!(goes_nowhere(&here), None);
 }
 
 #[test]

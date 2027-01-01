@@ -1,9 +1,10 @@
 import { type ReactNode, useEffect, useState } from 'react';
-import { isReady, isRunning, latest } from './log/campaign';
+import { isRunning, latest, results } from './log/campaign';
 import { connect, feedOf, useCampaign } from './log/store';
 import { Button, useOrder } from './ui/Button';
 import { Feed, Question } from './ui/Feed';
 import { ModelLine, ModelPanel, useModels } from './ui/Models';
+import { OrderBox, OrderPanel } from './ui/Order';
 import { ResultPanel } from './ui/Result';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
@@ -20,12 +21,14 @@ function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; c
 }
 
 export function App() {
-  const { tasks, about, live, trouble, status } = useCampaign();
+  const { tasks, orders, about, live, trouble, status } = useCampaign();
   const start = useOrder();
   const [list, setList] = useState(false);
   const [choosing, setChoosing] = useState(false);
   /** The task whose work is open to read */
   const [reading, setReading] = useState<number | null>(null);
+  /** Writing an order, or the order that is open. `newest`: the one that was just given, which has no number yet. */
+  const [ordering, setOrdering] = useState<'new' | 'newest' | number | null>(null);
   const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
@@ -34,7 +37,8 @@ export function App() {
   useEffect(() => connect(), []);
   const connected = live && !trouble;
   const { models, ask } = useModels(status, connected, choosing);
-  const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks || isReady(t)).length;
+  const ready = results(tasks);
+  const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks).length + ready.length + orders.filter((o) => o.state === 'asks' || o.state === 'planned' || o.state === 'failed').length;
   const running = tasks.find(isRunning);
   const waiting = tasks.filter((t) => t.state === 'queued').length;
   const held = latest(
@@ -47,7 +51,14 @@ export function App() {
     document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
   }, [running, needsYou]);
 
-  const ready = tasks.filter(isReady);
+  const order = ordering === 'newest' ? orders.at(-1) : orders.find((o) => o.id === ordering);
+  const planning = status.running ? orders.find((o) => o.state === 'planning') : undefined;
+  const unplanned = orders.filter((o) => o !== planning && (o.state === 'waiting' || o.state === 'planning')).length;
+  // its tasks are on the board, or it was dropped
+  useEffect(() => {
+    if (typeof ordering === 'number' && !order) setOrdering(null);
+    if (ordering === 'newest' && order) setOrdering(order.id);
+  }, [ordering, order]);
   const read = tasks.find((t) => t.id === reading && !isRunning(t) && t.state !== 'queued');
   // sent back, or taken up again: there is nothing to read until it is done
   useEffect(() => {
@@ -61,8 +72,14 @@ export function App() {
 
   const open = (id: number) => {
     look(id);
+    setOrdering(null);
     setReading(id);
   };
+  const turnTo = (id: 'new' | number) => {
+    setReading(null);
+    setOrdering(id);
+  };
+  const large = read || order || ordering === 'new';
   const nextReady = ready.findLast((t) => t.id !== reading);
 
   return (
@@ -86,15 +103,20 @@ export function App() {
         <p role="status" className="glass px-3 py-1.5 text-rose-300 empty:hidden">
           {trouble ?? status.trouble ?? (live ? '' : 'Reading the log…')}
         </p>
+        {connected && ordering !== 'new' && (
+          <button type="button" onClick={() => turnTo('new')} className="glass cursor-pointer border-amber-300/40! px-3 py-2 text-left text-sm text-amber-100 hover:bg-amber-300/15">
+            Give an order
+          </button>
+        )}
         {connected && <ModelLine models={models} status={status} open={choosing} onOpen={() => setChoosing((o) => !o)} />}
         {connected && (
           <div className="glass space-y-1 px-3 py-2 empty:hidden">
             {status.running
-              ? !running && !status.loading && <p className="text-amber-200">Getting the model ready…</p>
-              : (waiting > 0 || running) && (
+              ? !running && !planning && !status.loading && <p className="text-amber-200">Getting the model ready…</p>
+              : (waiting > 0 || running || unplanned > 0) && (
                   <div className="flex items-center justify-between gap-2">
                     <span>
-                      {waiting === 0 ? 'A task was cut off' : waiting === 1 ? '1 task waits' : `${waiting} tasks wait`}
+                      {waiting > 1 ? `${waiting} tasks wait` : waiting === 1 ? '1 task waits' : running ? 'A task was cut off' : unplanned > 1 ? `${unplanned} orders wait` : '1 order waits'}
                     </span>
                     <Button strong disabled={start.busy || status.loading !== null} onClick={() => void start.press({ order: 'start' })}>
                       Start
@@ -111,6 +133,18 @@ export function App() {
                 </Button>
               </div>
             )}
+            {orders
+              .filter((o) => o !== order && (o === planning || o.state === 'asks' || o.state === 'planned' || o.state === 'failed'))
+              .map((o) => (
+                <div key={o.id} className="flex items-center justify-between gap-2">
+                  <span className={`min-w-0 truncate ${o === planning ? '' : 'text-amber-200'}`} title={o.title}>
+                    {o === planning ? 'The CTO plans' : o.state === 'asks' ? 'The CTO asks' : o.state === 'planned' ? 'The plan is ready' : 'No plan'}: {o.title}
+                  </span>
+                  <Button strong={o !== planning} onClick={() => turnTo(o.id)}>
+                    {o.state === 'asks' ? 'Answer' : 'Look'}
+                  </Button>
+                </div>
+              ))}
             {ready.length > 0 && !read && (
               <div className="flex items-center justify-between gap-2">
                 <span>{ready.length === 1 ? '1 result to look at' : `${ready.length} results to look at`}</span>
@@ -127,8 +161,10 @@ export function App() {
         {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
         {feed && shown && !choosing && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
       </div>
+      {ordering === 'new' && connected && <OrderBox onGiven={(plan) => setOrdering(plan ? 'newest' : null)} onClose={() => setOrdering(null)} />}
+      {order && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
       {read && <ResultPanel key={read.id} task={read} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
-      <div hidden={!!read} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">
+      <div hidden={!!large} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">
         <nav className="flex gap-2" aria-label="View">
           <Switch on={feed} onClick={toggleFeed}>
             Feed

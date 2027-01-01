@@ -102,7 +102,7 @@ use abcc_engine::provider::Provider;
 use abcc_engine::tools::Tier;
 use abcc_engine::turn::Limits;
 use abcc_engine::workspace::Toolchain;
-use abcc_store::{Store, StoreError};
+use abcc_store::{Base, Store, StoreError};
 use abcc_vcs::Repo;
 
 use std::path::PathBuf;
@@ -415,7 +415,12 @@ impl<'a> Fleet<'a> {
             );
         }
 
-        if let Some(row) = rows.iter().find(|row| row.state == TaskState::Queued) {
+        for row in rows.iter().filter(|row| row.state == TaskState::Queued) {
+            // One of several that were ordered together, and the one before it is
+            // not done. That one may need the operator, so others go first.
+            if let Base::Waits(_) = self.store.base(row.id)? {
+                continue;
+            }
             // The cause is derived, never chosen: a task with attempts behind it
             // is being retried, and one without is fresh. There is no third
             // answer here — `Edit` and `Rescope` reach the log through the

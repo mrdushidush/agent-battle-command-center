@@ -75,12 +75,13 @@ use abcc_engine::tools::Tier;
 use abcc_engine::turn::{Limits, NoTools, PhaseEnded, PhaseReport, Tools, TurnLoop};
 use abcc_engine::workspace::{Toolchain, Workspace};
 use abcc_gate::{Gate, Measured, Rung, judge};
-use abcc_store::{Applied, Store, StoreError, TaskRow};
+use abcc_store::{Applied, Base, Store, StoreError, TaskRow};
 use abcc_vcs::{Repo, Sha, VcsError, Worktree, checkpoint_ref};
 
 pub mod brief;
 pub mod chat;
 pub mod journal;
+pub mod plan;
 
 pub use chat::{Operator, Said};
 pub use journal::StoreJournal;
@@ -105,6 +106,8 @@ pub enum DriveError {
     },
     #[error("no task {0} in the projection")]
     NoSuchTask(TaskId),
+    #[error("{0} left no work to start from")]
+    NothingLeft(TaskId),
     #[error("{command} was refused: {refusal}")]
     Refused {
         command: &'static str,
@@ -723,7 +726,10 @@ impl<'a> Driver<'a> {
             let began = self.began(row.id, cause, &forked.at, false)?;
             (forked.at, measured_from, began)
         } else {
-            let taken = self.checkpoint(row, "before")?;
+            let taken = match self.store.base(row.id)? {
+                Base::Work(before) => self.stand_on(row, before)?,
+                Base::Checkout | Base::Waits(_) => self.checkpoint(row, "before")?,
+            };
             let sha = taken.sha.clone();
             (taken, sha.clone(), sha)
         };
@@ -766,6 +772,27 @@ impl<'a> Driver<'a> {
             worktree,
             workspace,
             watch,
+        })
+    }
+
+    /// Start from what the task before this one left. It is taken down as a
+    /// checkpoint of this task, so that its own history says where it began.
+    fn stand_on(&mut self, row: &TaskRow, before: TaskId) -> Result<Kept> {
+        let history = self.store.task_history(before)?;
+        let sha = last_checkpoint(&history)
+            .and_then(|at| resolve(&history, at))
+            .ok_or(DriveError::NothingLeft(before))?
+            .sha;
+        let git_ref = checkpoint_ref(&row.mission.to_string(), self.store.head()?.get());
+        self.repo.hold(&git_ref, &sha)?;
+        let logged = self.store.append(Event::CheckpointTaken {
+            task: row.id,
+            sha: sha.to_string(),
+            git_ref,
+        })?;
+        Ok(Kept {
+            id: CheckpointId::at(logged.seq),
+            sha,
         })
     }
 

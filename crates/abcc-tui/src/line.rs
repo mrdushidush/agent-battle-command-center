@@ -73,6 +73,32 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
         Event::MissionPhaseEntered { mission, phase } => {
             format!("{mission} · {}", theme.mission_phase(*phase))
         }
+        Event::OrderGiven { mission, text } => format!("{mission} ordered · {}", clip(text)),
+        Event::PlanAsked { mission, questions } => {
+            let asks = questions.iter().map(|q| q.text.as_str());
+            format!(
+                "{mission} asks · {}",
+                clip(&asks.collect::<Vec<_>>().join(" "))
+            )
+        }
+        Event::PlanReplied { mission, text } => format!("{mission} answered · {}", clip(text)),
+        Event::PlanMade { mission, tasks, .. } => {
+            let titles = tasks.iter().map(|t| t.title.as_str());
+            format!(
+                "{mission} planned · {} task(s) · {}",
+                tasks.len(),
+                clip(&titles.collect::<Vec<_>>().join("; "))
+            )
+        }
+        Event::PlanFailed { mission, why } => format!("{mission} has no plan · {}", clip(why)),
+        Event::OrderClosed { mission, begun } => format!(
+            "{mission} {}",
+            if *begun {
+                "agreed, its tasks are on the board"
+            } else {
+                "dropped"
+            }
+        ),
         Event::TaskTransitioned {
             command, from, to, ..
         } => format!(

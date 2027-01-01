@@ -52,6 +52,33 @@ pub fn is_known(command: &str, root: &Path) -> bool {
     !parts.is_empty()
 }
 
+/// The folder that `command` goes to first, if there is no such folder:
+/// `cd /home/user/repo && cargo test`, which a model writes out of habit.
+///
+/// Nothing behind the `&&` can run then, so there is nothing to ask about.
+#[must_use]
+pub fn goes_nowhere(command: &str) -> Option<String> {
+    let (first, _) = command.split_once("&&")?;
+    let [words] = &split(first)?[..] else {
+        return None;
+    };
+    let [cd, folder] = &words[..] else {
+        return None;
+    };
+    let path = plain(folder);
+    // These are there for git's bash on Windows, and Rust does not see them.
+    let of_the_shell = ["/tmp", "/usr", "/bin", "/etc", "/dev", "/proc", "/mingw64"]
+        .iter()
+        .any(|own| path.starts_with(own));
+    let whole = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
+    (cd == "cd"
+        && whole
+        && !of_the_shell
+        && !Path::new(&path).exists()
+        && !Path::new(folder).exists())
+    .then(|| folder.clone())
+}
+
 /// The simple commands of a shell line, each as its words, or `None` for
 /// anything this does not read with certainty: substitutions, variables,
 /// redirections to files, groups, background jobs, an open quote.

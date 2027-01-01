@@ -14,7 +14,7 @@ export const battle = new Battle();
 if (import.meta.env.DEV) Object.assign(globalThis, { battle });
 
 /** A local model and these pictures share one graphics card, and the model comes first */
-export const isModelBusy = (s: Snapshot) => s.tasks.some(isRunning);
+export const isModelBusy = (s: Snapshot) => s.tasks.some(isRunning) || (s.status.running && s.orders.some((o) => o.state === 'planning'));
 
 /** Code from the past is on the wall at once; only new code is fired letter by letter */
 function write({ task, file, text }: Written) {

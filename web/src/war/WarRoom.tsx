@@ -21,6 +21,7 @@ const FRAME_GAP = { full: 12, saver: 31 };
 export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task: number | null) => void }) {
   const campaign = useCampaign();
   const tasks = campaign.tasks.map(warTask);
+  const planning = campaign.status.running ? campaign.orders.find((o) => o.state === 'planning') : undefined;
 
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
@@ -230,6 +231,7 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
           {CREW.map((agent) => {
             const task = tasks.find((t) => t.agentId === agent.id && isActive(t));
             const slot = slotOf(task);
+            const plans = agent.kind === 'cto' ? planning : undefined;
             return (
               <li key={agent.id}>
                 <button
@@ -240,8 +242,8 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
                 >
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: SQUAD_CSS[agent.id] }} />
                   <span className="shrink-0 text-gray-100">{agent.name}</span>
-                  <span className="truncate" style={{ color: task ? phaseLook[task.phase].colour : '#7d8b94' }}>
-                    {task ? task.title : 'at the base'}
+                  <span className="truncate" style={{ color: task ? phaseLook[task.phase].colour : plans ? phaseLook.fighting.colour : '#7d8b94' }}>
+                    {task ? task.title : plans ? `plans: ${plans.title}` : 'at the base'}
                   </span>
                 </button>
               </li>

@@ -34,11 +34,13 @@ use std::thread;
 use abcc_core::event::Event;
 use abcc_core::run::Mode;
 use abcc_core::task::TaskState;
-use abcc_engine::control::InFlight;
+use abcc_drive::plan::Planner;
+use abcc_engine::control::{ControlPoint, InFlight};
 use abcc_engine::openai::OpenAiCompat;
 use abcc_engine::permit::Permit;
 use abcc_engine::provider::Provider;
 use abcc_engine::tools::Tier;
+use abcc_engine::turn::Limits;
 use abcc_fleet::{Fleet, Grounded, Sortie, StandDown, budget};
 use abcc_store::Store;
 use abcc_web::Live;
@@ -137,6 +139,51 @@ pub(crate) fn prepare(
     Ok(Ready { store, model })
 }
 
+fn provider(args: &cli::Run, live: Option<Arc<Live>>) -> Result<Box<dyn Provider>, AppError> {
+    let mut plain = OpenAiCompat::new(&ops::base_url(args.base_url.as_deref()))?;
+    if let Some(key) = ops::api_key() {
+        plain = plain.with_api_key(key);
+    }
+    Ok(match live {
+        Some(live) => Box::new(Tap {
+            inner: plain,
+            live,
+            secrets: ops::secrets(),
+        }),
+        None => Box::new(plain),
+    })
+}
+
+fn limits(args: &cli::Run, evict_window: Option<usize>) -> Limits {
+    Limits {
+        evict_window,
+        ..run::limits_for(args)
+    }
+}
+
+/// Have the CTO make tasks of an order. They wait for the operator's yes.
+pub(crate) fn plan(
+    ground: &ops::Ground,
+    args: &cli::Run,
+    ready: &mut Ready,
+    live: Arc<Live>,
+    order: &abcc_core::order::Order,
+    control: &mut ControlPoint,
+) -> Result<(), AppError> {
+    let provider = provider(args, Some(live))?;
+    Planner {
+        store: &mut ready.store,
+        repo: &ground.repo,
+        provider: provider.as_ref(),
+        model: ready.model.model.clone(),
+        worktrees: &ground.home.worktrees(),
+        limits: limits(args, ready.model.evict_window),
+        secrets: ops::secrets(),
+    }
+    .plan(order, control)?;
+    Ok(())
+}
+
 pub(crate) fn fly(
     ground: &ops::Ground,
     args: &cli::Run,
@@ -144,18 +191,7 @@ pub(crate) fn fly(
     edge: Edge,
 ) -> Result<Sortie, AppError> {
     let Ready { mut store, model } = ready;
-    let mut plain = OpenAiCompat::new(&ops::base_url(args.base_url.as_deref()))?;
-    if let Some(key) = ops::api_key() {
-        plain = plain.with_api_key(key);
-    }
-    let provider: Box<dyn Provider> = match edge.live {
-        Some(live) => Box::new(Tap {
-            inner: plain,
-            live,
-            secrets: ops::secrets(),
-        }),
-        None => Box::new(plain),
-    };
+    let provider = provider(args, edge.live)?;
 
     let mut fleet = Fleet::new(
         &mut store,
@@ -164,10 +200,7 @@ pub(crate) fn fly(
         model.model,
         ground.home.worktrees(),
     )
-    .limits(abcc_engine::turn::Limits {
-        evict_window: model.evict_window,
-        ..run::limits_for(args)
-    })
+    .limits(limits(args, model.evict_window))
     .secrets(ops::secrets())
     .in_flight(edge.in_flight)
     .stand_down(edge.stand_down);

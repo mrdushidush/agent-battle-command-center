@@ -1,9 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { type TaskView, isReady } from '../log/campaign';
 import { CHECK, testCount } from '../log/feed';
 import { askResult } from '../log/follow';
+import { useCampaign } from '../log/store';
 import { type DiffLine, type FileDiff, type Result, readPatch } from '../log/result';
 import { Button, useOrder } from './Button';
+import { Panel } from './Order';
 import { Words } from './Words';
 
 const LOOK: Record<DiffLine['sign'], string> = {
@@ -74,7 +76,7 @@ function Checks({ checks }: { checks: Result['checks'] }) {
 }
 
 /** What the operator can do with the work */
-function Verdict({ task, result, onDone, onNext }: { task: TaskView; result: Result; onDone: () => Promise<void>; onNext: (() => void) | undefined }) {
+function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; result: Result; onDone: () => Promise<void>; onNext: (() => void) | undefined; onClose: () => void }) {
   const { busy, trouble, press } = useOrder();
   const [asking, setAsking] = useState<'back' | 'away' | 'anyway' | null>(null);
   const nothing = !result.patch.trim();
@@ -99,6 +101,7 @@ function Verdict({ task, result, onDone, onNext }: { task: TaskView; result: Res
     );
   }
   if (over) return <p className="text-gray-400">{task.state === 'commandeered' ? 'You took this task over in a terminal.' : 'This task was ended. Its work is not used.'}</p>;
+  if (result.built_on) return <p className="text-gray-400">A later task of this order was built on this work. Decide on that one, and this one goes with it.</p>;
   if (asking === 'back') {
     return (
       <Words
@@ -106,7 +109,7 @@ function Verdict({ task, result, onDone, onNext }: { task: TaskView; result: Res
         busy={busy}
         trouble={trouble}
         onCancel={() => setAsking(null)}
-        onSend={(prompt) => void press({ order: 'redirect', task: task.id, prompt })}
+        onSend={(prompt) => void press({ order: 'redirect', task: task.id, prompt }).then((done) => done && onClose())}
       />
     );
   }
@@ -115,10 +118,10 @@ function Verdict({ task, result, onDone, onNext }: { task: TaskView; result: Res
     return (
       <div className="space-y-2">
         <p className="text-gray-100">
-          {away ? 'Throw this work away? The task ends, and nothing of it gets into your repository.' : `Not every check passed: ${result.despite}. Take it all the same? The commit will say so.`}
+          {away ? `Throw this work away? ${result.parts.length > 1 ? `All ${result.parts.length} tasks end` : 'The task ends'}, and nothing of it gets into your repository.` : `Not every check passed: ${result.despite}. Take it all the same? The commit will say so.`}
         </p>
         <div className="flex gap-2">
-          <Button strong disabled={busy} onClick={() => void (away ? press({ order: 'stop', task: task.id }).then(onDone) : accept(true))}>
+          <Button strong disabled={busy} onClick={() => void (away ? press({ order: 'discard', task: task.id }).then(onDone) : accept(true))}>
             {away ? 'Throw it away' : 'Take it'}
           </Button>
           <Button onClick={() => setAsking(null)}>{away ? 'Keep it' : 'Cancel'}</Button>
@@ -136,6 +139,8 @@ function Verdict({ task, result, onDone, onNext }: { task: TaskView; result: Res
     ? `It does not fit ${result.branch ? `on ${result.branch}` : ''} any more: ${result.in_the_way.join(', ')} was changed in the same place since the crew began. They can do it again, on what is there now.`
     : !result.branch
     ? 'Your repository is on no branch, so a commit would get lost. Check out a branch first.'
+    : result.untracked.length > 0
+      ? `The work adds ${result.untracked.join(', ')}, and a file with that name is there already, which git does not know. Move it away first.`
     : !result.clean
       ? 'Your repository has changes that are not committed. Commit them or put them aside first, so that nothing gets mixed.'
       : null;
@@ -179,43 +184,47 @@ function Verdict({ task, result, onDone, onNext }: { task: TaskView; result: Res
 /** What the crew changed, what the checks said, and what is to happen with it */
 export function ResultPanel({ task, onClose, onNext }: { task: TaskView; onClose: () => void; onNext: (() => void) | undefined }) {
   const [result, setResult] = useState<Result | string | null>(null);
-  const box = useRef<HTMLElement>(null);
+  const { tasks, missions } = useCampaign();
+  const mission = missions.get(task.mission) ?? task.title;
   const ask = useCallback(async () => setResult(await askResult(task.id)), [task.id]);
   useEffect(() => {
     void ask();
   }, [ask, task]);
-  const waits = typeof result === 'object' && result !== null && !result.accepted && (!result.clean || !result.branch);
+  const waits = typeof result === 'object' && result !== null && !result.accepted && (!result.clean || !result.branch || result.untracked.length > 0);
   // somebody commits in another window, and the button comes back by itself
   useEffect(() => {
     if (!waits) return;
     const timer = setInterval(() => document.hidden || void ask(), 3000);
     return () => clearInterval(timer);
   }, [waits, ask]);
-  useEffect(() => box.current?.focus(), [task.id]);
   const patch = typeof result === 'object' ? (result?.patch ?? '') : '';
   const files = useMemo(() => readPatch(patch), [patch]);
   const sum = (what: 'added' | 'removed') => files.reduce((all, f) => all + f[what], 0);
 
+  const parts = typeof result === 'object' && result && result.parts.length > 1 ? result.parts : [];
+  const names = new Map(tasks.map((t) => [t.id, t.title]));
   return (
-    <section
-      ref={box}
-      tabIndex={-1}
-      aria-label="Result"
-      onKeyDown={(e) => e.key === 'Escape' && onClose()}
-      className="glass absolute bottom-3 left-[23.25rem] right-3 top-3 z-10 flex max-w-6xl flex-col bg-[rgb(7_9_11/0.93)] outline-none 2xl:left-[25.25rem]"
+    <Panel
+      label="Result"
+      title={isReady(task) ? 'The crew is done. Is this what you wanted?' : task.landed ? 'What was accepted' : 'The work so far'}
+      subject={parts.length > 0 ? mission : task.title}
+      hint={task.prompt}
+      onClose={onClose}
     >
-      <header className="shrink-0 space-y-3 border-b border-white/10 p-3">
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-amber-200">{isReady(task) ? 'The crew is done. Is this what you wanted?' : task.landed ? 'What was accepted' : 'The work so far'}</h2>
-            <p className="line-clamp-2 text-sm text-gray-100" title={task.prompt}>
-              {task.title}
-            </p>
-          </div>
-          <Button onClick={onClose}>Close</Button>
+      {typeof result === 'object' && result && (
+        <div className="shrink-0 space-y-3 border-b border-white/10 p-3">
+          {parts.length > 0 && (
+            <ol className="text-gray-200">
+              {parts.map((id, i) => (
+                <li key={id}>
+                  {i + 1}. {names.get(id) ?? 'An older task'}
+                </li>
+              ))}
+            </ol>
+          )}
+          <Checks checks={result.checks} />
         </div>
-        {typeof result === 'object' && result && <Checks checks={result.checks} />}
-      </header>
+      )}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {result === null && <p>Reading the work…</p>}
         {typeof result === 'string' && <p className="text-amber-200">{result}</p>}
@@ -236,9 +245,9 @@ export function ResultPanel({ task, onClose, onNext }: { task: TaskView; onClose
       </div>
       {typeof result === 'object' && result && (
         <footer className="shrink-0 border-t border-white/10 p-3">
-          <Verdict key={`${task.id} ${result.attempt}`} task={task} result={result} onDone={ask} onNext={onNext} />
+          <Verdict key={`${task.id} ${result.attempt}`} task={task} result={result} onDone={ask} onNext={onNext} onClose={onClose} />
         </footer>
       )}
-    </section>
+    </Panel>
   );
 }

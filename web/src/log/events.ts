@@ -6,7 +6,7 @@
 export type TaskState =
   | { state: 'queued' }
   | { state: 'deployed' | 'engaged' | 'awaiting_orders' | 'holding' | 'commandeered' | 'accomplished' | 'failed' }
-  | { state: 'aborted'; reason: { reason: string } };
+  | { state: 'aborted'; reason: { reason: string; by?: number | string } };
 
 export type AttemptPhase = 'localize' | 'change' | 'measure' | 'judge' | 'veto';
 
@@ -18,10 +18,31 @@ export type AttemptOutcome = { outcome: string; rung?: string; detail?: string; 
 
 export type Control = { control: 'pause' | 'halt' | 'kill' | 'resume' } | { control: 'redirect'; prompt: string };
 
+/** Something the CTO wants to know, with answers to pick from */
+export interface Question {
+  text: string;
+  suggestions: readonly string[];
+}
+
+/** A task that waits for a yes. The Rust side is `crates/abcc-core/src/order.rs`. */
+export interface Planned {
+  title: string;
+  prompt: string;
+  level: number;
+}
+
 export type Event =
   | { kind: 'mission_created'; title: string }
   | { kind: 'task_created'; mission: number; title: string; prompt: string }
   | { kind: 'task_rated'; task: number; level: number; by: string }
+  | { kind: 'task_depends_on'; task: number; on: number }
+  | { kind: 'mission_phase_entered'; mission: number; phase: string }
+  | { kind: 'order_given'; mission: number; text: string }
+  | { kind: 'plan_asked'; mission: number; questions: Question[] }
+  | { kind: 'plan_replied'; mission: number; text: string }
+  | { kind: 'plan_made'; mission: number; summary: string; tasks: Planned[] }
+  | { kind: 'plan_failed'; mission: number; why: string }
+  | { kind: 'order_closed'; mission: number; begun: boolean }
   | { kind: 'task_transitioned'; task: number; from?: { state: string }; to: TaskState }
   | { kind: 'attempt_started'; task: number }
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
@@ -83,7 +104,11 @@ export type Order =
   | { order: 'redirect'; task: number; prompt: string }
   | { order: 'answer'; asked: number; allowed: boolean }
   | { order: 'accept'; task: number; attempt: number; unchecked?: boolean }
-  | { order: 'again'; task: number }
+  | { order: 'again' | 'discard'; task: number }
+  | { order: 'give'; text: string; plan: boolean }
+  | { order: 'reply'; mission: number; text: string }
+  | { order: 'begin'; mission: number; without?: number[] }
+  | { order: 'whole' | 'drop'; mission: number }
   | { order: 'load'; model: string }
   | { order: 'unload' }
   | { order: 'settings'; model: string; settings: Settings };

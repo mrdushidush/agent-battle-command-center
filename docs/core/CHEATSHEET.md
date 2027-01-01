@@ -91,6 +91,15 @@ On the page of `abcc serve`, press **Look**: it shows the diff and the checks.
 **Accept** is the same as `abcc land`, **Send back** gives the crew your words and
 lets them go on, **Throw away** ends the task.
 
+## An order that is more than one task
+
+On the page of `abcc serve`, press **Give an order** and write what you want in
+your own words. **Make a plan** has the CTO read the repository. It may ask you a
+few questions, once, and then it shows the tasks. You start them, leave some out,
+ask for another plan, or drop the order. They run one after the other, each on
+the work of the one before it, and you accept all of it as one commit. For
+something small, **Do it right away** puts one task on the board without a plan.
+
 ## Three commands for looking
 
 * `abcc replay t42` — one task, after the fact. Start here, always.

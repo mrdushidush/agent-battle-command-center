@@ -70,6 +70,8 @@ function step(tool: string, output: string, ok: boolean | null, ran: boolean): S
   if (list) return { text: `Looked into ${list[2] === '.' ? 'the project' : list[2]}`, more: more || first, quiet: true };
   const wrote = /^(edited|created|replaced) (.+?)(?:: | \(\d)/.exec(first);
   if (wrote) return { text: `${wrote[1] === 'created' ? 'Wrote' : 'Changed'} ${wrote[2]}`, more: more.replace(/^lines \d+-\d+ now read:\n/, '') };
+  if (first.startsWith('abcc: duplicate tool result')) return { text: 'Looked at the same thing again', more: '', quiet: true };
+  if (/^(?:bash: )?there is no folder /.test(first)) return { text: 'Looked for a folder that is not there', more: output, quiet: true };
   const missed = /^(?:edit_file|write_file|apply_patch): (?:([^:\s]+): )?/.exec(first);
   if (missed && !ran) return { text: `The change${missed[1] ? ` to ${missed[1]}` : ''} did not fit. It tries again.`, more: output };
   const command = /^\$ (.+)$/.exec(first)?.[1];
@@ -91,6 +93,9 @@ function said(text: string): string {
   }
   return text.trim();
 }
+
+/** The CTO answers in a fixed form as well */
+const isPlan = (text: string) => /^\s*\{\s*"(questions|summary)"/.test(text);
 
 /** A report can be long. Its beginning is enough in the feed, the rest is behind a click. */
 const SHORT = 180;
@@ -122,6 +127,24 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
     case 'attempt_started':
       if (tries > 1) add('part', `Try ${tries}`);
       break;
+    case 'mission_phase_entered':
+      if (event.phase === 'plan') add('part', 'CTO reads the repository');
+      break;
+    case 'order_given':
+      add('you', `You ordered: ${event.text}`);
+      break;
+    case 'plan_asked':
+      add('ask', event.questions.map((q) => q.text).join('\n'));
+      break;
+    case 'plan_replied':
+      add('you', event.text ? `You said: ${event.text}` : 'You let it try again');
+      break;
+    case 'plan_made':
+      add('end', `The plan: ${event.tasks.length === 1 ? '1 task' : `${event.tasks.length} tasks`}`, event.tasks.map((t, i) => `${i + 1}. ${t.title}`).join('\n'), true);
+      break;
+    case 'plan_failed':
+      add('end', 'There is no plan', event.why, false);
+      break;
     case 'attempt_phase_entered':
       add('part', PART[event.phase]);
       break;
@@ -137,7 +160,8 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       else if (event.finish.finish === 'truncated') add('say', 'The model broke off in the middle.');
       break;
     case 'claim_recorded':
-      if (event.claim.text.trim()) {
+      // a plan is an event of its own
+      if (event.claim.text.trim() && !isPlan(event.claim.text)) {
         const { text, more } = report(said(event.claim.text));
         add('say', text, more);
       }

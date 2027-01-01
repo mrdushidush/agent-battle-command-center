@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { latest, newCampaign, take } from '../src/log/campaign';
+import { latest, newCampaign, results, take } from '../src/log/campaign';
 import type { Event, Logged } from '../src/log/events';
 import { currentVoice, hear, join, takeAll } from '../src/log/store';
-import { doingText } from '../src/ui/Feed';
+import { answersText } from '../src/ui/Order';
+import { doingText } from '../src/ui/Story';
 import { taskPhase } from '../src/war/board';
 import { nextToRead, readingTime, sentences } from '../src/log/sentences';
 import realRun from './real-run.json';
@@ -223,4 +224,45 @@ describe('the words of the model', () => {
     expect(readingTime('a'.repeat(100))).toBeGreaterThan(4000);
     expect(readingTime('a'.repeat(900))).toBe(7000);
   });
+});
+
+it('follows an order from the first words to its tasks', () => {
+  const plan = { kind: 'plan_made', mission: 1, summary: 'Two parts.', tasks: [{ title: 'one', prompt: 'a', level: 2 }, { title: 'two', prompt: 'b', level: 3 }] } as Event;
+  const events: Event[] = [
+    { kind: 'mission_created', title: 'More' },
+    { kind: 'order_given', mission: 1, text: 'More, please' },
+    { kind: 'mission_phase_entered', mission: 1, phase: 'plan' },
+    { kind: 'claim_recorded', attempt: 1, claim: { by: 'Engineering', text: 'There is one file.' } },
+    { kind: 'claim_recorded', attempt: 1, claim: { by: 'Engineering', text: '{"questions": [{"question": "Which?"}]}' } },
+    { kind: 'plan_asked', mission: 1, questions: [{ text: 'Which?', suggestions: ['this'] }] },
+    { kind: 'plan_replied', mission: 1, text: 'Which?\nthis' },
+    plan,
+  ];
+  const at = (n: number) => fold(log(...events.slice(0, n))).orders.get(1)?.state;
+  expect([2, 3, 6, 7, 8].map(at)).toEqual(['waiting', 'planning', 'asks', 'waiting', 'planned']);
+  const planned = fold(log(...events));
+  expect(planned.orders.get(1)).toMatchObject({ title: 'More', summary: 'Two parts.', plan: [{ title: 'one' }, { title: 'two' }] });
+  expect(planned.feeds.get(1)?.map((l) => l.text)).toEqual(['You ordered: More, please', 'CTO reads the repository', 'There is one file.', 'Which?', 'You said: Which?\nthis', 'The plan: 2 tasks']);
+  // dropped while the plan was still being written: what comes after that changes nothing
+  expect(fold(log(...events.slice(0, 3), { kind: 'order_closed', mission: 1, begun: false }, plan)).orders.get(1)?.state).toBe('closed');
+});
+
+it('shows the work of an order when the last of it is done', () => {
+  const won = (task: number) => ({ kind: 'task_transitioned', task, to: { state: 'accomplished' } }) as Event;
+  const task = { kind: 'task_created', mission: 1, title: 't', prompt: 'p' } as Event;
+  const after = { kind: 'task_depends_on', task: 2, on: 1 } as Event;
+  const ready = (...events: Event[]) => results([...fold(log(task, task, after, ...events)).tasks.values()]).map((t) => t.id);
+  expect(ready(won(1))).toEqual([]);
+  expect(ready(won(1), won(2))).toEqual([2]);
+  const third = [task, { kind: 'task_depends_on', task: 3, on: 2 } as Event];
+  const [created3, edge] = third;
+  const campaign = fold(log(task, task, created3, after, edge, won(1), { kind: 'task_transitioned', task: 2, to: { state: 'aborted', reason: { reason: 'operator' } } }));
+  expect(results([...campaign.tasks.values()])).toEqual([]);
+  // went on without the second one
+  expect(ready(won(1), { kind: 'task_transitioned', task: 2, to: { state: 'aborted', reason: { reason: 'operator' } } })).toEqual([1]);
+});
+
+it('sends each answer with its question', () => {
+  const questions = ['Colour?', 'Size?'].map((text) => ({ text, suggestions: [] }));
+  expect(answersText(questions, [' red '])).toBe('Colour?\nred\n\nSize?\nYou decide.');
 });

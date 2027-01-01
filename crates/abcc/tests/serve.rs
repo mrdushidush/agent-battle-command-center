@@ -18,10 +18,10 @@ use abcc::cli::{Command, Invocation, Run};
 use abcc_core::attempt::{AttemptOutcome, Cause};
 use abcc_core::event::{Control, Event};
 use abcc_core::outcome::{Measurement, Outcome};
-use abcc_core::seq::{AttemptId, CheckpointId, PromptId, Seq, TaskId, UnitId};
+use abcc_core::seq::{AttemptId, CheckpointId, MissionId, PromptId, Seq, TaskId, UnitId};
 use abcc_core::task::{AbortReason, Command as Step, TaskState};
-use abcc_store::Store;
-use abcc_vcs::{Repo, checkpoint_ref};
+use abcc_store::{Base, Store};
+use abcc_vcs::{Repo, Sha, checkpoint_ref};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 
@@ -42,6 +42,9 @@ enum Mood {
     Idles,
     /// Runs this command as soon as it may, and is done after it.
     Runs(&'static str),
+    /// A CTO with three tasks in mind, that asks first when it is told to.
+    /// Everybody else is slow and does nothing.
+    Plans,
 }
 
 struct Brain {
@@ -223,7 +226,18 @@ impl Brain {
             Mood::Runs(command) if has("bash") && !answered => {
                 call(socket, "bash", &json!({ "command": command }))
             }
-            Mood::Looks | Mood::Idles | Mood::Runs(_) => {
+            Mood::Plans if !asked["response_format"].is_null() => {
+                chunk(
+                    socket,
+                    &json!({"content": planned(asked).to_string()}),
+                    None,
+                )?;
+                chunk(socket, &json!({}), Some("stop"))
+            }
+            Mood::Looks | Mood::Idles | Mood::Runs(_) | Mood::Plans => {
+                if matches!(self.mood, Mood::Plans) {
+                    thread::sleep(Duration::from_millis(150));
+                }
                 chunk(socket, &json!({"content": "Done."}), None)?;
                 chunk(socket, &json!({}), Some("stop"))
             }
@@ -238,6 +252,18 @@ impl Brain {
     fn was_told(&self, words: &str) -> bool {
         self.asked().iter().any(|a| a.to_string().contains(words))
     }
+}
+
+/// What a CTO answers when it is asked for a plan.
+fn planned(asked: &Value) -> Value {
+    let text = asked.to_string();
+    if text.contains("plan_or_questions") && text.contains("ASK ME") {
+        let question = json!({"question": "Which one?", "suggestions": ["this", "that"]});
+        return json!({"questions": [question], "summary": "", "tasks": []});
+    }
+    let task =
+        |n: i32| json!({"title": format!("part {n}"), "what": format!("do {n}"), "level": n});
+    json!({"questions": [], "summary": "Three parts.", "tasks": [task(1), task(2), task(3)]})
 }
 
 fn plain(socket: &TcpStream, body: &Value) -> io::Result<()> {
@@ -973,8 +999,22 @@ fn worked_on(page: &Page, tests: i32) -> (TaskId, i64) {
 
 fn added(page: &Page, line: &str, tests: i32) -> (TaskId, i64) {
     let task = page.task("add a line");
+    let text = format!("one\n{line}\n");
+    let attempt = left(page, task, None, ("notes.txt", &text), tests);
+    (task, attempt)
+}
+
+/// The same for a task that is there, which may have started from another's work.
+fn left(
+    page: &Page,
+    task: TaskId,
+    on: Option<TaskId>,
+    (file, text): (&str, &str),
+    tests: i32,
+) -> i64 {
     let root = page.root();
     let repo = Repo::open(&root).expect("repo");
+    let head = repo.head().expect("head");
     let mut store = page.log();
     let snap = |store: &mut Store, name: &str| {
         let git_ref = checkpoint_ref(name, task.born().get());
@@ -985,9 +1025,22 @@ fn added(page: &Page, line: &str, tests: i32) -> (TaskId, i64) {
             sha: sha_text.clone(),
             git_ref,
         };
-        (sha, store.append(event).expect("append").seq, sha_text)
+        (store.append(event).expect("append").seq, sha_text)
     };
-    let (before, opened, _) = snap(&mut store, "before");
+    let opened = if let Some(on) = on {
+        let history = store.task_history(on).expect("history");
+        let of_it = history.into_iter().rev().find_map(|l| match l.event {
+            Event::CheckpointTaken { sha, git_ref, .. } => Some((sha, git_ref)),
+            _ => None,
+        });
+        let (sha, git_ref) = of_it.expect("work");
+        repo.restore(&Sha::parse(&sha).expect("sha"))
+            .expect("restore");
+        let event = Event::CheckpointTaken { task, sha, git_ref };
+        store.append(event).expect("append").seq
+    } else {
+        snap(&mut store, "before").0
+    };
     let unit = UnitId(0);
     store.apply(task, Step::Deploy { unit }).expect("deploy");
     let started = store
@@ -1000,9 +1053,10 @@ fn added(page: &Page, line: &str, tests: i32) -> (TaskId, i64) {
         .expect("attempt");
     let attempt = AttemptId::at(started.seq);
     store.apply(task, Step::Engage { attempt }).expect("engage");
-    fs::write(root.join("notes.txt"), format!("one\n{line}\n")).expect("write");
-    let (_, _, after) = snap(&mut store, "after");
-    repo.restore(&before).expect("restore");
+    fs::write(root.join(file), text).expect("write");
+    let (_, after) = snap(&mut store, "after");
+    let _ = fs::remove_file(root.join(file));
+    repo.restore(&head).expect("restore");
     for (rung, exit) in [("structural", 0), ("acceptance", tests)] {
         let outcome = Outcome::Measured(Measurement {
             rung: rung.to_owned(),
@@ -1043,7 +1097,7 @@ fn added(page: &Page, line: &str, tests: i32) -> (TaskId, i64) {
         Step::RequestOrders { attempt, prompt }
     };
     store.apply(task, end).expect("end");
-    (task, started.seq.get())
+    started.seq.get()
 }
 
 fn commits(root: &Path) -> Vec<String> {
@@ -1248,4 +1302,304 @@ fn work_that_does_not_fit_any_more_is_ordered_again() {
         .expect("git");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\n");
     assert_eq!(page.press(&json!({"order": "again", "task": id})).0, 409);
+}
+
+/// Words that were sent back and not taken up yet are newer than the work.
+#[test]
+fn work_that_was_sent_back_is_not_accepted_in_its_old_state() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Thinks);
+    let page = Page::open(&base);
+    let busy = page.task("something else");
+    page.do_press(&json!({"order": "start"}));
+    page.goes_on(busy);
+    let (task, attempt) = worked_on(&page, 0);
+    let id = task.born().get();
+    page.do_press(&json!({"order": "redirect", "task": id, "prompt": "and a third line"}));
+    let (status, why) = page.press(&json!({"order": "accept", "task": id, "attempt": attempt}));
+    assert_eq!(status, 409);
+    assert!(why.contains("sent that work on"), "{why}");
+    assert_eq!(commits(&page.root()).len(), 1);
+}
+
+/// A file of the operator's that git does not know can't be replaced by work that
+/// adds one with the same name.
+#[test]
+fn a_file_of_the_operators_own_is_not_written_over() {
+    const NAME: &str = "caf\u{e9}.txt";
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let task = page.task("a new file");
+    let attempt = left(&page, task, None, (NAME, "the crew's\n"), 0);
+    let id = task.born().get();
+    let result = page.result(id).1;
+    assert_eq!(result["untracked"], json!([]));
+    assert!(result["patch"].to_string().contains(NAME), "{result}");
+
+    let own = page.root().join(NAME);
+    fs::write(&own, "mine\n").expect("write");
+    assert_eq!(page.result(id).1["untracked"], json!([NAME]));
+    let accept = json!({"order": "accept", "task": id, "attempt": attempt});
+    let (status, why) = page.press(&accept);
+    assert_eq!(status, 409);
+    assert!(why.contains(NAME), "{why}");
+    assert_eq!(fs::read_to_string(&own).expect("read"), "mine\n");
+    fs::remove_file(&own).expect("remove");
+    page.do_press(&accept);
+    assert_eq!(fs::read_to_string(&own).expect("read").trim(), "the crew's");
+}
+
+// ---------------------------------------------------------------------------
+// orders
+// ---------------------------------------------------------------------------
+
+/// The newest mission that has an order.
+fn ordered(page: &Page) -> MissionId {
+    let all = page.events();
+    let given = all.iter().rev().find_map(|(_, e)| match e {
+        Event::OrderGiven { mission, .. } => Some(*mission),
+        _ => None,
+    });
+    given.expect("an order")
+}
+
+fn tasks_of(page: &Page, mission: MissionId) -> Vec<TaskId> {
+    let rows = page.log().tasks().expect("tasks");
+    let of_it = rows.into_iter().filter(|row| row.mission == mission);
+    of_it.map(|row| row.id).collect()
+}
+
+fn hears(page: &Page, kind: &str) {
+    wait(kind, || {
+        let all = page.events();
+        all.iter().any(|(_, e)| e.kind() == kind).then_some(())
+    });
+}
+
+#[test]
+fn an_order_is_planned_and_the_operator_agrees_to_it() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Plans);
+    let page = Page::open(&base);
+    let empty = json!({"order": "give", "text": " ", "plan": true});
+    assert_eq!(page.press(&empty).0, 409);
+    page.do_press(&json!({"order": "give", "text": "ASK ME, then do it", "plan": true}));
+    hears(&page, "plan_asked");
+    let mission = ordered(&page);
+    let id = mission.born().get();
+    let (status, why) = page.press(&json!({"order": "begin", "mission": id}));
+    assert_eq!(status, 409);
+    assert!(why.contains("no plan"), "{why}");
+
+    page.do_press(&json!({"order": "reply", "mission": id, "text": "Which one? That."}));
+    hears(&page, "plan_made");
+    assert!(tasks_of(&page, mission).is_empty());
+    page.do_press(&json!({"order": "begin", "mission": id, "without": [1]}));
+    let tasks = tasks_of(&page, mission);
+    let rows = page.log().tasks().expect("tasks");
+    let titles = rows.iter().map(|r| (r.title.as_str(), r.prompt.as_str()));
+    assert_eq!(
+        titles.collect::<Vec<_>>(),
+        [("part 1", "do 1"), ("part 3", "do 3")]
+    );
+    assert_eq!(page.log().before(tasks[1]).expect("before"), Some(tasks[0]));
+    assert!(
+        page.events().iter().any(
+            |(_, e)| matches!(e, Event::TaskRated { task, level: 3, .. } if *task == tasks[1])
+        )
+    );
+    // A second click puts nothing on the board twice.
+    assert_eq!(page.press(&json!({"order": "begin", "mission": id})).0, 409);
+
+    // The first is not done well, so the second does not begin.
+    assert_eq!(page.over(), None);
+    let first = page.state(tasks[0]);
+    assert!(
+        matches!(first, TaskState::AwaitingOrders { .. }),
+        "{first:?}"
+    );
+    assert_eq!(page.state(tasks[1]), TaskState::Queued);
+}
+
+#[test]
+fn an_order_is_dropped_while_the_cto_still_thinks() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Thinks);
+    let page = Page::open(&base);
+    page.do_press(&json!({"order": "give", "text": "a lot", "plan": true}));
+    wait("the CTO to think", || {
+        brain
+            .was_told("Look around in the repository")
+            .then_some(())
+    });
+    let mission = ordered(&page).born().get();
+    let (status, why) = page.press(&json!({"order": "reply", "mission": mission, "text": "x"}));
+    assert_eq!(status, 409);
+    assert!(why.contains("still at work"), "{why}");
+    page.do_press(&json!({"order": "drop", "mission": mission}));
+    assert_eq!(page.over(), None);
+    let planned = |(_, e): &(Seq, Event)| e.kind().starts_with("plan_");
+    assert!(!page.events().iter().any(planned));
+    let begin = json!({"order": "begin", "mission": mission});
+    assert_eq!(page.press(&begin).0, 409);
+    assert!(page.log().tasks().expect("tasks").is_empty());
+}
+
+/// It is not worth a plan: one task with the operator's own words.
+#[test]
+fn an_order_can_go_to_the_crew_as_it_is() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    page.do_press(&json!({"order": "give", "text": "add a line\nat the end", "plan": false}));
+    let rows = page.log().tasks().expect("tasks");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "add a line");
+    assert_eq!(rows[0].prompt, "add a line\nat the end");
+    assert_eq!(page.over(), None);
+    assert!(brain.was_told("at the end"));
+    assert!(!brain.was_told("the planning unit"));
+}
+
+/// Planning waits for the task that runs, and not for all of those behind it.
+#[test]
+fn an_order_is_planned_before_the_tasks_that_wait() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Plans);
+    let page = Page::open(&base);
+    let (first, second) = (page.task("first"), page.task("second"));
+    page.do_press(&json!({"order": "start"}));
+    page.goes_on(first);
+    page.do_press(&json!({"order": "give", "text": "more", "plan": true}));
+    assert_eq!(page.over(), None);
+    let events = page.events();
+    let at = |what: &str, is: &dyn Fn(&Event) -> bool| {
+        let found = events.iter().find(|(_, e)| is(e));
+        found.unwrap_or_else(|| panic!("no {what}")).0
+    };
+    let ended = at(
+        "end",
+        &|e| matches!(e, Event::AttemptEnded { task, .. } if *task == first),
+    );
+    let planned = at("plan", &|e| matches!(e, Event::PlanMade { .. }));
+    let began = at(
+        "start",
+        &|e| matches!(e, Event::AttemptStarted { task, .. } if *task == second),
+    );
+    assert!(
+        ended < planned && planned < began,
+        "{ended} {planned} {began}"
+    );
+}
+
+/// Two tasks of one order, both done, the second on top of the first.
+fn two_parts(page: &Page) -> [(TaskId, i64); 2] {
+    let mut store = page.log();
+    let title = "Two new files".to_owned();
+    let born = store.append(Event::MissionCreated { title });
+    let mission = MissionId::at(born.expect("mission").seq);
+    let text = "Two new files, please".to_owned();
+    let given = Event::OrderGiven { mission, text };
+    store.append(given).expect("order");
+    let closed = Event::OrderClosed {
+        mission,
+        begun: true,
+    };
+    store.append(closed).expect("closed");
+    let first = after(page, mission, "the first file", None);
+    let one = left(page, first, None, ("a.txt", "a\n"), 0);
+    let second = after(page, mission, "the second file", Some(first));
+    let two = left(page, second, Some(first), ("b.txt", "b\n"), 0);
+    [(first, one), (second, two)]
+}
+
+fn after(page: &Page, mission: MissionId, title: &str, on: Option<TaskId>) -> TaskId {
+    let mut store = page.log();
+    let event = Event::TaskCreated {
+        mission,
+        title: title.to_owned(),
+        prompt: title.to_owned(),
+    };
+    let task = TaskId::at(store.append(event).expect("task").seq);
+    if let Some(on) = on {
+        store
+            .append(Event::TaskDependsOn { task, on })
+            .expect("edge");
+    }
+    task
+}
+
+#[test]
+fn tasks_of_one_order_are_accepted_as_one_commit() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let [(first, _), (second, attempt)] = two_parts(&page);
+    let (one, two) = (first.born().get(), second.born().get());
+
+    let result = page.result(two).1;
+    assert_eq!(result["parts"], json!([one, two]), "{result}");
+    let patch = result["patch"].as_str().expect("patch");
+    assert!(
+        patch.contains("a.txt") && patch.contains("b.txt"),
+        "{patch}"
+    );
+    assert_eq!(result["built_on"], json!(false));
+    assert_eq!(page.result(one).1["built_on"], json!(true));
+    // What the second was built on stays as it is.
+    for order in [
+        json!({"order": "redirect", "task": one, "prompt": "other"}),
+        json!({"order": "stop", "task": one}),
+        json!({"order": "discard", "task": one}),
+        json!({"order": "again", "task": one}),
+    ] {
+        let (status, why) = page.press(&order);
+        assert_eq!(status, 409, "{order}");
+        assert!(why.contains("the second file"), "{why}");
+    }
+
+    page.do_press(&json!({"order": "accept", "task": two, "attempt": attempt}));
+    let commits = commits(&page.root());
+    assert_eq!(commits.len(), 2);
+    assert!(
+        commits[0].starts_with("Two new files\n\n- the first file\n- the second file\n"),
+        "{}",
+        commits[0]
+    );
+    assert!(page.root().join("a.txt").exists() && page.root().join("b.txt").exists());
+    for id in [one, two] {
+        assert!(page.result(id).1["accepted"].is_string());
+        let discard = json!({"order": "discard", "task": id});
+        assert_eq!(page.press(&discard).0, 409);
+    }
+}
+
+#[test]
+fn an_order_is_done_again_or_thrown_away_as_a_whole() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let [(first, _), (second, _)] = two_parts(&page);
+    let mission = ordered(&page);
+    let third = after(&page, mission, "the third file", Some(second));
+
+    page.do_press(&json!({"order": "again", "task": second.born().get()}));
+    assert_eq!(page.over(), None);
+    let new = tasks_of(&page, mission);
+    let [.., one, two] = new[..] else {
+        panic!("{new:?}")
+    };
+    for (old, new) in [(first, one), (second, two)] {
+        let TaskState::Aborted {
+            reason: AbortReason::Superseded { by },
+            ..
+        } = page.state(old)
+        else {
+            panic!("{old}")
+        };
+        assert_eq!(by, new);
+    }
+    assert_eq!(page.log().before(two).expect("before"), Some(one));
+    // What was to come after the old second comes after the new one.
+    assert_eq!(page.state(third), TaskState::Queued);
+    assert_eq!(page.log().base(third).expect("base"), Base::Waits(two));
+
+    page.do_press(&json!({"order": "discard", "task": one.born().get()}));
+    for task in [one, two] {
+        let state = page.state(task);
+        assert!(matches!(state, TaskState::Aborted { .. }), "{state:?}");
+    }
 }

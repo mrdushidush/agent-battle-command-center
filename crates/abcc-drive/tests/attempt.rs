@@ -30,7 +30,7 @@ use abcc_engine::scripted::{Script, Scripted, Seen};
 use abcc_engine::turn::PhaseEnded;
 use abcc_engine::workspace::Toolchain;
 use abcc_engine::{Head, Limits};
-use abcc_store::Store;
+use abcc_store::{Base, Store};
 use abcc_vcs::{Repo, Sha};
 
 const MODEL: &str = "qwen3.6-35b-a3b-mtp@iq3_s";
@@ -2882,4 +2882,80 @@ fn work_that_was_on_the_disk_when_the_program_ended_is_kept() {
         second.gate.map(|g| g.headline)
     );
     assert!(!path.exists(), "the old worktree was left behind");
+}
+
+/// Tasks that were ordered together: the second starts from what the first left,
+/// although nobody has accepted that yet, and its own work is only its own.
+#[test]
+fn a_task_starts_from_the_work_of_the_one_before_it() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let first = seed(&mut store);
+    let second = seed(&mut store);
+    store
+        .append(Event::TaskDependsOn {
+            task: second,
+            on: first,
+        })
+        .expect("edge");
+    assert_eq!(store.base(second).expect("base"), Base::Waits(first));
+
+    let write = |file: &str| {
+        let text = format!(r#"{{"path": "{file}", "content": "new\n"}}"#);
+        vec![
+            Script::says("there"),
+            Script::calls("1", "write_file", &text),
+            Script::says("done"),
+            Script::says(r#"{"assessment": "fine", "findings": []}"#),
+        ]
+    };
+    driven(&subject, &mut store, first, write("a.txt"), Some(PASSING));
+    assert_eq!(store.base(second).expect("base"), Base::Work(first));
+    driven(&subject, &mut store, second, write("b.txt"), Some(PASSING));
+
+    let snapshots = |store: &Store, task| -> Vec<Sha> {
+        let history = store.task_history(task).expect("history");
+        let taken = history.into_iter().filter_map(|l| match l.event {
+            Event::CheckpointTaken { sha, .. } => Some(Sha::parse(&sha).expect("sha")),
+            _ => None,
+        });
+        taken.collect()
+    };
+    let (one, two) = (snapshots(&store, first), snapshots(&store, second));
+    assert_eq!(two.first(), one.last());
+    let repo = Repo::open(&subject.root).expect("open");
+    let changed = |from: &Sha, to: &Sha| {
+        let changes = repo.changed_between(from, to).expect("changes");
+        changes.into_iter().map(|c| c.path).collect::<Vec<_>>()
+    };
+    assert_eq!(changed(&two[0], &two[1]), ["b.txt"]);
+    assert_eq!(changed(&one[0], &two[1]), ["a.txt", "b.txt"]);
+
+    // Thrown away, it is stepped over. Then the second has the checkout again.
+    let third = seed(&mut store);
+    store
+        .append(Event::TaskDependsOn {
+            task: third,
+            on: second,
+        })
+        .expect("edge");
+    let reason = AbortReason::Operator {
+        by: "you".to_owned(),
+    };
+    store
+        .apply(second, Command::Overrule { reason })
+        .expect("thrown away");
+    assert_eq!(store.base(third).expect("base"), Base::Work(first));
+    store
+        .append(Event::ChangeLanded {
+            task: first,
+            attempt: AttemptId::at(Seq::new(1)),
+            change: "abc".to_owned(),
+            from: one[0].to_string(),
+            to: one[1].to_string(),
+            rungs: 1,
+            despite: None,
+        })
+        .expect("landed");
+    assert_eq!(store.base(third).expect("base"), Base::Checkout);
 }

@@ -300,6 +300,17 @@ impl Repo {
         Ok(sha)
     }
 
+    /// Give a commit that exists a name of its own, so that it stays when the
+    /// other names it has are removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if git refuses the name or does not have the commit.
+    pub fn hold(&self, ref_name: &str, sha: &Sha) -> Result<()> {
+        run(&self.root, ["update-ref", ref_name, sha.as_str()])?;
+        Ok(())
+    }
+
     /// The untracked files a [`checkpoint`](Repo::checkpoint) leaves out because
     /// git cannot index their names (F844). Empty off Windows.
     ///
@@ -396,6 +407,9 @@ impl Repo {
         run(
             &self.root,
             [
+                // Names as they are, and not in octal numbers.
+                "-c",
+                "core.quotePath=false",
                 "diff",
                 "--no-ext-diff",
                 "--no-color",
@@ -463,6 +477,39 @@ impl Repo {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect())
+    }
+
+    /// The files that `to` adds and that lie in the checkout already, without git
+    /// knowing them. They are somebody's own, and a commit can't replace them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if either commit is unknown.
+    pub fn untracked_in_the_way(&self, from: &Sha, to: &Sha) -> Result<Vec<String>> {
+        let mut all = Vec::new();
+        for change in self.changed_between(from, to)? {
+            if change.kind == ChangeKind::Added && self.root.join(&change.path).exists() {
+                let known = ["ls-files", "--", change.path.as_str()];
+                if run(&self.root, known)?.trim().is_empty() {
+                    all.push(change.path);
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// Undo a commit that was just made on a clean checkout. Only if nothing came
+    /// after it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `commit` is not where the branch is any more.
+    pub fn take_back(&self, commit: &Sha, before: &Sha) -> Result<()> {
+        run(
+            &self.root,
+            ["update-ref", "HEAD", before.as_str(), commit.as_str()],
+        )?;
+        self.restore(before)
     }
 
     /// The branch the checkout is on, or `None` when it is on no branch.

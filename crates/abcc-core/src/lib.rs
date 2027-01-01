@@ -31,6 +31,7 @@ pub mod attempt;
 pub mod climb;
 pub mod event;
 pub mod fun;
+pub mod order;
 pub mod outcome;
 pub mod redact;
 pub mod replay;
