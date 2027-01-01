@@ -122,7 +122,7 @@ void main(){float k=cut(w);int id=int(kind+.5);bool thing=TC.w>1.5,tank=TC.w>.5&
   if(id==4){vec3 q=mix(col,vec3(dot(col,vec3(.33))),.12);a*=q*1.25;}
   if(thing)a*=.78+.44*chance;if(id==11){a*=mix(vec3(.80,.92,.80),vec3(1.35,1.15,.85),fract(chance*7.3));a*=.55+.6*smoothstep(0.,.8,up);}
   a=mix(a,vec3(.022,.019,.017)+a*.16,lost*.86);ro=mix(ro,.9,lost*.7);
-  float shade=lit(lp+KL*.0007+flat3*.0005,.0009)*cloud(lp.xy)*smoothstep(-.06,.10,dot(flat3,KL)+(id==11?.5:0.)),low=mix(.48,1.,smoothstep(0.,.18,up));
+  float shade=lit(lp+KL*.0008+flat3*.0010,.0009)*cloud(lp.xy)*smoothstep(-.06,.10,dot(flat3,KL)+(id==11?.5:0.)),low=mix(.48,1.,smoothstep(0.,.18,up));
   vec3 c=light(lp,n,v,a,ro,me,shade,low,id==11?1.:0.);
   // lamps, hot vents and crystals; lit windows
   if(id==2){float q=max(0.,dot(n,v));if(thing){vec3 in1=mix(col,vec3(1.),.18);c=in1*(.10+.55*pow(1.-q,2.)+.55*smoothstep(.1,1.1,up)*(.75+.25*sin(T*1.1+chance*30.)))+c*.5+LAMP*shade*pow(max(0.,dot(reflect(-v,n),KL)),40.)*.8;}

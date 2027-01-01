@@ -3,7 +3,8 @@ import type { Contours } from './contours';
 import { roadLine } from './contours';
 import { type Phase, isActive } from './board';
 import { DEPTH, spots } from './land';
-import { battle, connectBattle, isModelBusy, loadTerrain, stepBattle } from './table';
+import { isModelWriting } from '../log/store';
+import { battle, connectBattle, loadTerrain, stepBattle } from './table';
 import { phaseLook } from './wallScreen';
 
 const WIDTH = 264;
@@ -102,7 +103,7 @@ export function Minimap({ onSelect }: { onSelect: (task: number | null) => void 
     const tick = (now: number) => {
       if (gone) return;
       frame = requestAnimationFrame(tick);
-      if (now - last < (isModelBusy() ? 66 : 31)) return;
+      if (now - last < (isModelWriting() ? 66 : 31)) return;
       last = now;
       stepBattle(now);
       draw();

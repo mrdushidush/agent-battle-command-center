@@ -1,28 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import { waitsForAnswer } from '../log/moment';
-import { clock, current, onCut, onNews } from '../log/store';
+import { clock, current, isModelWriting, onCut, onNews, present } from '../log/store';
 import { CREW } from './board';
 import { SHOT_COLOURS } from './battle';
 import { Pace } from './pace';
-import { QUALITY, SQUAD_COLOURS, WarRoomRenderer } from './renderer';
+import { SQUAD_COLOURS, WarRoomRenderer, quality } from './renderer';
 import { type WallBoard, type WallTask, createWall, drawWall } from './wallScreen';
 import { WarSound } from './sound';
 import { Radio, type Spoken } from './voices';
 import { word } from './words';
-import { battle, connectBattle, isModelBusy, loadTerrain, stepBattle } from './table';
+import { Sharing } from './share';
+import { battle, connectBattle, loadTerrain, stepBattle } from './table';
 
 const css = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(Math.min(1, v) ** 0.6 * 255)).join(' ')})`;
 export const SQUAD_CSS = Object.fromEntries(CREW.map((a) => [a.id, css(SQUAD_COLOURS[SHOT_COLOURS[a.kind]])]));
 
-/** Frames closer together than this are left out: about 60 to 75 a second, 30 while a local model needs the card */
-const FRAME_GAP = { full: 12, saver: 31 };
+/** While a local model writes, pictures closer together than this are left out: 30 a second. Otherwise as many as the screen shows. */
+const SPARE_GAP = 31;
 
 /**
  * The war room: every task is a base on the hologram of a land, every member
  * of the crew a squad of its own machines, and the code that gets written is
- * what the squad fires. `volume` 0 is silent, `quiet`: something else is on top.
+ * what the squad fires. `volume` 0 is silent, `quiet`: something else is on top,
+ * `loaded`: a local model is on the card, null when nobody can tell.
  */
-export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: boolean; onSelect: (task: number | null) => void }) {
+export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; quiet: boolean; loaded: boolean | null; onSelect: (task: number | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState(-1);
@@ -56,6 +58,8 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
 
   const select = useRef(onSelect);
   select.current = onSelect;
+  const model = useRef(loaded);
+  model.current = loaded;
 
   // ---------- the drawing loop
   useEffect(() => {
@@ -106,11 +110,14 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
     };
 
     const pace = new Pace();
+    const sharing = new Sharing();
+    let looked = performance.now();
     const tick = (now: number) => {
       if (stopped) return;
       frame = requestAnimationFrame(tick);
-      const mode = isModelBusy() ? 'saver' : 'full';
-      if (!renderer || now - last < FRAME_GAP[mode]) return;
+      const share = sharing.step(Math.max(0, now - looked) / 1000, { loaded: model.current, loading: present().status.loading !== null, writing: isModelWriting() });
+      looked = now;
+      if (!renderer || (share.spare && now - last < SPARE_GAP)) return;
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       try {
@@ -129,7 +136,7 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
         battle.calm = reduced.matches;
         stepBattle(now);
         pace.step(dt, renderer.canvas.width * renderer.canvas.height);
-        renderer.resize(w, h, window.devicePixelRatio || 1, { ...QUALITY[mode], pixels: Math.min(QUALITY[mode].pixels, pace.pixels) });
+        renderer.resize(w, h, window.devicePixelRatio || 1, quality(share, pace.pixels));
         box.dataset.small = String(h < 420);
 
         // the wall screen: smoothly while code is written, otherwise once a second
@@ -219,7 +226,7 @@ export function WarRoom({ volume, quiet, onSelect }: { volume: number; quiet: bo
         renderer = new WarRoomRenderer(canvas);
         renderer.setLand(land, things);
         renderer.loadModels().catch(stop);
-        if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall, quality: QUALITY } });
+        if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall, sharing } });
       })
       .catch(stop);
     frame = requestAnimationFrame(tick);

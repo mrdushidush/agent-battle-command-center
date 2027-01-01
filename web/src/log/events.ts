@@ -68,6 +68,7 @@ export type Event =
   | { kind: 'attempt_started'; task: number }
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
   | { kind: 'attempt_phase_entered'; attempt: number; phase: AttemptPhase }
+  | { kind: 'run_started' }
   | { kind: 'model_call_started'; attempt: number; model: string }
   | { kind: 'model_call_ended'; attempt: number; finish: { finish: string; content_empty?: boolean }; usage?: { prompt_tokens?: number; completion_tokens?: number }; ttfb_ms?: number; elapsed_ms?: number }
   | { kind: 'tool_call_started'; attempt: number; tool: string }

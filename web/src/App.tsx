@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isReady, isRunning, latest, results } from './log/campaign';
+import { isLoaded } from './log/models';
 import { STAY, justEnded, saying, waitsForAnswer } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
@@ -164,7 +165,7 @@ export function App() {
 
   return (
     <main className="relative h-full font-mono text-sm text-gray-300" onKeyDown={(e) => e.key === 'Escape' && ordering === 'new' && setOrdering(null)}>
-      <WarRoom volume={sound ? 0.5 : 0} quiet={quiet || replaying} onSelect={setSelected} />
+      <WarRoom volume={sound ? 0.5 : 0} quiet={quiet || replaying} loaded={isLoaded(models)} onSelect={setSelected} />
       {quiet && <div aria-hidden="true" className={`absolute inset-0 ${desk ? 'bg-black/30' : large && large === order ? 'bg-black/50' : 'bg-black/70'}`} onPointerDown={() => (large || ordering === 'new') && close()} />}
 
       <header data-bar="" hidden={replaying} className="absolute inset-x-0 top-0 z-30 grid h-11 grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-4 border-b border-white/10 bg-[rgb(7_9_11/0.88)] [&[hidden]]:hidden">

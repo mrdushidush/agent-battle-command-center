@@ -7,6 +7,7 @@ import { type Battle, type Frame, MACHINE, SHOT_COLOURS, SHOT_STRIDE } from './b
 import { CORNER_BYTES, MODELS, type Model, type ModelName, SKINS, SKIN_SIZE } from './models';
 import { Effects, MAX_SPRITES, SPRITE_STRIDE } from './effects';
 import { type Scatter, THING_STRIDE } from './scatter';
+import type { Share } from './share';
 import * as F from './surface';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from './territory';
 import { LAND_EDGE, DEPTH, type LandMesh, PLACE_COUNT, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
@@ -63,12 +64,20 @@ export interface Quality {
   samples: number;
   /** The picture that the key lamp sees */
   shadow: number;
+  /** The surfaces of machines and bases. They take the most memory of all. */
+  skins: number;
+  /** Dark corners, real trees in the shadows, and scenery in the glass */
+  rich: boolean;
 }
-export const QUALITY: Record<'full' | 'saver', Quality> = {
-  full: { pixels: 8.4e6, samples: 8, shadow: 4096 },
-  // a local model works on the same card: it comes first
-  saver: { pixels: 5.2e6, samples: 2, shadow: 2048 },
-};
+/** What there is room and time for while a model is on the same card, or none is. `most`: the pixels this card keeps up with */
+export const quality = ({ tight, spare }: Share, most = Infinity): Quality => ({
+  // how large things are only depends on the memory: it stays the same when the model starts and stops writing
+  pixels: Math.min(tight ? 5.2e6 : 8.4e6, most),
+  samples: tight ? 4 : 8,
+  shadow: tight ? 2048 : 4096,
+  skins: tight ? SKIN_SIZE / 2 : SKIN_SIZE,
+  rich: !spare,
+});
 
 interface Program { program: WebGLProgram; u: (name: string) => WebGLUniformLocation | null }
 interface Target { frame: WebGLFramebuffer; texture: WebGLTexture | null; /** Its depth, when others have to read it */ depth: WebGLTexture | null; buffers: WebGLRenderbuffer[]; w: number; h: number }
@@ -78,6 +87,7 @@ interface Mesh { array: WebGLVertexArrayObject; buffer: WebGLBuffer; index: WebG
 type Rect = [number, number, number, number];
 
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
+const list = (n: number, name: (i: number) => string) => Array.from({ length: n }, (_, i) => `/room/${name(i)}.avif`);
 const columns = (m: Matrix) => [0, 1, 2, 3].flatMap((c) => m.map((r) => r[c]));
 
 /** The inverse of a 4 by 4 matrix (Gauss-Jordan with pivots) */
@@ -143,6 +153,13 @@ export class WarRoomRenderer {
   private width = 0;
   private height = 0;
   private samples = 4;
+  private rich = true;
+  /** How dark the corners are, from 0 to 1: it comes and goes softly */
+  private corner = 1;
+  /** Where the camera was when the glass was drawn last, and how many pictures ago. A new window size draws it again. */
+  private mirrored = { x: 9, y: 9, zoom: 1, age: 9 };
+  /** How large the surfaces are, and whether larger ones are on their way */
+  private skins = { here: SKIN_SIZE, coming: false };
   private glow = 0.1;
   /** How many lines of the wall screen's picture this panel has room for */
   wallHeight = WALL_HEIGHT;
@@ -243,21 +260,25 @@ export class WarRoomRenderer {
     return t;
   }
 
-  /** Several pictures of the same size in one texture. They come in one by one, as soon as each is read */
-  private async pictures(urls: string[], size: number, format: number, repeat: boolean) {
+  /** Room for many pictures of one size. It stays bound. */
+  private stack(size: number, count: number, format: number, repeat: boolean) {
     const gl = this.gl;
     const t = gl.createTexture();
-    const bind = () => {
-      gl.activeTexture(gl.TEXTURE15);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
-    };
-    bind();
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.round(Math.log2(size)) + 1, format, size, size, urls.length);
+    this.bindArray(15, t);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.round(Math.log2(size)) + 1, format, size, size, count);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     for (const way of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, way, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
     const slanted = gl.getExtension('EXT_texture_filter_anisotropic');
     if (slanted) gl.texParameterf(gl.TEXTURE_2D_ARRAY, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    return t;
+  }
+
+  /** Several pictures of the same size in one texture. They come in one by one, as soon as each is read */
+  private async pictures(urls: string[], size: number, format: number, repeat: boolean) {
+    const gl = this.gl;
+    const t = this.stack(size, urls.length, format, repeat);
+    const bind = () => this.bindArray(15, t);
     await Promise.all(
       urls.map(async (url, layer) => {
         const answer = await fetch(url);
@@ -397,18 +418,60 @@ export class WarRoomRenderer {
     return array;
   }
 
+  private fetchSkins() {
+    const names = (kind: string) => list(SKINS, (i) => `skin-${String(i).padStart(2, '0')}-${kind}`);
+    return [this.pictures(names('c'), SKIN_SIZE, this.gl.SRGB8_ALPHA8, false), this.pictures(names('n'), SKIN_SIZE, this.gl.RGBA8, false)];
+  }
+
+  /** Makes room for a model at once, and takes it back when the model is gone */
+  private useSkins(size: number) {
+    const { skins, units, gl } = this;
+    if (!units || skins.coming || skins.here === size) return;
+    if (size < skins.here) {
+      // the small ones are in the large ones already
+      units.skins = units.skins.map((large, i) => this.half(large, i ? gl.RGBA8 : gl.SRGB8_ALPHA8, skins.here / 2));
+      skins.here /= 2;
+      return;
+    }
+    skins.coming = true;
+    Promise.all(this.fetchSkins()).then(
+      (large) => {
+        skins.coming = false;
+        if (this.gone) return;
+        units.skins.forEach((t) => gl.deleteTexture(t));
+        units.skins = large;
+        skins.here = SKIN_SIZE;
+      },
+      // without them everything still works, only less sharp; it is not tried again for every picture
+      () => undefined,
+    );
+  }
+
+  /** The same pictures without their largest size */
+  private half(from: WebGLTexture, format: number, size: number) {
+    const gl = this.gl;
+    const to = this.stack(size, SKINS, format, false);
+    const frame = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame);
+    for (let level = 0; size >> level; level++)
+      for (let layer = 0; layer < SKINS; layer++) {
+        gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, from, level + 1, layer);
+        gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, 0, 0, size >> level, size >> level);
+      }
+    gl.deleteFramebuffer(frame);
+    gl.deleteTexture(from);
+    return to;
+  }
+
   /** Loads the machines, the bases, the ground and the films of fire */
   async loadModels() {
     const gl = this.gl;
-    const list = (n: number, name: (i: number) => string) => Array.from({ length: n }, (_, i) => `/room/${name(i)}.avif`);
-    const two = (i: number) => String(i).padStart(2, '0');
     const [data, ...pictures] = await Promise.all([
       fetch('/room/models.bin').then((a) => {
         if (!a.ok || !a.body) throw new Error(`models.bin: ${a.status}`);
         return new Response(a.body.pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
       }),
-      this.pictures(list(SKINS, (i) => `skin-${two(i)}-c`), SKIN_SIZE, gl.SRGB8_ALPHA8, false),
-      this.pictures(list(SKINS, (i) => `skin-${two(i)}-n`), SKIN_SIZE, gl.RGBA8, false),
+      ...this.fetchSkins(),
       this.pictures(list(F.GROUNDS.length, (i) => `ground-${i}-c`), 1024, gl.SRGB8_ALPHA8, true),
       this.pictures(list(F.GROUNDS.length, (i) => `ground-${i}-n`), 1024, gl.RGBA8, true),
       this.pictures(list(4, (i) => `film-${i}`), 2048, gl.RGBA8, false),
@@ -463,6 +526,8 @@ export class WarRoomRenderer {
     const w = Math.max(16, Math.round(cssWidth * scale));
     const h = Math.max(16, Math.round(cssHeight * scale));
     this.useShadow(quality.shadow);
+    this.useSkins(quality.skins);
+    this.rich = quality.rich;
     if (w === this.width && h === this.height && quality.samples === this.samples) return;
     this.width = this.canvas.width = w;
     this.height = this.canvas.height = h;
@@ -499,6 +564,7 @@ export class WarRoomRenderer {
     const bw = Math.max(8, Math.round(this.box[2] * w));
     const bh = Math.max(8, Math.round(this.box[3] * h));
     if (this.holo) Object.values(this.holo).forEach((t) => this.drop(t));
+    this.mirrored.age = 9;
     this.holo = {
       drawn: this.target(bw, bh, { samples: this.samples, depth: true }),
       smooth: this.target(bw, bh, { depth: 'read' }),
@@ -615,6 +681,7 @@ export class WarRoomRenderer {
     const gl = this.gl;
     if (this.gone || !this.ready || !this.holo || gl.isContextLost()) return;
     this.effects.update(battle, dt);
+    this.corner = clamp(this.corner + (this.rich ? 2 : -2) * dt);
     if (this.cuts !== battle.cuts) {
       // another moment: the letters in the air belong to the old one
       gl.bindBuffer(gl.ARRAY_BUFFER, this.shots.buffer);
@@ -640,8 +707,18 @@ export class WarRoomRenderer {
     this.show(battle);
     this.drawShadow(battle, placed);
     const { drawn, smooth, open, done, mirror } = this.holo;
-    this.solid(battle, placed, mirror, 1);
-    this.shine(battle, mirror, 1);
+    const { x, y, zoom } = battle.camera;
+    const moved = Math.abs(x - this.mirrored.x) + Math.abs(y - this.mirrored.y) + Math.abs(zoom / this.mirrored.zoom - 1) > 0.0005;
+    // while the card is needed elsewhere, the image in the glass may be a tenth of a second old
+    const again = this.rich || moved || ++this.mirrored.age > 2;
+    if (again) {
+      this.mirrored = { x, y, zoom, age: 0 };
+      this.solid(battle, placed, mirror, 1);
+      this.shine(battle, mirror, 1);
+      this.bind(15, mirror.texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
     this.solid(battle, placed, drawn, 0);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawn.frame);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, smooth.frame);
@@ -649,9 +726,6 @@ export class WarRoomRenderer {
     gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
     this.darken(battle, smooth, open, done);
     this.shine(battle, done, 0);
-    this.bind(15, mirror.texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.generateMipmap(gl.TEXTURE_2D);
 
     this.glow += (wallBrightness - this.glow) * (1 - Math.exp(-dt * 5));
     this.drawRoom(battle);
@@ -768,7 +842,7 @@ export class WarRoomRenderer {
     gl.useProgram(thingShadow.program);
     gl.uniform4f(thingShadow.u('LB'), ...this.lightBox);
     gl.uniform1f(thingShadow.u('T'), battle.clock % 600);
-    this.drawThings(thingShadow, battle, this.samples <= 2, (name) => name === 'grass');
+    this.drawThings(thingShadow, battle, !this.rich, (name) => name === 'grass');
     gl.useProgram(unitShadow.program);
     gl.uniform4f(unitShadow.u('LB'), ...this.lightBox);
     gl.bindVertexArray(this.units!.array);
@@ -914,7 +988,7 @@ export class WarRoomRenderer {
     gl.uniform4f(p.u('ST'), 0, 0, 0, 1);
     gl.uniform4f(p.u('TC'), 0, 0, 0, 2);
     // the image in the glass is blurred; while the model needs the card it shows the bases and machines only
-    if (!mirror || this.samples > 2) this.drawThings(p, battle, mirror === 1, (name) => mirror === 1 && !name.startsWith('pine') && !name.startsWith('crystal'));
+    if (!mirror || this.rich) this.drawThings(p, battle, mirror === 1, (name) => mirror === 1 && !name.startsWith('pine') && !name.startsWith('crystal'));
 
     p = this.useLit(land, battle, t, mirror);
     gl.uniform1i(p.u('TRK'), 2);
@@ -934,8 +1008,8 @@ export class WarRoomRenderer {
     gl.disable(gl.BLEND);
     this.bind(0, from.texture);
     this.bind(7, from.depth);
-    const strong = this.samples > 2 ? 1 : 0;
-    if (strong) {
+    const strong = this.corner;
+    if (strong > 0) {
       // from this part of the screen back to the room: what place() in the shaders does, the other way round
       const [vx, vy, vw, vh] = this.view;
       const [bx, by, bw, bh] = this.box;

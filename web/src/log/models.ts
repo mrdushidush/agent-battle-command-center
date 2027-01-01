@@ -42,6 +42,10 @@ export interface Field {
   step?: number;
 }
 
+/** Whether a model is on the card. Null: there is no telling. */
+export const isLoaded = (models: Models | string | null): boolean | null =>
+  models && typeof models === 'object' && models.managed ? (models.models ?? []).some((m) => m.loaded) : null;
+
 const number = (n: number) => n.toLocaleString('en-US');
 
 export const FIELDS: readonly Field[] = [

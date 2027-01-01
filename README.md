@@ -2,7 +2,7 @@
 
 **Give an order in your own words. A crew of AI agents on your own computer plans it, writes it and tests it, and you watch the battle. Nothing reaches your branch before you have read it and said yes.**
 
-![The war room: a land made of light on a large table, with a base for every task. Tanks fire the code that is being written, and the same code runs across the wall screen](docs/images/war-room.jpg)
+![The war room: a battlefield on a large table, with a base for every task. Tanks fire the code that is being written, and the same code runs across the wall screen](docs/images/war-room.jpg)
 
 Every task is a base on the land, from a watchtower for something small to a citadel for the hardest. The machines on the road are your crew: scout cars, the Coder's tanks, QA's rocket launchers, the CTO's helicopters. What the tanks fire is the code that the model is writing at that moment. It is all real: the screen draws what the program's log says and nothing else.
 

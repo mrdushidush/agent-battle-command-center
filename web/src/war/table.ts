@@ -2,8 +2,8 @@
  * The battle on the table, fed by the log. The war room and the minimap both
  * show it, so a squad is at the same place in both.
  */
-import { type Snapshot, current, onCut, onWritten, present, subscribe } from '../log/store';
-import { type Written, isOver, isRunning } from '../log/campaign';
+import { type Snapshot, current, onCut, onWritten, subscribe } from '../log/store';
+import { type Written, isOver } from '../log/campaign';
 import { Battle } from './battle';
 import { CREW, selectTasks } from './board';
 import { type Contours, buildContours } from './contours';
@@ -13,12 +13,6 @@ import { type Scatter, buildScatter } from './scatter';
 export const battle = new Battle();
 // for the scripts that take pictures of the room while somebody works on it
 if (import.meta.env.DEV) Object.assign(globalThis, { battle });
-
-/** A local model and these pictures share one graphics card, and the model comes first */
-export function isModelBusy(): boolean {
-  const { tasks, status, orders } = present();
-  return tasks.some(isRunning) || (status.running && orders.some((o) => o.state === 'planning'));
-}
 
 /** Code from the past is on the wall at once; only new code is fired letter by letter */
 function write({ task, file, text }: Written, old: boolean) {
@@ -56,7 +50,7 @@ export function connectBattle(): () => void {
 let last = 0;
 /** Moves the battle on. Every view calls this; time only passes once. */
 export function stepBattle(now: number) {
-  if (now - last < 8) return;
+  if (now - last < 1) return;
   battle.step(Math.min(0.1, (now - last) / 1000));
   last = now;
 }

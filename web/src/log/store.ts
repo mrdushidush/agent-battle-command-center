@@ -1,6 +1,6 @@
 /** The one campaign this page shows, and who wants to hear about it. */
 import { useSyncExternalStore } from 'react';
-import { type Campaign, type OrderView, type TaskView, type Written, newCampaign, take } from './campaign';
+import { type Campaign, type OrderView, type TaskView, type Written, isRunning, newCampaign, take } from './campaign';
 import { type About, type Listener, follow, readKey } from './follow';
 import type { Logged, Piece, Status } from './events';
 import type { Line } from './feed';
@@ -84,6 +84,8 @@ const cutters = new Set<() => void>();
 let calls: { tool: string; arguments: string }[] = [];
 let begun = 0;
 let runs: string | null = null;
+/** The attempts whose model has been asked and has not answered yet */
+const asked = new Set<number>();
 /** The words come first and the log after them, also when the page is opened in the middle of a step */
 const doing = (): Voice['doing'] => (runs === null ? null : (calls[begun - 1] ?? { tool: runs, arguments: '' }));
 
@@ -118,6 +120,9 @@ export function takeAll(events: readonly Logged[]) {
   for (const written of code) codes.set(written.task, written);
   for (const event of fresh) {
     const { kind } = event.event;
+    if (kind === 'run_started') asked.clear();
+    else if (kind === 'model_call_started') asked.add(event.event.attempt);
+    else if (kind === 'model_call_ended' || kind === 'attempt_ended') asked.delete(event.event.attempt);
     if (kind === 'model_call_ended') begun = 0;
     else if (kind === 'tool_call_started') {
       begun++;
@@ -245,6 +250,13 @@ export function connect(): () => void {
 export const current = page.get;
 /** How things are, also while the page shows the past */
 export const present = () => real;
+/** Whether the model works at this moment, also while the page shows the past. It rests while a tool or a check runs. */
+export function isModelWriting(): boolean {
+  const { tasks, orders, status } = real;
+  // the planning, and the first words before a task starts, are not in the log as calls
+  if (status.running && (orders.some((o) => o.state === 'planning') || !tasks.some(isRunning))) return true;
+  return asked.size > 0 && tasks.some(isRunning);
+}
 /** The time for everything that counts from the start of a task */
 export const clock = () => replay.get()?.clock ?? Date.now();
 export const allEvents = (): readonly Logged[] => log;
