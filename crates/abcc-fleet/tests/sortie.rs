@@ -105,13 +105,14 @@ fn seed(store: &mut Store, title: &str) -> TaskId {
 /// queue across the whole sortie rather than one per attempt, so getting this
 /// wrong makes the *next* attempt read the spare and answer.
 fn an_absence() -> Script {
-    Script::truncated_at_cap(Head::Recon.budget())
+    Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{")
 }
 
 /// `n` attempts' worth, plus two spares — so that the provider running dry can
-/// never be what stopped a sortie.
+/// never be what stopped a sortie. Two for each attempt: the coder starts when
+/// the scout comes to nothing.
 fn absences(n: usize) -> Vec<Script> {
-    (0..n + 2).map(|_| an_absence()).collect()
+    (0..2 * (n + 2)).map(|_| an_absence()).collect()
 }
 
 fn causes(store: &Store, task: TaskId) -> Vec<Cause> {
@@ -948,7 +949,7 @@ fn a_task_that_keeps_producing_an_absence_gets_two_attempts_and_then_a_person() 
     assert_eq!(sortie.flown.len(), 2, "the budget bought the wrong number");
     assert_eq!(
         provider.remaining(),
-        2,
+        4,
         "a third attempt started and ate a spare script"
     );
 
@@ -1041,7 +1042,7 @@ fn a_queued_task_whose_budget_is_gone_grounds_the_sortie_instead_of_looping() {
 
     assert_eq!(sortie.grounded, Grounded::HeldBack { task });
     assert!(sortie.flown.is_empty(), "it ran the task anyway");
-    assert_eq!(provider.remaining(), 3, "a model call was made");
+    assert_eq!(provider.remaining(), 6, "a model call was made");
 
     let notes: Vec<String> = store
         .read_from(Seq::ORIGIN, 10_000)
@@ -1259,7 +1260,7 @@ fn a_sortie_stood_down_before_it_starts_admits_nothing() {
 
     assert_eq!(sortie.grounded, Grounded::StoodDown);
     assert!(sortie.flown.is_empty());
-    assert_eq!(provider.remaining(), 4, "a model call was made");
+    assert_eq!(provider.remaining(), 8, "a model call was made");
 }
 
 /// 🚨 **A verb for the task that just landed does not reach the task that
@@ -1278,8 +1279,8 @@ fn a_verb_for_a_landed_task_is_refused_rather_than_delivered_to_the_next_one() {
     let second = seed(&mut store, "and again");
     let repo = Repo::open(&subject.root).expect("open");
 
-    // Four attempts: two for each task. The verb goes out on the third call,
-    // which is the first attempt of the *second* task.
+    // Four attempts: two for each task, and two calls in each. The verb goes out
+    // on the fifth call, in the first attempt of the *second* task.
     let in_flight = InFlight::default();
     let seen = Arc::new(AtomicUsize::new(0));
     // ⚠ The refusal is counted, not just asserted. Everything else this test
@@ -1292,7 +1293,7 @@ fn a_verb_for_a_landed_task_is_refused_rather_than_delivered_to_the_next_one() {
         let seen = Arc::clone(&seen);
         let refused = Arc::clone(&refused);
         move || {
-            if seen.fetch_add(1, Ordering::SeqCst) == 2 {
+            if seen.fetch_add(1, Ordering::SeqCst) == 4 {
                 assert_eq!(
                     in_flight.deliver(first, abcc_core::event::Control::Kill),
                     Delivery::NotFlying {

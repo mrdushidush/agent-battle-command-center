@@ -197,11 +197,12 @@ fn going_back_takes_the_work_away_and_leaves_the_packages_alone() {
 }
 
 #[test]
-fn what_is_lent_is_never_part_of_the_work() {
+fn what_is_lent_or_left_by_python_is_never_part_of_the_work() {
     let ground = ground("node_modules/\n");
     let worktree = ground.open("t1");
     write(&worktree.path().join(".gitignore"), "other\n");
     write(&worktree.path().join("new.js"), "new");
+    write(&worktree.path().join("jobs/__pycache__/a.pyc"), "x");
     let inner = Repo::open(worktree.path()).expect("repo");
     let sha = inner.checkpoint("refs/abcc/checkpoints/t/1", "after");
     let sha = sha.expect("a snapshot");

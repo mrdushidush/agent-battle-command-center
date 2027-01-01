@@ -63,11 +63,16 @@ pub(crate) fn take_back(worktree: &Path) {
     }
 }
 
-/// What a snapshot of a worktree leaves out: git follows the links, and when the
-/// work changes `.gitignore`, every package would be part of it.
-pub(crate) fn not_ours(root: &Path) -> Option<String> {
+/// What a snapshot of a worktree leaves out, whatever `.gitignore` says. git
+/// follows the links, and when the work changes that file, every package would be
+/// part of it. And running a Python test writes a `__pycache__`, which would be
+/// part of the work in a project that has no `.gitignore`.
+pub(crate) fn not_ours(root: &Path) -> impl Iterator<Item = String> {
     let worktree = root.join(".git").is_file();
-    worktree.then(|| format!(":(exclude,glob)**/{FOLDER}/**"))
+    let folders = [FOLDER, "__pycache__"].into_iter();
+    folders
+        .filter(move |_| worktree)
+        .map(|folder| format!(":(exclude,glob)**/{folder}/**"))
 }
 
 fn fill(from: &Path, to: &Path, checkout: &Path, worktree: &Path) -> io::Result<()> {

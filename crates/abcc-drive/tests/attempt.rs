@@ -877,10 +877,59 @@ fn the_operators_question_names_the_snapshot_it_is_about() {
     assert!(question.contains(&kept), "the question: {question}");
 }
 
-/// An absence in Localize ends the attempt there. Running Builders on a phase
-/// that produced nothing spends a second model call to produce a second nothing.
+/// The scout helps the coder and is no condition for it: the coder has the whole
+/// task. It is told that there is no report, and what the scout had looked at.
 #[test]
-fn a_localize_that_produces_nothing_ends_the_attempt_before_builders_runs() {
+fn a_scout_without_a_report_does_not_stop_the_coder() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let mut scripts = vec![
+        Script::calls("c0", "read_file", r#"{"path":"src/lib.rs"}"#),
+        Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
+    ];
+    scripts.extend(changing().into_iter().skip(1));
+    scripts.push(Script::says(REVIEWED));
+
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(scripts);
+    let repo = Repo::open(&subject.root).expect("open");
+    let landed = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+        .toolchain(PASSING)
+        .run(task, UnitId(0), Cause::Fresh, &mut control)
+        .expect("run");
+
+    assert!(matches!(landed.outcome, AttemptOutcome::Success));
+    let briefs = briefs(&provider);
+    let (_, coder) = briefs.iter().find(|(h, _)| h == "builders").expect("coder");
+    assert!(
+        coder.contains("without a report") && coder.contains("looked at: src/lib.rs."),
+        "{coder}"
+    );
+}
+
+/// When the server is what fails, the coder would only meet the same.
+#[test]
+fn a_scout_that_got_no_answer_at_all_ends_the_attempt() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(vec![
+        Script::ends_without_saying_so(),
+        Script::says("never reached"),
+    ]);
+    let repo = Repo::open(&subject.root).expect("open");
+    let landed = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+        .run(task, UnitId(0), Cause::Fresh, &mut control)
+        .expect("run");
+    assert_eq!(provider.remaining(), 1, "the coder was called anyway");
+    assert!(landed.change.is_none());
+}
+
+/// Two that lost themselves are an absence, and not a failure.
+#[test]
+fn an_attempt_in_which_both_lost_themselves_is_uncertain() {
     let subject = subject();
     let mut store = Store::in_memory().expect("store");
     let task = seed(&mut store);
@@ -888,15 +937,14 @@ fn a_localize_that_produces_nothing_ends_the_attempt_before_builders_runs() {
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
         Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
-        Script::says("never reached"),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
     let landed = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
         .run(task, UnitId(0), Cause::Fresh, &mut control)
         .expect("run");
 
-    assert_eq!(provider.remaining(), 1, "Builders was called anyway");
-    assert!(landed.change.is_none());
+    assert!(landed.change.is_some());
     assert_eq!(
         landed.outcome,
         AttemptOutcome::Uncertain {
@@ -904,7 +952,7 @@ fn a_localize_that_produces_nothing_ends_the_attempt_before_builders_runs() {
             // `Head::budget()`, so writing the number here twice is two things
             // that can disagree. Raising the budget to 16384 is what found this.
             why: Why::TruncatedAtCap {
-                budget: Head::Recon.budget()
+                budget: Head::Builders.budget()
             }
         },
         "an empty payload at the cap became something other than an absence"
@@ -1359,7 +1407,7 @@ fn a_recommended_retry_lands_the_task_back_on_the_board_and_the_retry_runs() {
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
         Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
-        Script::says("never reached"),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
     let first = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
@@ -1429,7 +1477,7 @@ fn a_retryable_ending_with_no_attempt_in_hand_asks_a_person_and_names_the_budget
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
         Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
-        Script::says("never reached"),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
     let landed = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
@@ -2765,27 +2813,24 @@ fn a_runaway_reasoning_trace_is_uncertain_and_buys_another_attempt() {
     let task = seed(&mut store);
 
     let (mut control, _handle) = ControlPoint::new();
-    let provider = Scripted::new(vec![
+    let lost = || {
         Script::raw(vec![
             Ok(Delta::Opened { ttfb_ms: 12 }),
             Ok(Delta::Reasoning("thinking ".repeat(400))),
-        ]),
-        Script::says("never reached"),
-    ]);
+        ])
+    };
+    let provider = Scripted::new(vec![lost(), lost(), Script::says("never reached")]);
     let repo = Repo::open(&subject.root).expect("open");
     let landed = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
         .limits(Limits {
             reasoning_ceiling: 1_000,
+            hurries: 0,
             ..Limits::default()
         })
         .run(task, UnitId(0), Cause::Fresh, &mut control)
         .expect("run");
 
-    assert_eq!(
-        provider.remaining(),
-        1,
-        "Builders ran after a dead Localize"
-    );
+    assert_eq!(provider.remaining(), 1);
     match landed.outcome {
         AttemptOutcome::Uncertain {
             why: Why::ReasoningRunaway { ceiling, .. },
@@ -2979,11 +3024,11 @@ fn work_that_was_sent_back_has_to_change() {
     );
 }
 
-/// A reviewer found something in work that had passed, and the scout of the
-/// correction came to nothing. The checks are still green, because they measure
-/// the work from before, and until 2027-01-01 that was called done.
+/// A reviewer found something in work that had passed, and the crew of the
+/// correction lost itself. The checks are still green, because they measure the
+/// work from before, and until 2027-01-01 that was called done.
 #[test]
-fn a_correction_that_never_reached_the_coder_is_not_done() {
+fn a_correction_that_nobody_made_is_not_done() {
     let subject = subject();
     let mut store = Store::in_memory().expect("store");
     let task = seed(&mut store);
@@ -2997,6 +3042,7 @@ fn a_correction_that_never_reached_the_coder_is_not_done() {
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
         Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
         Script::says("never reached"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
@@ -3004,6 +3050,7 @@ fn a_correction_that_never_reached_the_coder_is_not_done() {
     let second = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
         .toolchain(PASSING)
         .retry_available(true)
+        .review(Some("The last cent gets lost.".into()))
         .run(task, UnitId(0), Cause::Review { of }, &mut control)
         .expect("run");
 

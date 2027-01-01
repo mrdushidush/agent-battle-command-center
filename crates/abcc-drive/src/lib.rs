@@ -146,8 +146,8 @@ pub struct Landed {
     /// where a command lands (ADR-0004).
     pub state: TaskState,
     pub localize: PhaseReport,
-    /// `None` when Localize produced no artifact to hand over, which is the only
-    /// way the Change phase does not run.
+    /// `None` when the coder never started: the operator stopped the scout, or
+    /// nothing worked. A scout that only comes back without a report is no reason.
     pub change: Option<PhaseReport>,
     /// The closing snapshot's sha. `None` only when the operator said `Kill`,
     /// which is the one verb that keeps nothing.
@@ -408,8 +408,18 @@ impl<'a> Driver<'a> {
             control,
         )?;
 
-        let change = match &localize {
-            PhaseEnded::Answered { text, .. } => Some(self.phase(
+        let found = match &localize {
+            PhaseEnded::Answered { text, .. } => Some(text.clone()),
+            PhaseEnded::Unmeasured { why, .. } if lost_itself(why) => {
+                self.store.append(Event::Note {
+                    text: format!("{attempt} the scout gave no report; the coder starts without"),
+                })?;
+                Some(brief::no_report(&self.looked_at(attempt)?))
+            }
+            PhaseEnded::Stopped { .. } | PhaseEnded::Unmeasured { .. } => None,
+        };
+        let change = match found {
+            Some(found) => Some(self.phase(
                 Call {
                     attempt,
                     phase: AttemptPhase::Change,
@@ -417,12 +427,10 @@ impl<'a> Driver<'a> {
                     tools: &opened.workspace,
                     schema: None,
                 },
-                brief::change(&row, text, &self.words(refused.as_ref())),
+                brief::change(&row, &found, &self.words(refused.as_ref())),
                 control,
             )?),
-            // No artifact to hand over. Running Builders on an absence would
-            // spend a second model call to produce a second absence.
-            PhaseEnded::Stopped { .. } | PhaseEnded::Unmeasured { .. } => None,
+            None => None,
         };
 
         let worked = match &change {
@@ -433,6 +441,40 @@ impl<'a> Driver<'a> {
     }
 
     // -- the pieces --------------------------------------------------------
+
+    /// The files that were read in an attempt so far, each once.
+    fn looked_at(&self, attempt: AttemptId) -> Result<Vec<String>> {
+        let mut since = attempt.born();
+        let mut files: Vec<String> = Vec::new();
+        loop {
+            let page = self.store.read_from(since, RUNGS_PAGE)?;
+            let Some(last) = page.last() else {
+                return Ok(files);
+            };
+            since = last.seq;
+            for logged in page {
+                let Event::ToolCallEnded {
+                    attempt: of,
+                    tool,
+                    output: Some(output),
+                    ..
+                } = logged.event
+                else {
+                    continue;
+                };
+                // `src/lib.rs lines 1-40 of 120`, and then the lines.
+                let named = output.as_str().lines().next();
+                let named = named.and_then(|l| l.rsplit_once(" lines "));
+                if let Some((file, _)) = named
+                    && of == attempt
+                    && tool == "read_file"
+                    && !files.iter().any(|f| f == file)
+                {
+                    files.push(file.to_owned());
+                }
+            }
+        }
+    }
 
     fn words<'w>(&'w self, refused: Option<&'w brief::Refusal>) -> brief::Words<'w> {
         brief::Words {
@@ -1020,6 +1062,7 @@ impl<'a> Driver<'a> {
         // [`ending`] asks by pattern a few lines down, asked through the one
         // function that exists to answer it.
         let green = gate.as_ref().is_some_and(|m| m.headline.is_pass());
+        let earned = worked.coded() && !self.nobody_corrected(last, &opened, kept.as_ref())?;
         let judged = match (gate.as_mut(), kept.as_ref(), last) {
             (Some(measured), Some(closing), PhaseEnded::Answered { .. }) => {
                 self.judge(row, attempt, &opened, closing, measured, control)?
@@ -1049,9 +1092,7 @@ impl<'a> Driver<'a> {
             // review that times out or says nothing leaves this `Accomplished`.
             // What it buys is that the tree a person will never be asked about
             // has been read by something.
-            (Some(measured), Some(closing), PhaseEnded::Unmeasured { .. })
-                if green && worked.coded() =>
-            {
+            (Some(measured), Some(closing), PhaseEnded::Unmeasured { .. }) if green && earned => {
                 self.judge(row, attempt, &opened, closing, measured, control)?
             }
             // ⚠ Stated rather than omitted, like every other absence here — a
@@ -1074,7 +1115,7 @@ impl<'a> Driver<'a> {
         let spent = self.attempts_so_far(task)?;
         let ending = ending(
             last,
-            worked.coded(),
+            earned,
             attempt,
             kept.as_ref(),
             gate.as_ref(),
@@ -1132,6 +1173,24 @@ impl<'a> Driver<'a> {
             next: ending.next,
             judge: judged,
         })
+    }
+
+    /// Whether a reviewer's finding went back and came to nothing: the coder lost
+    /// itself and had changed nothing so far. The work from before is as green as
+    /// it was, and that says nothing about the finding. A coder that answers may
+    /// well say that the reviewer was wrong.
+    fn nobody_corrected(
+        &self,
+        last: &PhaseEnded,
+        opened: &Opened,
+        kept: Option<&Kept>,
+    ) -> Result<bool> {
+        let (true, PhaseEnded::Unmeasured { .. }, Some(kept)) = (self.review.is_some(), last, kept)
+        else {
+            return Ok(false);
+        };
+        let changed = self.repo.changed_between(&opened.opening.sha, &kept.sha)?;
+        Ok(changed.is_empty())
     }
 
     /// Walk the deterministic ladder over the attempt's own snapshot pair, and
@@ -1424,6 +1483,22 @@ impl<'a> Driver<'a> {
 /// Who a stop is attributed to. One constant, because every verb on the control
 /// channel came from the console and there is nobody else it could be.
 const OPERATOR: &str = "operator";
+
+/// Whether a scout came back without a report because it lost itself, and not
+/// because nothing works. The coder has the whole task and can look for itself.
+///
+/// Until 2027-01-01 this ended the attempt, as *a second absence*. In 73 measured
+/// tasks the scout came back with nothing three times, twice because it read the
+/// same lines in a circle, and these were three of the five lost defects.
+const fn lost_itself(why: &Why) -> bool {
+    matches!(
+        why,
+        Why::BudgetExhausted { .. }
+            | Why::TruncatedAtCap { .. }
+            | Why::ReasoningRunaway { .. }
+            | Why::SaidNothing { .. }
+    )
+}
 
 /// How much log [`Driver::refusal_under`] reads at a time.
 ///

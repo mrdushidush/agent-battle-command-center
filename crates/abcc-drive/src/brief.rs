@@ -235,6 +235,21 @@ pub fn chat_refused(refusal: &Refusal) -> String {
     refused_before(Some(refusal)).trim_start().to_owned()
 }
 
+/// What stands in the place of the scout's report when there is none.
+#[must_use]
+pub fn no_report(looked_at: &[String]) -> String {
+    let files = looked_at.iter().take(12).cloned().collect::<Vec<_>>();
+    let looked = if files.is_empty() {
+        String::new()
+    } else {
+        format!(" It had looked at: {}.", files.join(", "))
+    };
+    format!(
+        "Recon came back without a report, so nobody has found the place yet. Find it yourself \
+         first, and then go on with the change.{looked}"
+    )
+}
+
 /// What Builders is asked, opening the Change phase.
 ///
 /// ⚠ Recon's answer arrives as *a claim about the tree*, and it is labelled as
