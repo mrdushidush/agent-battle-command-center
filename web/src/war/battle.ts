@@ -2,7 +2,8 @@
  * What moves in the war room: squads on the road, shots, shields, light and the
  * camera. No WebGL and no React here, so all of it can be tested.
  */
-import {
+import { 
+  FRONT,
   type Vec3, PEAK, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
 } from './mountain';
 import { type SquadKind, type WarAgent, type WarTask, assignSlots, isActive } from './board';
@@ -183,7 +184,7 @@ export class Battle {
     const p = spots[slot];
     const zoom = slot === PEAK ? 1.55 : 2.1;
     Object.assign(this.aim, {
-      turn: wrap(-Math.PI / 2 + 0.34 - Math.atan2(p.y, p.x)),
+      turn: wrap(-Math.PI / 2 + FRONT - Math.atan2(p.y, p.x)),
       zoom,
       x: p.x * 0.8,
       y: p.y * 0.8,

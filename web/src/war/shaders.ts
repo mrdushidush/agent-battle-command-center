@@ -43,26 +43,27 @@ float beam(vec3 w){return (.86+.14*sin(w.z*230.-T*5.))*(.94+.06*hash(vec2(floor(
 `;
 
 export const LAND_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 r;
-uniform vec4 ST[${PLACE_COUNT}];out vec3 l,w,N;out vec2 rd;out vec3 tr;
-void main(){l=p;w=world(p);N=turned(n);rd=r.xy;vec4 s=ST[int(r.z)];float k=smoothstep(.20,.045,r.w);tr=vec3(s.x*k,s.y*k,s.z*smoothstep(.13,.02,r.w));gl_Position=place(w);}`;
+layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 r;layout(location=3)in vec2 b;
+uniform vec4 ST[${PLACE_COUNT}];out vec3 l,w,N;out vec2 rd;out vec3 tr;out vec2 bake;out float foot;
+void main(){l=p;w=world(p);N=turned(n);rd=r.xy;bake=b;vec4 s=ST[int(r.z)];float k=smoothstep(.20,.045,r.w);tr=vec3(s.x*k,s.y*k,s.z*smoothstep(.13,.02,r.w));foot=s.w*smoothstep(.14,.03,r.w);gl_Position=place(w);}`;
 
 export const LAND_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 l,w,N;in vec2 rd;in vec3 tr;uniform float SW;
-void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(N),v=normalize(EYE-w);float nv=abs(dot(n,v)),sea=smoothstep(.004,-.006,l.z);
-  // contour lines, every fifth one brighter; they fade before they get too close together
-  float z=l.z*46.,fz=fwidth(z),c1=(1.-smoothstep(.6,1.6,abs(fract(z-.5)-.5)/max(fz,1e-4)))*smoothstep(.85,.35,fz),z4=z/5.,f4=fwidth(z4),c5=(1.-smoothstep(.8,2.,abs(fract(z4-.5)-.5)/max(f4,1e-4)))*smoothstep(.8,.3,f4);
+in vec3 l,w,N;in vec2 rd;in vec3 tr;in vec2 bake;in float foot;uniform float SW;uniform vec2 RO;
+vec3 toLand(vec3 q){return vec3(RO.x*q.x+RO.y*q.y,-RO.y*q.x+RO.x*q.y,q.z);}
+void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v)),sea=smoothstep(.004,-.006,l.z);
+  float z=l.z*46.,fz=fwidth(z),c1=(1.-smoothstep(.42,1.15,abs(fract(z-.5)-.5)/max(fz,1e-4)))*smoothstep(.85,.35,fz),z4=z/5.,f4=fwidth(z4),c5=(1.-smoothstep(.55,1.45,abs(fract(z4-.5)-.5)/max(f4,1e-4)))*smoothstep(.8,.3,f4);
   float a=atan(l.y,l.x)*36./3.14159265,rr=length(l.xy)*10.,ga=(1.-smoothstep(.5,1.5,abs(fract(a-.5)-.5)/max(fwidth(a),1e-4))),gr=(1.-smoothstep(.5,1.5,abs(fract(rr-.5)-.5)/fwidth(rr)));
-  float lit=max(0.,dot(n,normalize(vec3(-.45,-.35,.75)))),fr=pow(max(0.,1.-nv),2.2);
-  vec3 col=mix(mix(AMBER,MINT,min(1.,tq.x)),PINK,min(1.,tq.y));float e=.008+.075*lit*lit*lit+.12*fr+(c1*.21+c5*.56)*(.45+.9*lit);e*=1.-sea;
-  e+=sea*(gr*.16+ga*.07*smoothstep(1.2,3.,rr)+.012);
-  // the road
-  float d=abs(rd.x),fd=fwidth(rd.x),edge=smoothstep(fd*1.6+.0012,.0,abs(d-.0115)),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9)),on=smoothstep(.013,.010,d);
-  vec3 c=col*e;c=mix(c,c*.25,on*(1.-sea));c+=(1.-sea)*(mix(AMBER*1.3,MINT,min(1.,tq.x))*edge*.75+vec3(1.,.75,.35)*dash*.5);
-  // a radar beam goes round, rings run out from what has just happened, and the fortress under the pointer has a ring
-  float sw=fract((atan(l.y,l.x)-SW)/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.10+.35*c1+.25*gr*sea);c+=vec3(1.,.85,.6)*tq.z*.12+col*wave(l.xy)*(.45+.8*c1);
+  vec3 L=normalize(vec3(-.78,-.52,.26));float occ=clamp(bake.x,0.,1.),sun=clamp(bake.y,0.,1.),ndl=max(0.,dot(n,L)),steep=1.-smoothstep(.58,.94,n.z),spec=pow(max(0.,dot(n,normalize(L+v))),48.)*sun*occ*steep,fr=pow(max(0.,1.-nv),3.);
+  vec3 col=mix(mix(AMBER,MINT,min(1.,tq.x)),PINK,min(1.,tq.y));
+  float face=occ*(.006+sun*ndl*(.05+.42*steep)+.38*spec)+.07*fr*occ;
+  float lines=(c1*.26+c5*.62)*(.70+.35*sun);
+  float e=(face+lines)*(1.-sea);e+=sea*(gr*.14+ga*.06*smoothstep(1.2,3.,rr)+.010);
+  float d=abs(rd.x),fd=fwidth(rd.x),core=1.-smoothstep(0.,max(.0048,fd*2.6),d),halo=exp(-d*d/max(1e-6,(.012+fd)*(.012+fd))),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9)),on=smoothstep(.016,.009,d);
+  vec3 c=col*e;c*=1.-.42*on*(1.-sea);c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*1.25+halo*.32)+vec3(1.,.86,.48)*dash*.40);
+  c+=col*foot*(.08+.18*tq.z)*(1.-sea);
+  float sw=fract((atan(l.y,l.x)-SW)/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.08+.28*c1+.20*gr*sea);c+=vec3(1.,.85,.6)*tq.z*.10+col*wave(l.xy)*(.40+.7*c1);
   float hd=length(l.xy-HV.xy);c+=vec3(1.,.9,.6)*HV.w*(smoothstep(.005+fd,.0,abs(hd-HV.z))*1.2+.10*step(hd,HV.z));
-  c+=AMBER*rim(w)*.9;O=safe(vec4(c*k*beam(w),k*(sea>.5?.10:.80)));}`;
+  c+=AMBER*rim(w)*.9;O=safe(vec4(c*k*beam(w),k*(sea>.5?.10:.88)));}`;
 
 export const FORT_VERTEX = `${HOLO_VERTEX}
 layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 q;layout(location=3)in vec2 i;

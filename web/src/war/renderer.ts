@@ -252,7 +252,7 @@ export class WarRoomRenderer {
 
   // ---------- loading
   setLand(land: LandMesh) {
-    if (!this.gone) this.landMesh ??= this.mesh(land.vertices, [3, 3, 4], land.indices);
+    if (!this.gone) this.landMesh ??= this.mesh(land.vertices, [3, 3, 4, 2], land.indices);
   }
 
   /** Loads the pictures of the room for a format; the old one stays until they are here */

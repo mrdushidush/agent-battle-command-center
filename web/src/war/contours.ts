@@ -1,4 +1,4 @@
-import { type LandMesh, ROAD_LENGTH, road } from './mountain';
+import { LAND_STRIDE, type LandMesh, ROAD_LENGTH, road } from './mountain';
 
 /** Lines of equal height, seen from above. Four numbers per piece: x, y, x, y */
 export interface Contours {
@@ -12,7 +12,7 @@ const LINES = 46;
 
 export function buildContours({ vertices, indices }: LandMesh): Contours {
   const out: [number[], number[]] = [[], []];
-  const height = (i: number) => vertices[i * 10 + 2] * LINES;
+  const height = (i: number) => vertices[i * LAND_STRIDE + 2] * LINES;
   for (let t = 0; t < indices.length; t += 3) {
     const corners = [indices[t], indices[t + 1], indices[t + 2]];
     const heights = corners.map(height);
@@ -28,8 +28,8 @@ export function buildContours({ vertices, indices }: LandMesh): Contours {
         if (ha < level === hb < level) continue;
         const k = (level - ha) / (hb - ha);
         ends.push(
-          vertices[a * 10] + (vertices[b * 10] - vertices[a * 10]) * k,
-          vertices[a * 10 + 1] + (vertices[b * 10 + 1] - vertices[a * 10 + 1]) * k,
+          vertices[a * LAND_STRIDE] + (vertices[b * LAND_STRIDE] - vertices[a * LAND_STRIDE]) * k,
+          vertices[a * LAND_STRIDE + 1] + (vertices[b * LAND_STRIDE + 1] - vertices[a * LAND_STRIDE + 1]) * k,
         );
       }
       if (ends.length === 4) out[level % 5 ? 0 : 1].push(...ends);

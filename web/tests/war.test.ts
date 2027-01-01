@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Battle } from '../src/war/battle';
 import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
 import { buildContours } from '../src/war/contours';
-import { FORT_STRIDE, PEAK, PLACE_COUNT, SLOT_COUNT, buildForts, buildLand, buildTank, fortSize, slotLevel, spots } from '../src/war/mountain';
+import { FORT_STRIDE, FRONT, LAND_STRIDE, PEAK, PLACE_COUNT, SLOT_COUNT, buildForts, buildLand, buildTank, fortSize, slotLevel, spots } from '../src/war/mountain';
 import { clockText } from '../src/war/wallScreen';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
@@ -29,12 +29,31 @@ describe('the mountain', () => {
   it('gives the graphics card only real numbers', () => {
     const land = buildLand();
     expect(allFinite(land.vertices)).toBe(true);
-    expect(Math.max(...[...land.indices.slice(-600)])).toBeLessThan(land.vertices.length / 10);
+    expect(Math.max(...[...land.indices.slice(-600)])).toBeLessThan(land.vertices.length / LAND_STRIDE);
     const contours = buildContours(land);
     expect(contours.minor.length).toBeGreaterThan(contours.major.length);
     expect(contours.major.length % 4).toBe(0);
     expect(allFinite(contours.minor)).toBe(true);
     expect(allFinite(buildTank())).toBe(true);
+  });
+
+  it('gives every fortress flat ground of its own, and nothing in front of it', () => {
+    const { vertices } = buildLand();
+    spots.slice(0, PEAK).forEach((spot, slot) => {
+      const size = fortSize(spot.level, slot);
+      const camera = Math.atan2(spot.y, spot.x) - FRONT;
+      let under = 0;
+      for (let i = 0; i < vertices.length; i += LAND_STRIDE) {
+        const [x, y, z] = [vertices[i] - spot.x, vertices[i + 1] - spot.y, vertices[i + 2] - spot.z];
+        const ahead = x * Math.cos(camera) + y * Math.sin(camera);
+        const side = Math.abs(x * Math.sin(camera) - y * Math.cos(camera));
+        if (Math.hypot(x, y) < size) {
+          under++;
+          if (vertices[i + 8] !== slot || Math.abs(z) > 0.02) throw new Error(`slot ${slot} stands on the ground of ${vertices[i + 8]}, ${z} off`);
+        } else if (ahead > 0.04 && side < size && z > ahead * 0.38 + 0.012) throw new Error(`something ${z} high stands ${ahead} in front of slot ${slot}`);
+      }
+      expect(under).toBeGreaterThan(20);
+    });
   });
 
   it('builds each fortress on its own slot, for every level', () => {
