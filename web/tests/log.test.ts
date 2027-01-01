@@ -145,6 +145,17 @@ describe('edited code', () => {
     expect(writtenFile('edit_file')).toBe('');
   });
 
+  it('is the whole of what was written, also when the tool only says where', () => {
+    const c = newCampaign();
+    const events = [
+      { kind: 'task_created', mission: 1, title: 'a', prompt: 'a' },
+      { kind: 'attempt_started', task: 1 },
+      { kind: 'tool_call_ended', attempt: 2, tool: 'write_file', exit: null, output: 'created src/a.rs (20 bytes, 2 lines)', wrote: 'fn a() {\n}\n' },
+    ] as Event[];
+    const written = events.map((event, i) => take(c, { seq: i + 1, at_ms: i, event }));
+    expect(written).toEqual([null, null, { task: 1, file: 'src/a.rs', text: 'fn a() {\n}' }]);
+  });
+
   it('is taken from an edit that worked, and from nothing else', () => {
     const said = 'edited src/a b.ts: replaced 1 occurrence at line 2; the file now has 3 lines\nlines 1-3 now read:\nlet a = 1;\n  let b = 2;\n';
     expect(editedCode('edit_file', said)).toEqual({ file: 'src/a b.ts', text: 'let a = 1;\n  let b = 2;' });

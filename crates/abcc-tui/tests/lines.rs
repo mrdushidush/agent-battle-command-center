@@ -90,6 +90,7 @@ fn a_tools_unmeasured_ending_and_a_rung_are_clipped_too() {
         // is the bigger of the two — `MAX_READ_BYTES` is 64 KiB. Same rule, and
         // it is asserted here rather than assumed: one event is one line.
         output: Some(Secrets::default().scrub(REAL_500).text),
+        wrote: None,
     });
     assert_one_line(&tool);
 
@@ -247,6 +248,7 @@ fn a_tool_line_sizes_its_output_and_says_when_nobody_recorded_one() {
         unmeasured: None,
         arguments: None,
         output: Some(Secrets::default().scrub(body).text),
+        wrote: None,
     });
     assert_one_line(&sized);
     assert!(
@@ -262,6 +264,7 @@ fn a_tool_line_sizes_its_output_and_says_when_nobody_recorded_one() {
         unmeasured: None,
         arguments: None,
         output: None,
+        wrote: None,
     });
     assert_one_line(&archived);
     assert!(
@@ -282,6 +285,7 @@ fn a_tool_line_sizes_its_output_and_says_when_nobody_recorded_one() {
         unmeasured: None,
         arguments: None,
         output: Some(Secrets::default().scrub("").text),
+        wrote: None,
     });
     assert_one_line(&empty);
     assert_ne!(
@@ -316,6 +320,7 @@ fn an_unmeasured_call_spends_its_line_on_the_reason_instead() {
         }),
         arguments: None,
         output: Some(Secrets::default().scrub(REAL_500).text),
+        wrote: None,
     });
     assert_one_line(&text);
     assert!(

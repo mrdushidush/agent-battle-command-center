@@ -810,6 +810,7 @@ fn a_tools_output_is_tallied_and_an_unrecorded_one_is_not_a_zero() {
                 unmeasured: None,
                 arguments: None,
                 output: output.map(|o| Secrets::default().scrub(o).text),
+                wrote: None,
             },
         );
     }

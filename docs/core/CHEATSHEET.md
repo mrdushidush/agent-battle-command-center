@@ -133,6 +133,18 @@ Your checks still decide, and you still accept.
 
 Runs in a terminal are not reviewed by anybody but you: `abcc review`.
 
+## How it went, and seeing it again
+
+On the page of `abcc serve`, at the bottom right:
+
+- **Statistics** counts what was won and lost in this project, by level and by
+  model, and lists the orders.
+- **Watch again**, there and on every finished task, plays an order back. The
+  slider jumps to any moment, and **Back to now** ends it. A run that is going on
+  is not disturbed by it.
+- **Sound** is one switch for the battle and the voices. **Plain words** says
+  "In work" for "Under attack", and so on.
+
 ## Three commands for looking
 
 * `abcc replay t42` — one task, after the fact. Start here, always.

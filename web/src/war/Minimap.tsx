@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { current } from '../log/store';
 import type { Contours } from './contours';
 import { roadLine } from './contours';
 import { type Phase, isActive } from './board';
@@ -104,7 +103,7 @@ export function Minimap({ onSelect }: { onSelect: (task: number | null) => void 
     const tick = (now: number) => {
       if (gone) return;
       frame = requestAnimationFrame(tick);
-      if (now - last < (isModelBusy(current()) ? 66 : 31)) return;
+      if (now - last < (isModelBusy() ? 66 : 31)) return;
       last = now;
       stepBattle(now);
       draw();

@@ -5,6 +5,7 @@
 import type { Phase, WarTask } from './board';
 import type { Script } from './battle';
 import { MAX_LEVEL, clamp } from './mountain';
+import { word } from './words';
 
 export const WALL_WIDTH = 2048;
 /** The most the screen can hold. A low and wide wall shows less of it, and so everything is larger. */
@@ -33,15 +34,15 @@ export interface WallBoard {
   tasks: WarTask[];
 }
 
-export const phaseLook: Record<Phase, { word: string; colour: string }> = {
-  waiting: { word: 'Waiting', colour: '#ffb454' },
-  moving: { word: 'Moving in', colour: '#ffd9a8' },
-  fighting: { word: 'Under attack', colour: '#8fdcff' },
-  testing: { word: 'Being checked', colour: '#ffd97a' },
-  paused: { word: 'On hold', colour: '#b9a7d6' },
-  help: { word: 'Needs you', colour: '#ff9a3c' },
-  taken: { word: 'Taken', colour: '#35ffb0' },
-  lost: { word: 'Lost', colour: '#ff3f82' },
+export const phaseLook: Record<Phase, { colour: string }> = {
+  waiting: { colour: '#ffb454' },
+  moving: { colour: '#ffd9a8' },
+  fighting: { colour: '#8fdcff' },
+  testing: { colour: '#ffd97a' },
+  paused: { colour: '#b9a7d6' },
+  help: { colour: '#ff9a3c' },
+  taken: { colour: '#35ffb0' },
+  lost: { colour: '#ff3f82' },
 };
 
 export const clockText = (seconds: number) => {
@@ -176,35 +177,35 @@ function drawTask(c: CanvasRenderingContext2D, { task, script, agent, model, sec
   }
   c.font = `700 54px ${DISPLAY}`;
   c.fillStyle = look.colour;
-  c.fillText(fit(c, look.word, 570), SIDE, height - 34);
+  c.fillText(fit(c, word(task.phase), 570), SIDE, height - 34);
   return task.phase === 'taken' || task.phase === 'lost' ? 0.34 : bright;
 }
 
 function drawBoard(c: CanvasRenderingContext2D, tasks: WarTask[], height: number) {
   c.font = `700 44px ${DISPLAY}`;
   c.fillStyle = '#ffc98a';
-  c.fillText(tasks.length ? 'All targets' : 'No targets on the mountain', 120, 74);
+  c.fillText(word(tasks.length ? 'all' : 'none'), 120, 74);
   if (!tasks.length) {
     c.font = `500 34px ${MONO}`;
     c.fillStyle = '#6f95a8';
-    c.fillText('Put a task on the board and its fortress goes up here.', 120, 140);
+    c.fillText(word('first'), 120, 140);
     return 0.16;
   }
   const count = (...p: Phase[]) => tasks.filter((t) => p.includes(t.phase)).length;
   const numbers: [number, string, string][] = [
-    [count('taken'), 'taken', phaseLook.taken.colour],
-    [count('lost'), 'lost', phaseLook.lost.colour],
-    [count('moving', 'fighting', 'testing', 'help'), 'under attack', phaseLook.fighting.colour],
+    [count('taken'), word('taken').toLowerCase(), phaseLook.taken.colour],
+    [count('lost'), word('lost').toLowerCase(), phaseLook.lost.colour],
+    [count('moving', 'fighting', 'testing', 'help'), word('fighting').toLowerCase(), phaseLook.fighting.colour],
     [count('waiting', 'paused'), 'waiting', phaseLook.waiting.colour],
   ];
-  numbers.forEach(([n, word, colour], i) => {
+  numbers.forEach(([n, what, colour], i) => {
     const x = 120 + i * 235;
     c.font = `700 110px ${DISPLAY}`;
     c.fillStyle = n ? colour : '#24485a';
     c.fillText(String(n), x, 250);
     c.font = `500 28px ${MONO}`;
     c.fillStyle = '#9cc3d6';
-    c.fillText(word, x, 300);
+    c.fillText(what, x, 300);
   });
   // one column per level, one block per task
   const x0 = 1100;

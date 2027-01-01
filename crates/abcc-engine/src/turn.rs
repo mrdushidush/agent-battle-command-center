@@ -1063,6 +1063,10 @@ impl<'a> TurnLoop<'a> {
                         // *after* the record would make this field say the model
                         // read 14,017 bytes it never saw.
                         output: Some(shown.clone()),
+                        wrote: (result.unmeasured.is_none())
+                            .then(|| written(spec.name, &call.arguments))
+                            .flatten()
+                            .map(|code| self.secrets.scrub(code).text),
                     });
                     body.append(Message::tool_result(&call.id, shown));
                 }
@@ -1097,6 +1101,7 @@ impl<'a> TurnLoop<'a> {
                         // different facts, and the second one is the prompt
                         // surface. Deriving it from the first is what F708 was.
                         output: Some(refusal.clone()),
+                        wrote: None,
                     });
                     // The model is told, in its own transcript. A refusal it
                     // cannot see is a refusal it asks for again.
@@ -1428,4 +1433,19 @@ fn seed_for(attempt: AttemptId, posting: Posting, round: u32) -> u32 {
     let seed = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
     // One value means *choose your own*, so it is the one this may not hand back.
     if seed == LLAMA_RANDOM_SEED { 0 } else { seed }
+}
+
+/// The most of one piece of code that goes on the log.
+const MOST_WRITTEN: usize = 12_000;
+
+/// The code in the arguments of a call that writes a file.
+fn written(tool: &str, arguments: &str) -> Option<String> {
+    let field = match tool {
+        "edit_file" => "new_text",
+        "write_file" => "content",
+        _ => return None,
+    };
+    let given: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let code = given.get(field)?.as_str()?;
+    (!code.trim().is_empty()).then(|| code.chars().take(MOST_WRITTEN).collect())
 }

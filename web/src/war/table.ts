@@ -2,7 +2,7 @@
  * The battle on the table, fed by the log. The war room and the minimap both
  * show it, so a squad is at the same place in both.
  */
-import { type Snapshot, current, onWritten, subscribe } from '../log/store';
+import { type Snapshot, current, onCut, onWritten, present, subscribe } from '../log/store';
 import { type Written, isOver, isRunning } from '../log/campaign';
 import { Battle } from './battle';
 import { CREW, selectTasks } from './board';
@@ -14,7 +14,10 @@ export const battle = new Battle();
 if (import.meta.env.DEV) Object.assign(globalThis, { battle });
 
 /** A local model and these pictures share one graphics card, and the model comes first */
-export const isModelBusy = (s: Snapshot) => s.tasks.some(isRunning) || (s.status.running && s.orders.some((o) => o.state === 'planning'));
+export function isModelBusy(): boolean {
+  const { tasks, status, orders } = present();
+  return tasks.some(isRunning) || (status.running && orders.some((o) => o.state === 'planning'));
+}
 
 /** Code from the past is on the wall at once; only new code is fired letter by letter */
 function write({ task, file, text }: Written) {
@@ -41,7 +44,7 @@ export function connectBattle(): () => void {
       battle.update(selectTasks(tasks), CREW);
     };
     feed();
-    const stops = [subscribe(feed), onWritten(write)];
+    const stops = [subscribe(feed), onWritten(write), onCut(() => battle.cut())];
     disconnect = () => stops.forEach((stop) => stop());
   }
   return () => {

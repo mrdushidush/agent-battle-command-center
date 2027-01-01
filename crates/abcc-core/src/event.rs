@@ -520,6 +520,15 @@ pub enum Event {
         /// output on disk verbatim.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<Scrubbed>,
+        /// The code this call put into a file, when it is one that writes and it
+        /// worked. For screens: the war room fires it at the fortress, also when
+        /// an old battle is watched again. Nothing else reads it, and the model
+        /// never sees it again.
+        ///
+        /// The tree has the code as well, but only as it ended, and a worktree
+        /// is gone once its task is over. The end of a long text is left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrote: Option<Scrubbed>,
     },
 
     // -- the gate ----------------------------------------------------------

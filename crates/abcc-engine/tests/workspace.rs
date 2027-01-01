@@ -10,6 +10,7 @@ use std::path::Path;
 
 use abcc_core::event::Event;
 use abcc_core::outcome::Why;
+use abcc_core::redact::Scrubbed;
 use abcc_core::seq::{AttemptId, Seq};
 use abcc_engine::provider::ToolCall;
 use abcc_engine::scripted::{Script, Scripted};
@@ -575,6 +576,12 @@ fn the_loop_drives_this_workspace_and_the_write_lands_on_disk() {
             "write_file",
             r#"{"path":"src/new.rs","content":"fn main() {}\n"}"#,
         ),
+        // The second one fits nowhere, so its code is not in any file.
+        Script::calls(
+            "t2",
+            "edit_file",
+            r#"{"path":"src/new.rs","old_text":"fn other()","new_text":"fn two()"}"#,
+        ),
         Script::says("written"),
     ]);
     let (mut control, _handle) = ControlPoint::new();
@@ -593,7 +600,7 @@ fn the_loop_drives_this_workspace_and_the_write_lands_on_disk() {
     match &ended {
         PhaseEnded::Answered { text, report } => {
             assert_eq!(text, "written");
-            assert_eq!(report.tool_calls, 1);
+            assert_eq!(report.tool_calls, 2);
             assert_eq!(report.denials, 0);
         }
         other => panic!("expected an answer, got {other:?}"),
@@ -602,16 +609,29 @@ fn the_loop_drives_this_workspace_and_the_write_lands_on_disk() {
         fs::read_to_string(dir.path().join("src/new.rs")).expect("read"),
         "fn main() {}\n"
     );
-    let ended_call = log
+    let ended_calls: Vec<_> = log
         .iter()
-        .find_map(|e| match e {
+        .filter_map(|e| match e {
             Event::ToolCallEnded {
-                tool, unmeasured, ..
-            } => Some((tool.clone(), unmeasured.clone())),
+                tool,
+                unmeasured,
+                wrote,
+                ..
+            } => Some((
+                tool.as_str(),
+                unmeasured.is_none(),
+                wrote.as_ref().map(Scrubbed::as_str),
+            )),
             _ => None,
         })
-        .expect("the tool call is on the log");
-    assert_eq!(ended_call, ("write_file".to_owned(), None));
+        .collect();
+    assert_eq!(
+        ended_calls,
+        [
+            ("write_file", true, Some("fn main() {}\n")),
+            ("edit_file", false, None)
+        ]
+    );
 }
 
 /// 🚨 The ceiling refuses before this workspace is asked, so the file tool that

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { current, useCampaign } from '../log/store';
+import { clock, current, onNews, useCampaign } from '../log/store';
 import { CREW, type WarTask, isActive, warTask } from './board';
 import { SHOT_COLOURS } from './battle';
 import { QUALITY, SQUAD_COLOURS, WarRoomRenderer } from './renderer';
 import { type WallBoard, type WallTask, createWall, drawWall, phaseLook } from './wallScreen';
 import { WarSound } from './sound';
+import { Radio, type Spoken } from './voices';
+import { word } from './words';
 import { battle, connectBattle, isModelBusy, loadTerrain, stepBattle } from './table';
 
 const css = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(Math.min(1, v) ** 0.6 * 255)).join(' ')})`;
@@ -21,7 +23,7 @@ const FRAME_GAP = { full: 12, saver: 31 };
 export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task: number | null) => void }) {
   const campaign = useCampaign();
   const tasks = campaign.tasks.map(warTask);
-  const planning = campaign.status.running ? campaign.orders.find((o) => o.state === 'planning') : undefined;
+  const planning = campaign.status.running || campaign.replaying ? campaign.orders.find((o) => o.state === 'planning') : undefined;
 
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
@@ -31,10 +33,18 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
   useEffect(() => connectBattle(), []);
 
   const [sound] = useState(() => new WarSound());
+  /** Who talks on the radio right now */
+  const [spoken, setSpoken] = useState<Spoken | null>(null);
   useEffect(() => sound.set(volume), [sound, volume]);
   useEffect(() => {
     battle.onEvent = (e) => sound.play(e.kind, e.slot === battle.focus);
+    const radio = new Radio(async (line) => {
+      await sound.voice(line.file, () => setSpoken(line));
+      setSpoken(null);
+    });
+    const stop = onNews((news) => radio.hear(news));
     return () => {
+      stop();
       battle.onEvent = null;
       sound.close();
     };
@@ -83,7 +93,7 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
         agent: CREW.find((a) => a.id === task.agentId)?.name ?? '',
         model: view?.model ?? '',
         wrote: view?.wrote ?? '',
-        seconds: task.startedAt ? ((task.finishedAt ?? Date.now()) - task.startedAt) / 1000 : 0,
+        seconds: task.startedAt ? ((task.finishedAt ?? clock()) - task.startedAt) / 1000 : 0,
         note: view && view.tries > 1 ? `Try ${view.tries}` : view?.trouble ? `Ended by: ${view.trouble}` : '',
       };
     };
@@ -91,7 +101,7 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
     const tick = (now: number) => {
       if (stopped) return;
       frame = requestAnimationFrame(tick);
-      const mode = isModelBusy(current()) ? 'saver' : 'full';
+      const mode = isModelBusy() ? 'saver' : 'full';
       if (!renderer || now - last < FRAME_GAP[mode]) return;
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
@@ -112,7 +122,7 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
         // the wall screen: smoothly while code is written, otherwise once a second
         const content = wallContent();
         const rows = renderer.wallHeight;
-        const key = rows + (content.kind === 'task' ? `${content.task.id}${content.task.phase}${content.script?.fired ?? ''}${Math.floor(content.seconds)}${content.wrote}` : `board${battle.revision}${content.tasks.map((t) => t.phase).join()}`);
+        const key = word('all') + rows + (content.kind === 'task' ? `${content.task.id}${content.task.phase}${content.script?.fired ?? ''}${Math.floor(content.seconds)}${content.wrote}` : `board${battle.revision}${content.tasks.map((t) => t.phase).join()}`);
         if (key !== wallKey && battle.clock - wallAt > 1 / 15) {
           wallKey = key;
           wallAt = battle.clock;
@@ -242,17 +252,21 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
                 >
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: SQUAD_CSS[agent.id] }} />
                   <span className="shrink-0 text-gray-100">{agent.name}</span>
+                  {spoken?.who === agent.kind ? (
+                    <span className="truncate text-gray-100">“{spoken.words}”</span>
+                  ) : (
                   <span className="truncate" style={{ color: task ? phaseLook[task.phase].colour : plans ? phaseLook.fighting.colour : '#7d8b94' }}>
-                    {task ? task.title : plans ? `plans: ${plans.title}` : 'at the base'}
+                    {task ? task.title : plans ? `plans: ${plans.title}` : word('base')}
                   </span>
+                  )}
                 </button>
               </li>
             );
           })}
         </ul>
         <p className="glass flex w-fit flex-wrap gap-x-3 px-2 py-1">
-          <span style={{ color: phaseLook.taken.colour }}>{count((t) => t.phase === 'taken')} taken</span>
-          <span style={{ color: phaseLook.lost.colour }}>{count((t) => t.phase === 'lost')} lost</span>
+          <span style={{ color: phaseLook.taken.colour }}>{count((t) => t.phase === 'taken')} {word('taken').toLowerCase()}</span>
+          <span style={{ color: phaseLook.lost.colour }}>{campaign.tasks.filter((t) => t.state === 'failed').length} {word('lost').toLowerCase()}</span>
           <span style={{ color: phaseLook.waiting.colour }}>{count((t) => t.phase === 'waiting' || t.phase === 'paused')} waiting</span>
         </p>
         {focus >= 0 && (
@@ -261,7 +275,7 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
             onClick={() => lookAt(-1)}
             className="glass pointer-events-auto cursor-pointer px-2 py-1 text-amber-200 hover:bg-black"
           >
-            Whole mountain
+            {word('overview')}
           </button>
         )}
       </div>

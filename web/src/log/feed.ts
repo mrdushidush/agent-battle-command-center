@@ -100,8 +100,9 @@ function step(tool: string, output: string, ok: boolean | null, ran: boolean): S
 /** The reviewer answers in a fixed form; everybody else in sentences */
 function said(text: string): string {
   try {
-    const { assessment, findings } = JSON.parse(text) as { assessment?: string; findings?: { what?: string; claim?: string }[] };
-    if (assessment) return [assessment, ...(findings ?? []).map((f) => `- ${f.what ?? f.claim ?? JSON.stringify(f)}`)].join('\n');
+    // the Rust side is `Review` in `crates/abcc-gate/src/judge.rs`
+    const { assessment, findings } = JSON.parse(text) as { assessment?: string; findings?: { at?: string; defect?: string }[] };
+    if (assessment) return [assessment, ...(findings ?? []).map((f) => `- ${f.defect ?? JSON.stringify(f)}${f.at ? ` (${f.at})` : ''}`)].join('\n');
   } catch {
     /* sentences */
   }
@@ -109,7 +110,7 @@ function said(text: string): string {
 }
 
 /** The CTO answers in a fixed form as well */
-const isPlan = (text: string) => /^\s*\{\s*"(questions|summary)"/.test(text);
+const isPlan = (text: string) => /^\s*\{\s*"/.test(text) && /"(questions|tasks)"\s*:/.test(text);
 
 /** A report can be long. Its beginning is enough in the feed, the rest is behind a click. */
 const SHORT = 180;

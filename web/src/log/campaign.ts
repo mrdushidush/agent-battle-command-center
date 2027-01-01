@@ -58,6 +58,8 @@ export interface TaskView {
   review: ReviewView | null;
   /** What it was ordered with */
   mission: number;
+  /** What it is a part of for a person: its mission if that was an order, or only itself */
+  order: number;
   /** The task it comes after and builds on */
   after: number | null;
   createdAt: number;
@@ -168,7 +170,7 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', review: null, mission: event.mission, after: null, createdAt: at_ms, startedAt: null, finishedAt: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', question: '', asks: null, ordered: null, landed: '', review: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null,
     });
     return null;
   }
@@ -260,7 +262,8 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
     case 'tool_call_ended': {
       task.steps++;
       task.wrote = writtenFile(event.tool, event.output) || task.wrote;
-      const code = editedCode(event.tool, event.output);
+      // logs from before 2027 only have what the tool said, and that only of short edits
+      const code = event.wrote ? { file: task.wrote, text: event.wrote.trim() } : editedCode(event.tool, event.output);
       return code && { task: task.id, ...code };
     }
     case 'rung_recorded': {

@@ -8,12 +8,15 @@ import { ModelLine, ModelPanel, useModels } from './ui/Models';
 import { OrderBox, OrderPanel } from './ui/Order';
 import { ProjectPanel, useChecks } from './ui/Project';
 import { ResultPanel } from './ui/Result';
+import { ReplayBar } from './ui/Replay';
 import { ReviewerLine, ReviewerPanel, useReviewers } from './ui/Reviewer';
+import { StatisticsPanel } from './ui/Statistics';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
 import { WarRoom } from './war/WarRoom';
 import { battle } from './war/table';
+import { speakPlain } from './war/words';
 
 function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
@@ -24,7 +27,7 @@ function Switch({ on, onClick, children }: { on: boolean; onClick: () => void; c
 }
 
 export function App() {
-  const { tasks, orders, missions, about, live, trouble, status } = useCampaign();
+  const { tasks, orders, missions, about, live, trouble, status, replaying } = useCampaign();
   const start = useOrder();
   const [list, setList] = useState(false);
   /** What takes the place of the feed */
@@ -34,13 +37,17 @@ export function App() {
   const [reading, setReading] = useState<number | null>(null);
   /** Writing an order, or the order that is open. `after`: the one that was just given has no number yet, only a higher one than this. */
   const [ordering, setOrdering] = useState<'new' | number | { after: number } | null>(null);
+  const [counting, setCounting] = useState(false);
   const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
+  const [plain, togglePlain] = useKept('abcc-plain', false);
+  speakPlain(plain);
   const [selected, setSelected] = useState<number | null>(null);
 
   useEffect(() => connect(), []);
-  const connected = live && !trouble;
+  /** There is something to press. A replay is only to look at. */
+  const connected = live && !trouble && !replaying;
   const { models, ask } = useModels(status, connected, side === 'model');
   const { checks, askAgain } = useChecks(status, connected);
   const { reviewers, ask: askReviewers } = useReviewers(connected, side === 'reviewer');
@@ -57,8 +64,9 @@ export function App() {
   // the feed follows the run, unless somebody picked a task, and stays there when the run ends
   const shown = tasks.find((t) => t.id === selected) ?? running ?? latest(tasks, feedOf);
   useEffect(() => {
-    document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
-  }, [running, needsYou]);
+    if (replaying) document.title = 'Replay · ABCC';
+    else document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
+  }, [running, needsYou, replaying]);
 
   const order = orders.find((o) => (typeof ordering === 'object' && ordering ? o.id > ordering.after : o.id === ordering));
   const planning = status.running ? orders.find((o) => o.state === 'planning') : undefined;
@@ -79,16 +87,30 @@ export function App() {
     battle.lookAt(battle.slots.get(String(id)) ?? -1, true);
   };
 
+  /** One large panel at a time */
+  const close = () => {
+    setReading(null);
+    setOrdering(null);
+    setCounting(false);
+  };
   const open = (id: number) => {
     look(id);
-    setOrdering(null);
+    close();
     setReading(id);
   };
   const turnTo = (id: 'new' | number) => {
-    setReading(null);
+    close();
     setOrdering(id);
   };
-  const large = read || order || ordering === 'new';
+  // the replay needs the whole room, and its crew is not the one from before
+  useEffect(() => {
+    setSelected(null);
+    if (replaying) {
+      close();
+      setSide(null);
+    }
+  }, [replaying]);
+  const large = !replaying && (read || order || ordering === 'new' || counting);
   const nextReady = ready.findLast((t) => t.id !== reading);
 
   return (
@@ -96,7 +118,7 @@ export function App() {
       <WarRoom volume={sound ? 0.5 : 0} onSelect={setSelected} />
       {/* the left column ends above the crew, which the war room draws itself */}
       <div className="pointer-events-none absolute bottom-56 left-3 top-3 flex w-88 flex-col gap-2 *:pointer-events-auto 2xl:w-96">
-        <header className="flex gap-2">
+        <header className="flex gap-2" hidden={replaying}>
           <div className="glass flex min-w-0 flex-1 items-baseline">
             <h1 className="px-3 py-1.5 font-display text-sm text-amber-200" title="Agent Battle Command Center">
               ABCC
@@ -193,14 +215,27 @@ export function App() {
         {side === 'project' && connected && about && <ProjectPanel path={about.path} checks={checks} status={status} onChecks={askAgain} />}
         {side === 'reviewer' && connected && <ReviewerPanel reviewers={reviewers} onDone={askReviewers} />}
         {list && !side && <TaskList tasks={tasks} reviewing={status.reviewing} selected={selected} onSelect={look} />}
-        {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
+        {running && !replaying && <Question key={running.asks?.seq} task={running} mine={status.running} />}
         {feed && shown && !side && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
       </div>
       {ordering === 'new' && connected && <OrderBox onGiven={(last) => setOrdering(last === null ? null : { after: last })} onClose={() => setOrdering(null)} />}
-      {order && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
-      {read && <ResultPanel key={read.id} task={read} reviewer={reviewer} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
+      {counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
+      {replaying && <ReplayBar />}
+      {order && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
+      {read && !replaying && <ResultPanel key={read.id} task={read} reviewer={reviewer} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
       <div hidden={!!large} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">
         <nav className="flex gap-2" aria-label="View">
+          {!replaying && live && (
+            <Switch
+              on={false}
+              onClick={() => {
+                close();
+                setCounting(true);
+              }}
+            >
+              Statistics
+            </Switch>
+          )}
           <Switch on={feed} onClick={toggleFeed}>
             Feed
           </Switch>
@@ -209,6 +244,9 @@ export function App() {
           </Switch>
           <Switch on={sound} onClick={toggleSound}>
             {sound ? 'Sound on' : 'Sound off'}
+          </Switch>
+          <Switch on={plain} onClick={togglePlain}>
+            Plain words
           </Switch>
         </nav>
         {map && <Minimap onSelect={setSelected} />}

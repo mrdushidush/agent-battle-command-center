@@ -145,6 +145,7 @@ src/cli.rs",
                 )
                 .text,
         ),
+        wrote: None,
     });
     log.advance(165).push(Event::CheckpointTaken {
         task,

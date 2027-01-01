@@ -4,6 +4,7 @@ import { type Campaign, type OrderView, type TaskView, type Written, newCampaign
 import { type About, type Listener, follow, readKey } from './follow';
 import type { Logged, Piece, Status } from './events';
 import type { Line } from './feed';
+import { type Run, clockAt, comeBy, runOf } from './replay';
 
 export interface Snapshot {
   tasks: readonly TaskView[];
@@ -16,6 +17,20 @@ export interface Snapshot {
   live: boolean;
   trouble: string | null;
   status: Status;
+  /** This is a moment of the past, so there is nothing to press */
+  replaying: boolean;
+}
+
+/** The order that is being watched again */
+export interface Replay {
+  title: string;
+  playing: boolean;
+  speed: number;
+  /** Where it is, and where it ends, in milliseconds */
+  at: number;
+  end: number;
+  /** The time of day back then */
+  clock: number;
 }
 
 /** What the model is writing this moment */
@@ -50,10 +65,19 @@ const IDLE: Status = { running: false, trouble: null, loading: null, reviewing: 
 const SILENT: Voice = { pieces: [], turn: 0, doing: null };
 
 let campaign: Campaign = newCampaign();
-const page = store<Snapshot>({ tasks: [], orders: [], missions: new Map(), about: null, live: false, trouble: null, status: IDLE });
+/** Everything that has happened, oldest first */
+let log: Logged[] = [];
+/** How things are. The page shows this, or a moment of the past. */
+let real: Snapshot = { tasks: [], orders: [], missions: new Map(), about: null, live: false, trouble: null, status: IDLE, replaying: false };
+const page = store<Snapshot>(real);
+const replay = store<Replay | null>(null);
+/** The campaign of the replay, how many events of the order are in it, and its timer */
+let past: { run: Run; campaign: Campaign; come: number; timer: number } | null = null;
 /** Apart from the page: words come ten times a second, and only the feed shows them */
 const voice = store<Voice>(SILENT);
 const writers = new Set<(w: Written) => void>();
+const reporters = new Set<(news: readonly Logged[]) => void>();
+const cutters = new Set<() => void>();
 /** The calls of this turn as the model wrote them, how many of them have begun, and the tool that runs */
 let calls: { tool: string; arguments: string }[] = [];
 let begun = 0;
@@ -61,14 +85,34 @@ let runs: string | null = null;
 /** The words come first and the log after them, also when the page is opened in the middle of a step */
 const doing = (): Voice['doing'] => (runs === null ? null : (calls[begun - 1] ?? { tool: runs, arguments: '' }));
 
-const publish = (change: Partial<Snapshot>) => page.set({ ...page.get(), ...change });
+const board = (of: Campaign) => ({ tasks: [...of.tasks.values()], orders: [...of.orders.values()].filter((o) => o.state !== 'closed'), missions: of.missions });
 
-export function takeAll(events: readonly Logged[]) {
-  // Of the past only the last code of each task is worth firing
+function publish(change: Partial<Snapshot>) {
+  real = { ...real, ...change };
+  page.set(past ? { ...real, ...board(past.campaign), status: IDLE, replaying: true } : real);
+}
+
+/** Takes events into a campaign and keeps the code they brought: of the past only the last of each task is worth firing */
+function fold(into: Campaign, events: readonly Logged[]) {
   const code = new Map<number, Written>();
   for (const event of events) {
-    const written = take(campaign, event);
+    const written = take(into, event);
     if (written) code.set(written.task, written);
+  }
+  return [...code.values()];
+}
+
+const report = (events: readonly Logged[], code: readonly Written[]) => {
+  for (const written of code) for (const tell of writers) tell(written);
+  for (const tell of reporters) tell(events);
+};
+
+export function takeAll(events: readonly Logged[]) {
+  // after a connection that broke, the last ones may come twice
+  const fresh = events.filter((e) => e.seq > campaign.seq);
+  log.push(...fresh);
+  const code = fold(campaign, fresh);
+  for (const event of fresh) {
     const { kind } = event.event;
     if (kind === 'model_call_ended') begun = 0;
     else if (kind === 'tool_call_started') {
@@ -77,8 +121,72 @@ export function takeAll(events: readonly Logged[]) {
     } else if (kind === 'tool_call_ended' || kind === 'attempt_ended') runs = null;
   }
   voice.set({ ...voice.get(), doing: doing() });
-  publish({ tasks: [...campaign.tasks.values()], orders: [...campaign.orders.values()].filter((o) => o.state !== 'closed'), missions: campaign.missions });
-  for (const written of code.values()) for (const tell of writers) tell(written);
+  publish(board(campaign));
+  // who watches the past hears of the present when they come back to it
+  if (!past) report(real.live ? fresh : [], code);
+}
+
+// ---------- watching an order again
+
+const TICK = 100;
+
+/** Puts the replay at a moment: everything up to there is there at once */
+export function seek(at: number) {
+  const now = replay.get();
+  if (!past || !now) return;
+  const { run } = past;
+  past.come = comeBy(run, at);
+  past.campaign = newCampaign();
+  const code = fold(past.campaign, log.slice(0, run.from + past.come));
+  for (const tell of cutters) tell();
+  replay.set({ ...now, at, clock: clockAt(log, run, at) });
+  publish({});
+  report([], code);
+}
+
+function step() {
+  const now = replay.get();
+  if (!past || !now?.playing) return;
+  const { run } = past;
+  const at = Math.min(now.end, now.at + TICK * now.speed);
+  const come = comeBy(run, at);
+  const events = log.slice(run.from + past.come, run.from + come);
+  past.come = come;
+  replay.set({ ...now, at, clock: clockAt(log, run, at), playing: at < now.end });
+  if (!events.length) return;
+  const code = fold(past.campaign, events);
+  publish({});
+  report(events, code);
+}
+
+/** Shows an order again from its beginning. False: there is nothing to see. */
+export function watch(order: number): boolean {
+  const run = runOf(log, order);
+  if (!run) return false;
+  stopWatching();
+  past = { run, campaign: newCampaign(), come: 0, timer: window.setInterval(step, TICK) };
+  const end = run.moments[run.moments.length - 1];
+  replay.set({ title: run.title, playing: true, speed: 2, at: 0, end, clock: log[run.from].at_ms });
+  seek(0);
+  return true;
+}
+
+export function changeReplay(change: Partial<Pick<Replay, 'playing' | 'speed'>>) {
+  const now = replay.get();
+  if (!now) return;
+  // play at the end means once more
+  if (change.playing && now.at >= now.end) seek(0);
+  replay.set({ ...replay.get()!, ...change });
+}
+
+/** Back to the present */
+export function stopWatching() {
+  if (!past) return;
+  clearInterval(past.timer);
+  past = null;
+  replay.set(null);
+  for (const tell of cutters) tell();
+  publish({});
 }
 
 /** Puts pieces after each other; words of one kind become one piece */
@@ -105,7 +213,9 @@ export const hear: Listener['now'] = (news) => {
 
 /** Starts to follow the server; the answer stops it */
 export function connect(): () => void {
+  stopWatching();
   campaign = newCampaign();
+  log = [];
   calls = [];
   begun = 0;
   runs = null;
@@ -127,12 +237,30 @@ export function connect(): () => void {
 }
 
 export const current = page.get;
+/** How things are, also while the page shows the past */
+export const present = () => real;
+/** The time for everything that counts from the start of a task */
+export const clock = () => replay.get()?.clock ?? Date.now();
+export const allEvents = (): readonly Logged[] => log;
+export const useReplay = replay.use;
 export const currentVoice = voice.get;
 export const { subscribe } = page;
 export const useCampaign = page.use;
 export const useVoice = voice.use;
 /** What happened to a task or an order. The list grows in place, so read it again when that changes. */
-export const feedOf = (task: number): readonly Line[] => campaign.feeds.get(task) ?? [];
+export const feedOf = (task: number): readonly Line[] => (past?.campaign ?? campaign).feeds.get(task) ?? [];
+
+/** Hears when the page jumps to another moment: nothing that moves may carry over */
+export function onCut(tell: () => void) {
+  cutters.add(tell);
+  return () => void cutters.delete(tell);
+}
+
+/** Hears of what happens from now on, and nothing of the past */
+export function onNews(tell: (news: readonly Logged[]) => void) {
+  reporters.add(tell);
+  return () => void reporters.delete(tell);
+}
 
 /** Hears about code the moment it is written */
 export function onWritten(tell: (w: Written) => void) {

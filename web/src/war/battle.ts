@@ -70,15 +70,28 @@ export class Battle {
   calm = false;
   onEvent: ((e: BattleEvent) => void) | null = null;
 
+  /** The place every task ever had. In a replay some are gone for a while, and they come back to it. */
+  private readonly known = new Map<string, number>();
   private spin = true;
   private hand = 0;
   private held = 0;
   private started = false;
   private coming: { at: number; slot: number; dir: Vec3 }[] = [];
 
+  /** The page jumps to another moment: what comes next stands there at once, and nothing of this moment carries over */
+  cut() {
+    this.tasks = new Map();
+    this.scripts.clear();
+    this.shields.clear();
+    Object.assign(this, { rays: [], waves: [], coming: [], started: false });
+    this.shots.length = 0;
+    this.light.alarm = 0;
+  }
+
   /** Takes over the newest state of the app */
   update(tasks: readonly WarTask[], agents: readonly WarAgent[]) {
-    const slots = assignSlots(tasks, this.slots);
+    const slots = assignSlots(tasks, this.known);
+    for (const [id, slot] of slots) this.known.set(id, slot);
     const next = new Map<number, WarTask>();
     for (const t of tasks) {
       const slot = slots.get(t.id);

@@ -186,7 +186,7 @@ it('shows the command that runs, also when the page is opened in the middle of i
   hear({ said: [call('read_file', '{"path":"a"}'), call('bash', '{"command":"cargo test"}')] });
   takeAll(log(created, started, answered, begins('list_files'), ran('list_files', ''), answered, begins('read_file'), ran('read_file', ''), begins('bash')));
   expect(currentVoice().doing).toEqual(call('bash', '{"command":"cargo test"}'));
-  takeAll(log(ran('bash', '', 0)));
+  takeAll(log(ran('bash', '', 0)).map((e) => ({ ...e, seq: e.seq + 100 })));
   expect(currentVoice().doing).toBeNull();
 });
 
@@ -280,7 +280,7 @@ it('follows an order from the first words to its tasks', () => {
     { kind: 'order_given', mission: 1, text: 'More, please' },
     { kind: 'mission_phase_entered', mission: 1, phase: 'plan' },
     { kind: 'claim_recorded', attempt: 1, claim: { by: 'Engineering', text: 'There is one file.' } },
-    { kind: 'claim_recorded', attempt: 1, claim: { by: 'Engineering', text: '{"questions": [{"question": "Which?"}]}' } },
+    { kind: 'claim_recorded', attempt: 1, claim: { by: 'Engineering', text: '{"notes": "Two ways.", "questions": [{"question": "Which?"}]}' } },
     { kind: 'plan_asked', mission: 1, questions: [{ text: 'Which?', suggestions: ['this'] }] },
     { kind: 'plan_replied', mission: 1, text: 'Which?\nthis' },
     plan,

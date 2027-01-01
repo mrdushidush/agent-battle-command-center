@@ -424,6 +424,7 @@ fn a_tools_output_reads_back_as_one_string() {
         unmeasured: None,
         arguments: None,
         output: Some(Secrets::default().scrub(SAID).text),
+        wrote: None,
     })
     .expect("serializable");
     let json: serde_json::Value = serde_json::from_str(&written).expect("valid json");

@@ -1,0 +1,41 @@
+/**
+ * The words of the battle, and the same in plain words. The switch is for the
+ * words only: the mountain and the voices stay as they are.
+ */
+const BATTLE = {
+  waiting: 'Waiting',
+  moving: 'Moving in',
+  fighting: 'Under attack',
+  testing: 'Being checked',
+  paused: 'On hold',
+  help: 'Needs you',
+  taken: 'Taken',
+  lost: 'Lost',
+  won: 'Won',
+  base: 'at the base',
+  all: 'All targets',
+  none: 'No targets on the mountain',
+  first: 'Give an order and its fortress goes up here.',
+  overview: 'Whole mountain',
+};
+
+const PLAIN: typeof BATTLE = {
+  ...BATTLE,
+  moving: 'Getting ready',
+  fighting: 'In work',
+  paused: 'Paused',
+  taken: 'Done',
+  lost: 'Failed',
+  won: 'Done',
+  base: 'free',
+  all: 'All tasks',
+  none: 'No tasks yet',
+  first: 'Give an order and its tasks show up here.',
+  overview: 'All tasks',
+};
+
+let now = BATTLE;
+
+export const speakPlain = (plain: boolean) => void (now = plain ? PLAIN : BATTLE);
+/** Says it in the words that are switched on */
+export const word = (of: keyof typeof BATTLE) => now[of];

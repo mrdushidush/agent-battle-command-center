@@ -69,9 +69,9 @@ export type Event =
   | { kind: 'attempt_ended'; task: number; attempt: number; outcome: AttemptOutcome }
   | { kind: 'attempt_phase_entered'; attempt: number; phase: AttemptPhase }
   | { kind: 'model_call_started'; attempt: number; model: string }
-  | { kind: 'model_call_ended'; attempt: number; finish: { finish: string; content_empty?: boolean } }
+  | { kind: 'model_call_ended'; attempt: number; finish: { finish: string; content_empty?: boolean }; usage?: { prompt_tokens?: number; completion_tokens?: number }; ttfb_ms?: number; elapsed_ms?: number }
   | { kind: 'tool_call_started'; attempt: number; tool: string }
-  | { kind: 'tool_call_ended'; attempt: number; tool: string; exit: number | null; unmeasured?: object | null; output?: string }
+  | { kind: 'tool_call_ended'; attempt: number; tool: string; exit: number | null; unmeasured?: object | null; output?: string; wrote?: string }
   | { kind: 'claim_recorded'; attempt: number; claim: { by: string; text: string } }
   | { kind: 'phase_ended'; attempt: number; by: string }
   | { kind: 'rung_recorded'; attempt: number; outcome: Rung }

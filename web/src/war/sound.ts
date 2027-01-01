@@ -1,9 +1,8 @@
 import type { BattleEvent } from './battle';
 
 /**
- * Shots, hits, a fortress that falls, an attack that fails. Everything is made
- * from tones and noise, there are no sound files. The radio voices are the
- * app's own and come from the audio manager.
+ * Shots, hits, a fortress that falls, an attack that fails: made from tones and
+ * noise, without files. The voices on the radio are files, see `voices.ts`.
  */
 export class WarSound {
   private context: AudioContext | null = null;
@@ -11,6 +10,7 @@ export class WarSound {
   private noise: AudioBuffer | null = null;
   private volume = 0;
   private last = { fire: 0, hit: 0 };
+  private readonly voices = new Map<string, AudioBuffer>();
 
   /** 0 is silent */
   set(volume: number) {
@@ -59,6 +59,31 @@ export class WarSound {
       for (let i = 0; i < 3; i++) this.tone(392, 294, 0.34, 0.055 * k, 'sawtooth', i * 0.42, 1300);
       this.tone(90, 40, 1.1, 0.16 * k, 'sine');
     }
+  }
+
+  /** Plays a voice, and is done when it is over. With the sound off it is over at once. */
+  async voice(file: string, onStart: () => void): Promise<void> {
+    const a = this.wake();
+    if (!a) return;
+    let sound = this.voices.get(file);
+    if (!sound) {
+      const answer = await fetch(file);
+      if (!answer.ok) return;
+      sound = await a.decodeAudioData(await answer.arrayBuffer());
+      this.voices.set(file, sound);
+    }
+    // switched off, or closed, while it was on its way
+    if (!this.volume || a !== this.context) return;
+    const source = a.createBufferSource();
+    const gain = a.createGain();
+    source.buffer = sound;
+    gain.gain.value = 1.1;
+    source.connect(gain).connect(this.out!);
+    const over = new Promise((done) => (source.onended = done));
+    source.start();
+    onStart();
+    // a closed context never says that it is over
+    await Promise.race([over, new Promise((done) => setTimeout(done, sound.duration * 1000 + 500))]);
   }
 
   private tone(from: number, to: number, length: number, loud: number, type: OscillatorType, at = 0, cut = 5000) {

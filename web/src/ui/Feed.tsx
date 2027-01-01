@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { type TaskView, isOver, isRunning, results } from '../log/campaign';
-import { feedOf, useCampaign } from '../log/store';
+import { feedOf, useCampaign, watch } from '../log/store';
 import { taskPhase } from '../war/board';
 import { clockText, phaseLook } from '../war/wallScreen';
+import { word } from '../war/words';
 import { Button, useOrder } from './Button';
 import { Speech, Story } from './Story';
 import { Words } from './Words';
@@ -98,7 +99,7 @@ export function Question({ task, mine }: { task: TaskView; mine: boolean }) {
 
 /** One task from close up: its buttons, what happened to it, and what happens right now */
 export function Feed({ task, other, onOther, onResult }: { task: TaskView; other: TaskView | undefined; onOther: () => void; onResult: () => void }) {
-  const { status, tasks } = useCampaign();
+  const { status, tasks, replaying } = useCampaign();
   const running = isRunning(task);
   const now = useNow(running);
   const lines = feedOf(task.id);
@@ -113,15 +114,18 @@ export function Feed({ task, other, onOther, onResult }: { task: TaskView; other
           {task.title}
         </h2>
         <p className="flex gap-3">
-          <span style={{ color: look.colour }}>{look.word}</span>
+          <span style={{ color: look.colour }}>{word(taskPhase(task))}</span>
           {task.tries > 1 && <span>try {task.tries}</span>}
           {took !== null && <span className="ml-auto tabular-nums">{clockText(took)}</span>}
         </p>
-        <Orders task={task} mine={status.running} />
-        {task.tries > 0 && !running && task.state !== 'queued' && (
-          <Button strong={ready} onClick={onResult}>
-            {ready ? 'See the result' : 'See what it changed'}
-          </Button>
+        {!replaying && <Orders task={task} mine={status.running} />}
+        {!replaying && task.tries > 0 && !running && task.state !== 'queued' && (
+          <div className="flex gap-2">
+            <Button strong={ready} onClick={onResult}>
+              {ready ? 'See the result' : 'See what it changed'}
+            </Button>
+            <Button onClick={() => watch(task.order)}>Watch again</Button>
+          </div>
         )}
         {other && (
           <button type="button" onClick={onOther} className="cursor-pointer text-left text-sky-300 underline underline-offset-2">
