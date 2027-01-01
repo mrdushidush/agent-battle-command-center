@@ -198,7 +198,7 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       const { outcome } = event;
       // the same question as `Outcome::fault` in Rust
       const failed = outcome.outcome === 'measured' ? outcome.exit !== 0 : outcome.why.why === 'failed_before_running';
-      if (failed) add('check', 'The same check fails without this work, too', outcome.outcome === 'measured' ? outcome.detail : '');
+      if (failed) add('check', 'The same check fails without this work, too', outcome.outcome === 'measured' ? outcome.detail : outcome.why.detail);
       break;
     }
     case 'permission_asked':

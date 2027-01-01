@@ -238,6 +238,7 @@ it('says when a check was no better before the work', () => {
     before({ outcome: 'measured', rung: 'standard', exit: 0, detail: '' }),
   );
   expect(said.map((l) => l.text)).toEqual(['The same check fails without this work, too', 'The same check fails without this work, too']);
+  expect(said.map((l) => l.more)).toEqual(['an old fault', 'error[E0425]']);
 });
 
 describe('the words of the model', () => {

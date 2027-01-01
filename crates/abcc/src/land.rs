@@ -480,7 +480,7 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
             }),
             Outcome::Unmeasured { rung, why } => serde_json::json!({
                 "name": rung, "ok": null, "detail": why.to_string(), "counts": null,
-                "before": before.contains(&rung.as_str()),
+                "before": outcome.fault().is_some() && before.contains(&rung.as_str()),
             }),
         })
         .collect::<Vec<_>>();

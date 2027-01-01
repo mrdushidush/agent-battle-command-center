@@ -2316,12 +2316,31 @@ const NO_NEW: &[&str] = &[
     "if test -e src/new.rs; then echo 'error: new is bad'; exit 1; else echo 2 passed; fi",
 ];
 
+/// The same, and it leaves a file behind that makes it fail the next time.
+const LITTERS: Toolchain = Toolchain {
+    test: LITTER,
+    reading: Reading::Any,
+    ..PASSING
+};
+#[cfg(windows)]
+const LITTER: &[&str] = &[
+    "cmd",
+    "/C",
+    "if exist probe.txt (echo error: litter & exit 1) else (echo x> probe.txt & if exist src\\new.rs (echo error: new is bad & exit 1))",
+];
+#[cfg(not(windows))]
+const LITTER: &[&str] = &[
+    "sh",
+    "-c",
+    "if test -e probe.txt; then echo 'error: litter'; exit 1; fi; echo x > probe.txt; if test -e src/new.rs; then echo 'error: new is bad'; exit 1; fi",
+];
+
 /// A check that failed is run once over the tree from before the work, so that
 /// nobody is blamed for what was there already. What the crew added is gone for
 /// that, and the work itself is kept.
 #[test]
 fn a_check_that_failed_is_asked_about_the_time_before_the_work() {
-    for (toolchain, so_before) in [(FAILING, true), (REFUSES_THE_NEW, false)] {
+    for (toolchain, so_before) in [(FAILING, true), (REFUSES_THE_NEW, false), (LITTERS, false)] {
         let subject = subject();
         let mut store = Store::in_memory().expect("store");
         let task = seed(&mut store);
@@ -2347,7 +2366,7 @@ fn a_check_that_failed_is_asked_about_the_time_before_the_work() {
                 _ => None,
             })
             .expect("a question");
-        assert_eq!(question.contains("fails without this change"), so_before);
+        assert_eq!(question.contains("failed before this work"), so_before);
         let repo = Repo::open(&subject.root).expect("open");
         let kept = Sha::parse(first.kept.as_deref().expect("kept")).expect("sha");
         assert!(repo.text_at(&kept, "src/new.rs").expect("git").is_some());

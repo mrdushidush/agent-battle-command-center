@@ -283,7 +283,8 @@ impl Repo {
         let add = ["add", "-A", "--", "."].map(str::to_owned);
         let add = add
             .into_iter()
-            .chain(unindexable_pathspecs("exclude,glob,icase"));
+            .chain(unindexable_pathspecs("exclude,glob,icase"))
+            .chain(packages::not_ours(&self.root));
         run_with_index(&self.root, index.path(), add)?;
         let tree = run_with_index(&self.root, index.path(), ["write-tree"])?;
         let tree = tree.trim();
@@ -760,6 +761,34 @@ impl Worktree {
     #[must_use]
     pub fn sha(&self) -> &Sha {
         &self.sha
+    }
+
+    /// Put this worktree back to `sha`, without anything that came after it: files
+    /// that were changed, added, or written by a program that ran here. What git
+    /// ignores stays, because a build would start from nothing without it.
+    ///
+    /// Only for a worktree, never for the operator's checkout. 🚨 The borrowed
+    /// packages are given back first and borrowed again afterwards. The work may
+    /// have taken `node_modules` out of `.gitignore`, and then git would follow
+    /// the links and delete the operator's own.
+    ///
+    /// # Errors
+    ///
+    /// Fails if git can't check the tree out.
+    pub fn back_to(&self, sha: &Sha) -> Result<()> {
+        packages::take_back(&self.path);
+        // git removes only what it knows. Twice, because the work may have
+        // changed what is ignored, and that is different after the first time.
+        for _ in 0..2 {
+            let add = ["add", "-A", "--", "."].map(str::to_owned);
+            let add = add
+                .into_iter()
+                .chain(unindexable_pathspecs("exclude,glob,icase"));
+            run(&self.path, add)?;
+            run(&self.path, ["read-tree", "-u", "--reset", sha.as_str()])?;
+        }
+        packages::lend(&self.repo_root, &self.path);
+        Ok(())
     }
 
     /// Remove the worktree **and prune its metadata**.

@@ -743,7 +743,8 @@ impl<'a> TurnLoop<'a> {
                 schema,
                 unthinking,
             };
-            let may_hurry = hurries > 0 && self.thinks(asking);
+            // Without a turn after this one, the reason has to stay what it was.
+            let may_hurry = hurries > 0 && round + 1 < self.limits.rounds && self.thinks(asking);
             unthinking = false;
             let turn = match self.one_turn(asking, attempt, round, body, control, journal) {
                 Ok(turn) => turn,

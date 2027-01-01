@@ -776,9 +776,8 @@ const SUMMARY_LINES: usize = 6;
 /// compile came without the line it was on, for the same reason.
 ///
 /// ⚠ **This is presentation and never a verdict.** The exit status decides
-/// (ADR-0009 §5), no count is derived from any line chosen here, and a line is
-/// never selected for what it claims about counts — which is the mistake that
-/// made a green run say zero.
+/// (ADR-0009 §5), and no count is derived from any line chosen here. That was the
+/// mistake that made a green run say zero.
 #[must_use]
 pub fn evidence(out: &str) -> String {
     let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
@@ -883,9 +882,18 @@ fn is_fault(line: &str) -> bool {
 }
 
 /// `test result: FAILED. 1 passed; 2 failed`, `FAILED tests/test_a.py::test_b`,
-/// `Tests  2 failed | 5 passed`.
+/// `Tests  2 failed | 5 passed`. And not `test result: ok. 5 passed; 0 failed`:
+/// with a few of those behind it, the one that matters would be pushed out.
 fn counts_failures(line: &str) -> bool {
-    line.trim_start().starts_with("FAILED ") || line.contains(" failed") || line.contains("failing")
+    let words: Vec<&str> = line
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    line.trim_start().starts_with("FAILED ")
+        || words.iter().enumerate().any(|(at, word)| {
+            ["failed", "failing"].contains(word)
+                && at.checked_sub(1).is_none_or(|b| words[b] != "0")
+        })
 }
 
 fn shortened(line: &str) -> String {

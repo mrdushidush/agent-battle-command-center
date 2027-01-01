@@ -69,7 +69,7 @@
 //! # Running it
 //!
 //! ```text
-//! ABCC_CORPUS_OUT=D:\dev\ABCC_20_powerd_by_claudette\research\corpus-run \
+//! ABCC_CORPUS_OUT=path/to/corpus-run \
 //! ABCC_MODEL="qwen3.6-35b-a3b-mtp@iq3_s" \
 //! ABCC_URL=http://localhost:1234 \
 //!   cargo test -p abcc-gate --test corpus_review -- --ignored --nocapture

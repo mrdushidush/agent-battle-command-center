@@ -145,6 +145,12 @@ fn a_red_suite_says_which_tests_failed_and_how() {
     }
     assert!(!kept.contains("mut"), "a remark got in: {kept}");
 
+    // With `--no-fail-fast`, what passed comes after it.
+    let passed = "\ntest result: ok. 10 passed; 0 failed; 0 ignored\n".repeat(9);
+    let kept = evidence(&format!("{out}{passed}"));
+    assert!(kept.contains("1 passed; 2 failed"), "{kept}");
+    assert!(!kept.contains("10 passed"), "{kept}");
+
     // And where it did not compile, with the line.
     let kept = evidence(DOES_NOT_COMPILE);
     assert!(kept.contains("mismatched types") && kept.contains("src\\lib.rs:6:39"));

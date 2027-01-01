@@ -63,6 +63,13 @@ pub(crate) fn take_back(worktree: &Path) {
     }
 }
 
+/// What a snapshot of a worktree leaves out: git follows the links, and when the
+/// work changes `.gitignore`, every package would be part of it.
+pub(crate) fn not_ours(root: &Path) -> Option<String> {
+    let worktree = root.join(".git").is_file();
+    worktree.then(|| format!(":(exclude,glob)**/{FOLDER}/**"))
+}
+
 fn fill(from: &Path, to: &Path, checkout: &Path, worktree: &Path) -> io::Result<()> {
     let entries = fs::read_dir(from)?;
     fs::create_dir_all(to)?;

@@ -2750,6 +2750,32 @@ fn a_turn_lost_in_thinking_is_asked_again_without() {
     assert_eq!(asked, [off]);
 }
 
+/// In the last round there is no turn left to ask again with, so the ending says
+/// what happened, and not that the rounds were used up.
+#[test]
+fn a_last_turn_lost_in_thinking_keeps_its_reason() {
+    let provider = Scripted::new(vec![thinks_then_answers(5_000)]);
+    let (mut control, _handle) = ControlPoint::new();
+    let ended = TurnLoop::new(&provider, &Recorder::default(), MODEL)
+        .limits(Limits {
+            reasoning_ceiling: 1_000,
+            rounds: 1,
+            ..Limits::default()
+        })
+        .run(
+            Head::Builders,
+            ATTEMPT,
+            None,
+            &mut Body::opening("add two()"),
+            &mut control,
+            &mut |_: Event| {},
+        );
+    let PhaseEnded::Unmeasured { why, .. } = &ended else {
+        panic!("{ended:?}");
+    };
+    assert!(matches!(why, Why::ReasoningRunaway { .. }), "{why:?}");
+}
+
 /// ✅ **The margin, stated as a test rather than as a comment.** The
 /// most-reasoning turn in the 3,048 that produced *something* spent **40,628
 /// characters** (10,486 reasoning tokens). At the shipped ceiling it answers, and

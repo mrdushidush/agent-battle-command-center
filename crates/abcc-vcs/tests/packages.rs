@@ -166,3 +166,48 @@ fn packages_that_git_would_see_are_not_lent() {
     worktree.close().expect("close");
     ground.untouched();
 }
+
+/// Going back takes away what the work added and what a program wrote meanwhile.
+/// It must not follow a link to the operator's packages, even when the work says
+/// that git should look at them.
+#[test]
+fn going_back_takes_the_work_away_and_leaves_the_packages_alone() {
+    let ground = ground("node_modules/\ntarget/\n");
+    let worktree = ground.open("t1");
+    let at = worktree.path();
+    write(&at.join(".gitignore"), "probe.txt\ntarget/\n");
+    write(&at.join("new/file.js"), "new");
+    write(&at.join("probe.txt"), "left by a check");
+    write(&at.join("target/built"), "slow to build");
+    fs::write(at.join("packages/shared/index.js"), "new").expect("write");
+
+    worktree.back_to(worktree.sha()).expect("back");
+
+    let index = read(at.join("packages/shared/index.js"));
+    assert_eq!(index.as_deref(), Some("old"));
+    assert!(!at.join("new").exists() && !at.join("probe.txt").exists());
+    assert!(at.join("target/built").exists(), "ignored before and after");
+    assert!(
+        at.join("node_modules/left-pad/index.js").exists(),
+        "lent again"
+    );
+    ground.untouched();
+    worktree.close().expect("close");
+    ground.untouched();
+}
+
+#[test]
+fn what_is_lent_is_never_part_of_the_work() {
+    let ground = ground("node_modules/\n");
+    let worktree = ground.open("t1");
+    write(&worktree.path().join(".gitignore"), "other\n");
+    write(&worktree.path().join("new.js"), "new");
+    let inner = Repo::open(worktree.path()).expect("repo");
+    let sha = inner.checkpoint("refs/abcc/checkpoints/t/1", "after");
+    let sha = sha.expect("a snapshot");
+    let changed = inner.changed_between(worktree.sha(), &sha).expect("diff");
+    let changed: Vec<_> = changed.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(changed, [".gitignore", "new.js"]);
+    worktree.close().expect("close");
+    ground.untouched();
+}

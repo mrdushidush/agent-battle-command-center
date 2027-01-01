@@ -315,7 +315,7 @@ pub fn refused(rung: &str, detail: &str, artifact: &str, before: bool) -> String
     }
     let detail = detail.join("\n");
     let before = if before {
-        "The same check fails without this change as well, so it may not be the work's fault. "
+        "The same check failed before this work as well, so look for what is new in it. "
     } else {
         ""
     };

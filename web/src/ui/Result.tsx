@@ -69,7 +69,7 @@ function Checks({ checks }: { checks: Result['checks'] }) {
               </summary>
               {detail && <pre className="my-1 ml-5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-black/60 p-2 text-gray-300">{detail}</pre>}
             </details>
-            {before && <p className="ml-5 text-amber-200">It fails without this work, too. So it may not be the crew's fault.</p>}
+            {before && <p className="ml-5 text-amber-200">It failed before this work, too. Not all of it has to be the crew's fault.</p>}
           </li>
         );
       })}

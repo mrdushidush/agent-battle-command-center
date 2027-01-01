@@ -65,7 +65,7 @@ use std::sync::Arc;
 use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Event, Logged};
 use abcc_core::order::orders;
-use abcc_core::outcome::{Headline, Why};
+use abcc_core::outcome::{Headline, Outcome, Why};
 use abcc_core::redact::Secrets;
 use abcc_core::run::AttemptPhase;
 use abcc_core::seq::{AttemptId, CheckpointId, PromptId, TaskId, UnitId};
@@ -1202,7 +1202,7 @@ impl<'a> Driver<'a> {
             o.fault().map(|_| rung)
         });
         if let Some(rung) = refused {
-            self.check_before(task, attempt, opened, closing, &gate, rung)?;
+            self.check_before(task, attempt, opened, &gate, rung)?;
             measured.failed_before = self.failed_before(task, rung.name(), &opened.began)?;
         }
         Ok(measured)
@@ -1222,25 +1222,21 @@ impl<'a> Driver<'a> {
         task: TaskId,
         attempt: AttemptId,
         opened: &Opened,
-        closing: &Kept,
         gate: &Gate<'_>,
         rung: Rung,
     ) -> Result<()> {
         let sha = opened.began.to_string();
+        // One that was stopped or took too long has not answered.
         let known = self.store.task_history(task)?.into_iter().any(|logged| {
             matches!(logged.event, Event::CheckedBefore { sha: at, outcome, .. }
-                if at == sha && outcome.rung() == rung.name())
+                if at == sha
+                    && outcome.rung() == rung.name()
+                    && (outcome.fault().is_some() || matches!(outcome, Outcome::Measured(_))))
         });
         if known {
             return Ok(());
         }
-        let tree = Repo::open(opened.worktree.path())?;
-        // First the closing snapshot, so that git knows the files the crew added
-        // and takes them away.
-        let back = tree
-            .restore(&closing.sha)
-            .and_then(|()| tree.restore(&opened.began));
-        let event = match back {
+        let event = match opened.worktree.back_to(&opened.began) {
             Ok(()) => Event::CheckedBefore {
                 task,
                 attempt,
