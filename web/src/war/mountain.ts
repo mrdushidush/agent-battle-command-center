@@ -1,18 +1,22 @@
 /**
- * The mountain on the war room's table: land with a road that winds to the top,
- * slots for fortresses beside the road, and the squads' tank. Geometry only, no
- * WebGL, so it can run in a worker and be tested without a graphics card.
+ * The theatre on the war room's table: flat land, a road from the near coast
+ * to the far side, slots for fortresses beside the road, and the squads' tank.
+ * Geometry only, no WebGL, so it can run in a worker and be tested without a
+ * graphics card.
  *
- * Land coordinates: the table's rim is at radius 1, z is height.
+ * Land coordinates: half the table's width is 1, the oval is
+ * x*x + (y/DEPTH)^2 <= 1, y goes away from the camera, z is height.
  */
 
 export type Vec3 = [number, number, number];
 
-/** Slots along the road. The peak is one more, at index SLOT_COUNT. */
+/** Slots along the road. The last target is one more, at index SLOT_COUNT. */
 export const SLOT_COUNT = 40;
 export const PEAK = SLOT_COUNT;
 export const PLACE_COUNT = SLOT_COUNT + 1;
 export const MAX_LEVEL = 10;
+/** Half the depth of the table, in units where half the width is 1. */
+export const DEPTH = 0.51;
 
 export interface Spot {
   x: number;
@@ -20,9 +24,9 @@ export interface Spot {
   z: number;
   /** Where the slot is along the road */
   s: number;
-  /** The difficulty that belongs here: 1 at the foot, 10 on the peak */
+  /** The difficulty that belongs here: 1 at the coast, 10 at the last target */
   level: number;
-  /** Direction from the middle of the mountain */
+  /** Direction from the middle of the table */
   angle: number;
 }
 
@@ -34,28 +38,105 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-// ---------- the road: a spiral, measured by its length
-const TURNS = 3.12;
-const START_ANGLE = -2.2;
-const OUTER = 0.865;
-const INNER = 0.215;
+/** Distance from a point to the oval rim, along the ray from the middle. */
+const rimGap = (x: number, y: number) => {
+  const r = Math.hypot(x, y / DEPTH);
+  if (r < 1e-6) return DEPTH;
+  return Math.hypot(x, y) * (1 - r) / r;
+};
+
+// ---------- the land's height, before roads and pads
+const coastY = (x: number) =>
+  -0.420 + 0.026 * Math.sin(x * 6.4) + 0.016 * Math.sin(x * 14.0 + 0.7) + 0.012 * Math.sin(x * 2.6 - 0.5);
+const riverY = (x: number) => -0.015 + 0.155 * Math.sin(x * 2.35) + 0.048 * Math.sin(x * 5.4 + 1.1);
+
+const lattice = (() => {
+  let seed = 11;
+  const out = new Float32Array(4096);
+  for (let i = 0; i < out.length; i++) {
+    seed = (seed * 16807) % 2147483647;
+    out[i] = seed / 2147483647;
+  }
+  return out;
+})();
+const noise = (x: number, y: number) => {
+  const i = Math.floor(x);
+  const j = Math.floor(y);
+  let f = x - i;
+  let g = y - j;
+  f = f * f * (3 - 2 * f);
+  g = g * g * (3 - 2 * g);
+  const q = (a: number, b: number) => lattice[((i + a) & 63) + ((j + b) & 63) * 64];
+  return mix(mix(q(0, 0), q(1, 0), f), mix(q(0, 1), q(1, 1), f), g);
+};
+const ridge = (x: number, y: number) => {
+  const a = 1 - Math.abs(2 * noise(x, y) - 1);
+  const b = 1 - Math.abs(2 * noise(x * 2.03 + 4.1, y * 2.03 + 1.7) - 1);
+  return a * a * 0.65 + b * b * 0.35;
+};
+
+/** Raw height. Sea is below 0, the river bed is a shallow cut, the far ridge stays under 0.06. */
+export const heightAt = (x: number, y: number) => {
+  const shore = coastY(x);
+  if (y < shore - 0.012) return -0.006 - 0.002 * smooth(shore - 0.012, shore - 0.08, y);
+  const inland = smooth(shore - 0.012, shore + 0.03, y);
+  const river = Math.exp(-((y - riverY(x)) ** 2) / 0.00055);
+  const hills = 0.012 * ridge(x * 2.4 + 2.0, y * 3.1 + 1.0) * smooth(-0.20, 0.10, y) * smooth(0.46, 0.28, y);
+  const woods = 0.0045 * (noise(x * 18.0 + 3.0, y * 22.0 + 5.0) - 0.45) * smooth(shore + 0.02, shore + 0.08, y);
+  const fields = 0.003 * Math.sin(x * 28.0) * Math.sin(y * 36.0) * smooth(-0.22, -0.05, y) * smooth(0.30, 0.12, y);
+  const back = 0.016 * ridge(x * 3.2 + 8.0, y * 4.0) * smooth(0.34, 0.46, y);
+  const rise = 0.011 + 0.022 * smooth(-0.36, 0.34, y);
+  let h = rise + hills + woods + fields + back;
+  h = mix(h, 0.002, river * 0.92);
+  return mix(-0.006, h, inland);
+};
+
+// ---------- the road: one serpentine, measured by its length
+/** Found by a search for the road that leaves every fortress the most room; the tests hold the distances */
+const WAY: readonly (readonly [number, number])[] = [
+  [0.515, -0.396], [0.414, -0.368], [0.180, -0.392], [-0.075, -0.347], [-0.250, -0.381], [-0.385, -0.363],
+  [-0.585, -0.325], [-0.691, -0.223], [-0.684, -0.148], [-0.569, -0.113], [-0.373, -0.156], [-0.098, -0.132],
+  [0.123, -0.147], [0.318, -0.115], [0.559, -0.138], [0.728, -0.104], [0.824, -0.011], [0.767, 0.075],
+  [0.655, 0.099], [0.387, 0.062], [0.121, 0.115], [-0.121, 0.110], [-0.364, 0.140], [-0.544, 0.093],
+  [-0.675, 0.134], [-0.721, 0.184], [-0.656, 0.262], [-0.493, 0.294], [-0.336, 0.294], [-0.132, 0.361],
+  [0.099, 0.319], [0.323, 0.337], [0.551, 0.301],
+];
 const ROAD_STEPS = 2400;
 
-const roadRadius = (t: number) => mix(OUTER, INNER, t);
-const roadAngle = (t: number) => START_ANGLE + TAU * TURNS * t;
-/** Height of the mountain's cone at a distance from the middle */
-const cone = (r: number) => 0.8 * Math.max(0, 1 - r) ** 1.3 + 0.018;
+const knot = (i: number) => WAY[clamp(i, 0, WAY.length - 1)];
+/** Centripetal Catmull-Rom, so the heading stays continuous and the bends stay round. */
+const curve = (seg: number, t: number): [number, number] => {
+  const p0 = knot(seg - 1);
+  const p1 = knot(seg);
+  const p2 = knot(seg + 1);
+  const p3 = knot(seg + 2);
+  const d = (a: readonly [number, number], b: readonly [number, number]) => Math.hypot(b[0] - a[0], b[1] - a[1]) ** 0.5 || 1e-4;
+  const t0 = 0;
+  const t1 = t0 + d(p0, p1);
+  const t2 = t1 + d(p1, p2);
+  const t3 = t2 + d(p2, p3);
+  const u = mix(t1, t2, t);
+  const lerp = (a: readonly [number, number], b: readonly [number, number], ta: number, tb: number): [number, number] => {
+    const k = (u - ta) / (tb - ta || 1e-6);
+    return [mix(a[0], b[0], k), mix(a[1], b[1], k)];
+  };
+  const a1 = lerp(p0, p1, t0, t1);
+  const a2 = lerp(p1, p2, t1, t2);
+  const a3 = lerp(p2, p3, t2, t3);
+  const b1 = lerp(a1, a2, t0, t2);
+  const b2 = lerp(a2, a3, t1, t3);
+  return lerp(b1, b2, t1, t2);
+};
 
+const samples = new Float32Array((ROAD_STEPS + 1) * 2);
 const lengths = new Float32Array(ROAD_STEPS + 1);
-for (let i = 1; i <= ROAD_STEPS; i++) {
-  const a = (i - 1) / ROAD_STEPS;
-  const b = i / ROAD_STEPS;
-  lengths[i] =
-    lengths[i - 1] +
-    Math.hypot(
-      roadRadius(a) * Math.cos(roadAngle(a)) - roadRadius(b) * Math.cos(roadAngle(b)),
-      roadRadius(a) * Math.sin(roadAngle(a)) - roadRadius(b) * Math.sin(roadAngle(b)),
-    );
+for (let i = 0; i <= ROAD_STEPS; i++) {
+  const u = (i / ROAD_STEPS) * (WAY.length - 1);
+  const seg = Math.min(WAY.length - 2, Math.floor(u));
+  const [x, y] = curve(seg, u - seg);
+  samples[i * 2] = x;
+  samples[i * 2 + 1] = y;
+  if (i) lengths[i] = lengths[i - 1] + Math.hypot(x - samples[i * 2 - 2], y - samples[i * 2 - 1]);
 }
 export const ROAD_LENGTH = lengths[ROAD_STEPS];
 
@@ -68,42 +149,64 @@ const roadTime = (distance: number) => {
     if (lengths[m] <= s) a = m;
     else b = m;
   }
-  return (a + (s - lengths[a]) / (lengths[b] - lengths[a] || 1)) / ROAD_STEPS;
+  return a + (s - lengths[a]) / (lengths[b] - lengths[a] || 1);
 };
 
 /** The point of the road at a distance from its start */
 export const road = (distance: number): Vec3 => {
   const t = roadTime(distance);
-  const r = roadRadius(t);
-  const a = roadAngle(t);
-  return [r * Math.cos(a), r * Math.sin(a), cone(r)];
+  const i = Math.min(ROAD_STEPS - 1, Math.floor(t));
+  const k = t - i;
+  const x = mix(samples[i * 2], samples[i * 2 + 2], k);
+  const y = mix(samples[i * 2 + 1], samples[i * 2 + 3], k);
+  return [x, y, Math.max(0.012, heightAt(x, y))];
+};
+
+const headingAt = (distance: number) => {
+  const a = road(Math.max(0, distance - 0.004));
+  const b = road(Math.min(ROAD_LENGTH, distance + 0.004));
+  return Math.atan2(b[1] - a[1], b[0] - a[0]);
 };
 
 // ---------- the slots
 export const slotLevel = (slot: number) =>
   slot >= PEAK ? MAX_LEVEL : 1 + Math.min(8, Math.floor((slot * 9) / SLOT_COUNT));
 
-/** Size of a fortress of this level */
-/** How far past the middle of the table the fortress stands that the camera is on */
-export const FRONT = 0.34;
+/** The map does not turn. Kept so the old camera code still compiles. */
+export const FRONT = 0;
 
 export const fortSize = (level: number, slot: number) =>
-  slot >= PEAK ? 0.046 : 0.037 + 0.0021 * clamp(level, 1, MAX_LEVEL);
+  slot >= PEAK ? 0.050 : 0.036 + 0.001 * clamp(level, 1, MAX_LEVEL);
 
-const SLOT_GAP = (ROAD_LENGTH - 0.34) / (SLOT_COUNT - 1);
-export const spots: Spot[] = Array.from({ length: SLOT_COUNT }, (_, i) => {
-  const s = 0.24 + i * SLOT_GAP;
-  const level = slotLevel(i);
+const slotZ = (slot: number) => (slot >= PEAK ? 0.05 : 0.013 + slot * 0.0008);
+
+/** Beside the road, on the side away from the camera, so that the squads stand in front of it. In a bend it is the outer side, near the rim the inner one. */
+const placeSlot = (s: number, slot: number): Spot => {
   const p = road(s);
-  const r = Math.hypot(p[0], p[1]);
-  const k = (r - 0.064 - 0.0016 * level) / r;
-  return { x: p[0] * k, y: p[1] * k, z: p[2] + 0.004, s, level, angle: Math.atan2(p[1], p[0]) };
-});
-spots.push({ x: 0, y: 0, z: cone(0.075), s: ROAD_LENGTH, level: MAX_LEVEL, angle: 0 });
+  const heading = headingAt(s);
+  const level = slotLevel(slot);
+  const size = fortSize(level, slot);
+  const off = size * 1.45;
+  const outer = Math.sin(heading) * p[0] > 0 ? -1 : 1;
+  const far = Math.cos(heading) >= 0 ? 1 : -1;
+  const sides = Math.abs(Math.cos(heading)) < 0.95 ? [outer, far, -outer] : [far, -far];
+  const places = sides.map((sign) => [p[0] - Math.sin(heading) * sign * off, p[1] + Math.cos(heading) * sign * off] as const);
+  const [x, y] = places.find((q) => rimGap(...q) > 1.25 * size) ?? places[0];
+  return { x, y, z: slotZ(slot), s, level, angle: Math.atan2(y, x) };
+};
+
+const SLOT_GAP = (ROAD_LENGTH - 0.27) / (SLOT_COUNT - 1);
+export const spots: Spot[] = Array.from({ length: SLOT_COUNT }, (_, i) => placeSlot(0.13 + i * SLOT_GAP, i));
+// the last target stands where the road ends
+{
+  const [x, y] = road(ROAD_LENGTH);
+  const heading = headingAt(ROAD_LENGTH);
+  spots.push({ x: x + Math.cos(heading) * 0.085, y: y + Math.sin(heading) * 0.085 + 0.02, z: slotZ(PEAK), s: ROAD_LENGTH, level: MAX_LEVEL, angle: 0 });
+}
 
 // ---------- the land
-/** 12 numbers per corner: place, normal, [to the road, along the road, nearest slot, how far], [occlusion, sun] */
-export const LAND_STRIDE = 12;
+/** 14 numbers per corner: place, normal, [to the road, along the road, nearest slot, how far], [occlusion, sun, second nearest slot, how far] */
+export const LAND_STRIDE = 14;
 
 export interface LandMesh {
   /** `LAND_STRIDE` numbers per corner */
@@ -111,230 +214,178 @@ export interface LandMesh {
   indices: Uint32Array;
 }
 
-const RINGS = 256;
-const SECTORS = 960;
-const LAND_RADIUS = 1.16;
+/** The land goes on behind the rim of the table, so that the camera never runs off it */
+export const LAND_EDGE = 1.28;
+const ROWS = 340;
+const COLS = 700;
+const ROAD_CELL = 0.05;
 
 export function buildLand(): LandMesh {
-  let seed = 7;
-  const random = () => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  const lattice = Float32Array.from({ length: 4096 }, random);
-  const noise = (x: number, y: number) => {
-    const i = Math.floor(x);
-    const j = Math.floor(y);
-    let f = x - i;
-    let g = y - j;
-    f = f * f * (3 - 2 * f);
-    g = g * g * (3 - 2 * g);
-    const q = (a: number, b: number) => lattice[((i + a) & 63) + ((j + b) & 63) * 64];
-    return mix(mix(q(0, 0), q(1, 0), f), mix(q(0, 1), q(1, 1), f), g);
-  };
-  const crest = (x: number, y: number, octaves: number) => {
-    let sum = 0;
-    let a = 0.55;
-    let n = 0;
-    for (let k = 0; k < octaves; k++) {
-      const ridge = 1 - Math.abs(2 * noise(x + 5.3 * k, y + 1.7 * k) - 1);
-      sum += a * ridge * ridge * ridge;
-      n += a;
-      x *= 2.07;
-      y *= 2.07;
-      a *= 0.5;
-    }
-    return sum / n;
-  };
-  /** Compares squares, and all of them: the road is a spiral, so how far along it a place is does not say which slot is near */
-  const nearest = (x: number, y: number): [number, number] => {
-    let best = PEAK;
-    let d = (x * x + y * y) * 0.72 ** 2;
-    for (let i = 0; i < PEAK; i++) {
-      const q = (x - spots[i].x) ** 2 + (y - spots[i].y) ** 2;
-      if (q < d) {
-        d = q;
-        best = i;
-      }
-    }
-    return [best, Math.sqrt(d)];
-  };
-  const nearestRoad = (a: number, r: number): [number, number] => {
+  const buckets = new Map<number, number[]>();
+  const key = (ix: number, iy: number) => ix * 4096 + iy;
+  for (let i = 0; i <= ROAD_STEPS; i++) {
+    const ix = Math.floor(samples[i * 2] / ROAD_CELL);
+    const iy = Math.floor(samples[i * 2 + 1] / ROAD_CELL);
+    const k = key(ix, iy);
+    const list = buckets.get(k);
+    if (list) list.push(i);
+    else buckets.set(k, [i]);
+  }
+  const nearestRoad = (x: number, y: number): [number, number] => {
+    const ix = Math.floor(x / ROAD_CELL);
+    const iy = Math.floor(y / ROAD_CELL);
     let best = 9;
+    let along = 0;
     let at = 0;
-    for (let k = -1; k <= TURNS + 1; k++) {
-      const t = (((((a - START_ANGLE) % TAU) + TAU) % TAU) + TAU * k) / (TAU * TURNS);
-      if (t < -0.004 || t > 1.004) continue;
-      const d = r - roadRadius(t);
-      if (Math.abs(d) < Math.abs(best)) {
-        best = d;
-        at = t;
+    for (let oy = -3; oy <= 3; oy++) {
+      for (let ox = -3; ox <= 3; ox++) {
+        const list = buckets.get(key(ix + ox, iy + oy));
+        if (!list) continue;
+        for (const i of list) {
+          const d = Math.hypot(x - samples[i * 2], y - samples[i * 2 + 1]);
+          if (d < best) {
+            best = d;
+            at = i;
+          }
+        }
       }
     }
-    return [best, at];
-  };
-  /**
-   * Cuts off what stands between a fortress and the camera. `lookAt` turns the
-   * fortress `FRONT` past the middle, so the camera is not straight outside of
-   * it, and it looks down: rock may rise behind the line of sight, not into it.
-   */
-  const sights = spots.slice(0, PEAK).map((spot, i) => {
-    const angle = Math.atan2(spot.y, spot.x) - FRONT;
-    return { x: spot.x, y: spot.y, z: spot.z, c: Math.cos(angle), s: Math.sin(angle), wide: fortSize(spot.level, i) * 2 };
-  });
-  const clearFront = (x: number, y: number, h: number) => {
-    for (const sight of sights) {
-      const dx = x - sight.x;
-      const dy = y - sight.y;
-      const ahead = dx * sight.c + dy * sight.s;
-      if (ahead < 0) continue;
-      const side = Math.abs(dx * sight.s - dy * sight.c);
-      if (side > sight.wide * 1.6) continue;
-      const top = sight.z + ahead * 0.3;
-      if (h > top) h = mix(h, top, smooth(sight.wide * 1.6, sight.wide, side) * smooth(0, 0.03, ahead));
+    // exactly, against the two pieces of road that meet there; the sign says which side
+    let [near, side] = [9, 1];
+    for (const k of [Math.max(0, at - 1), Math.min(ROAD_STEPS - 1, at)]) {
+      const [ax, ay] = [samples[k * 2], samples[k * 2 + 1]];
+      const [ux, uy] = [samples[k * 2 + 2] - ax, samples[k * 2 + 3] - ay];
+      const t = clamp(((x - ax) * ux + (y - ay) * uy) / (ux * ux + uy * uy || 1e-12));
+      const d = Math.hypot(x - ax - ux * t, y - ay - uy * t);
+      if (d >= near) continue;
+      near = d;
+      side = ux * (y - ay) - uy * (x - ax) < 0 ? -1 : 1;
+      along = lengths[k] + t * (lengths[k + 1] - lengths[k]);
     }
-    return h;
+    return [best > 8 ? best : side * near, along];
   };
-  const rocks: [number, number][] = [
-    [1.015, 0.35],
-    [1.03, 1.15],
-    [1.01, 2.05],
-    [1.025, 2.85],
-    [1.02, 3.7],
-    [1.035, 4.55],
-    [1.012, 5.4],
-  ];
-  const height = (x: number, y: number, r: number, a: number) => {
-    const coast =
-      r +
-      0.09 * (noise(3.1 * Math.cos(a) + 9, 3.1 * Math.sin(a) + 9) - 0.5) +
-      0.04 * (noise(x * 16 + 3, y * 16 + 8) - 0.5);
-    const g = crest(x * 2.35 + 11, y * 2.35 + 7, 5);
-    const fine = crest(x * 8.5 + 2, y * 8.5 + 5, 3);
-    const wall = smooth(0.22, 0.40, r) * smooth(1.0, 0.78, r);
-    const gully =
-      smooth(0.30, 0.03, Math.abs(Math.sin(a * 15 + noise(r * 5.0, a * 2.2) * 2.4))) * 0.046 * wall +
-      smooth(0.22, 0.02, Math.abs(Math.sin(a * 7.0 - r * 18.0 + noise(x * 3, y * 3) * 1.6))) * 0.028 * wall;
-    const shelf = noise(x * 7.5 + 2, y * 7.5 + 6);
-    const ledge = (smooth(0.58, 0.64, shelf) - smooth(0.74, 0.82, shelf)) * 0.016 * wall;
-    const tower = crest(x * 6.2 + 4, y * 6.2 + 1, 3) ** 4 * 0.11 * wall;
-    const scree = 0.010 * (noise(x * 28 + 1, y * 28 + 4) - 0.5) * smooth(0.48, 0.96, r);
-    const shore = 0.012 * (noise(x * 11 + 8, y * 11 + 2) - 0.45) * smooth(0.78, 0.92, r) * smooth(1.04, 0.96, r);
-    let rock =
-      cone(r) * (0.40 + 1.32 * g) +
-      0.17 * (g - 0.36) * smooth(1, 0.40, r) +
-      0.05 * (fine - 0.35) * smooth(1.02, 0.72, r) +
-      ledge +
-      tower +
-      scree +
-      shore -
-      gully;
-    rock = Math.min(rock, cone(r) * 1.62 + 0.08);
-    let h = mix(-0.03, rock, smooth(1.018, 0.925, coast));
-    for (const [rr, aa] of rocks) {
-      const q = Math.hypot(x - rr * Math.cos(aa), y - rr * Math.sin(aa));
-      h = Math.max(h, mix(-0.03, 0.026, smooth(0.03, 0.006, q)));
+  /** The nearest two: between them the colours of both meet */
+  const nearestSlots = (x: number, y: number): [number, number, number, number] => {
+    let [best, d, next, e] = [0, 99, 0, 99];
+    for (let i = 0; i < PLACE_COUNT; i++) {
+      const q = (x - spots[i].x) ** 2 + (y - spots[i].y) ** 2;
+      if (q < d) [next, e, best, d] = [best, d, i, q];
+      else if (q < e) [next, e] = [i, q];
     }
-    return h;
+    return [best, Math.sqrt(d), next, Math.sqrt(e)];
   };
 
-  const grid = new Float32Array((RINGS + 1) * SECTORS);
-  const roadAt = new Float32Array((RINGS + 1) * SECTORS * 2);
-  const slotAt = new Float32Array((RINGS + 1) * SECTORS * 2);
-  for (let i = 0; i <= RINGS; i++) {
-    for (let j = 0; j < SECTORS; j++) {
-      const r = LAND_RADIUS * (i / RINGS) ** 0.86;
-      const a = (j / SECTORS) * TAU;
-      const x = r * Math.cos(a);
-      const y = r * Math.sin(a);
-      const [toRoad, t] = nearestRoad(a, r);
-      const [id, d] = nearest(x, y);
-      let h = clearFront(x, y, height(x, y, r, a));
-      h = mix(h, cone(roadRadius(clamp(t))), smooth(0.052, 0.022, Math.abs(toRoad)));
-      const pad = fortSize(spots[id].level, id) * (id === PEAK ? 1.55 : 1.18);
-      h = mix(h, spots[id].z - 0.003, smooth(pad * 1.55, pad, d * (id === PEAK ? 1 / 0.72 : 1)));
-      const at = i * SECTORS + j;
+  const wide = COLS + 1;
+  const tall = ROWS + 1;
+  const grid = new Float32Array(wide * tall);
+  const roadAt = new Float32Array(wide * tall * 2);
+  const slotAt = new Float32Array(wide * tall * 2);
+  const nextAt = new Float32Array(wide * tall * 2);
+  const px = new Float32Array(wide * tall);
+  const py = new Float32Array(wide * tall);
+
+  for (let j = 0; j < tall; j++) {
+    const y = mix(-DEPTH * LAND_EDGE, DEPTH * LAND_EDGE, j / ROWS);
+    const half = Math.max(0.012, Math.sqrt(Math.max(0, 1 - (y / (DEPTH * LAND_EDGE)) ** 2)) * LAND_EDGE);
+    for (let i = 0; i < wide; i++) {
+      const x = mix(-half, half, i / COLS);
+      const at = j * wide + i;
+      px[at] = x;
+      py[at] = y;
+      const [toRoad, along] = nearestRoad(x, y);
+      const [id, d, next, e] = nearestSlots(x, y);
+      let h = heightAt(x, y);
+      const onRoad = Math.abs(toRoad);
+      if (h < 0.010 && onRoad < 0.028) h = 0.014; // a bridge or a ford, so the road does not sink
+      h = mix(h, Math.max(0.012, heightAt(x, y)), smooth(0.034, 0.016, onRoad));
+      const pad = fortSize(spots[id].level, id) * (id === PEAK ? 1.45 : 1.20);
+      h = mix(h, spots[id].z, smooth(pad * 1.45, pad, d));
       grid[at] = h;
       roadAt[at * 2] = toRoad;
-      roadAt[at * 2 + 1] = t;
+      roadAt[at * 2 + 1] = along;
       slotAt[at * 2] = id;
       slotAt[at * 2 + 1] = d;
+      nextAt[at * 2] = next;
+      nextAt[at * 2 + 1] = e;
     }
   }
 
-  const gridAt = (i: number, j: number) => grid[clamp(i, 0, RINGS) * SECTORS + ((j % SECTORS) + SECTORS) % SECTORS];
+  // sight line toward the camera: it rises 0.55 per unit as y falls
+  for (let n = 0; n < PLACE_COUNT; n++) {
+    const spot = spots[n];
+    const size = fortSize(spot.level, n);
+    for (let at = 0; at < grid.length; at++) {
+      const ahead = spot.y - py[at];
+      if (ahead < 0.012) continue;
+      if (Math.abs(px[at] - spot.x) > size * 1.9) continue;
+      const top = spot.z + ahead * 0.55;
+      if (grid[at] > top) grid[at] = top;
+    }
+  }
+  for (let at = 0; at < grid.length; at++) {
+    const id = slotAt[at * 2];
+    const d = slotAt[at * 2 + 1];
+    const pad = fortSize(spots[id].level, id) * (id === PEAK ? 1.45 : 1.20);
+    grid[at] = mix(grid[at], spots[id].z, smooth(pad * 1.45, pad, d));
+  }
+
+  const gridAt = (i: number, j: number) => grid[clamp(j, 0, ROWS) * wide + clamp(i, 0, COLS)];
   const sun = (() => {
-    const l = Math.hypot(-0.78, -0.52, 0.26);
-    return [-0.78 / l, -0.52 / l, 0.26 / l] as const;
+    const l = Math.hypot(-0.84, -0.46, 0.13);
+    return [-0.84 / l, -0.46 / l, 0.13 / l] as const;
   })();
 
-  const vertices = new Float32Array((RINGS + 1) * SECTORS * LAND_STRIDE);
-  const indices = new Uint32Array(RINGS * SECTORS * 6);
-  for (let i = 0; i <= RINGS; i++) {
-    for (let j = 0; j < SECTORS; j++) {
-      const r = LAND_RADIUS * (i / RINGS) ** 0.86;
-      const a = (j / SECTORS) * TAU;
-      const x = r * Math.cos(a);
-      const y = r * Math.sin(a);
-      const at = i * SECTORS + j;
+  const vertices = new Float32Array(wide * tall * LAND_STRIDE);
+  const indices = new Uint32Array(ROWS * COLS * 6);
+  for (let j = 0; j < tall; j++) {
+    for (let i = 0; i < wide; i++) {
+      const at = j * wide + i;
       const h = grid[at];
       let rise = 0;
-      for (const [di, dj] of [[2, 0], [-2, 0], [0, 4], [0, -4], [3, 5], [3, -5], [-3, 5], [-3, -5]] as const) {
+      for (const [di, dj] of [[4, 0], [-4, 0], [0, 3], [0, -3], [4, 3], [4, -3], [-4, 3], [-4, -3]] as const) {
         rise += Math.max(0, gridAt(i + di, j + dj) - h);
       }
       const id = slotAt[at * 2];
       const d = slotAt[at * 2 + 1];
-      const pad = fortSize(spots[id].level, id) * (id === PEAK ? 1.55 : 1.18);
-      const occ = clamp(1 - rise / 0.22) * mix(0.42, 1, smooth(pad * 1.05, pad * 2.3, d));
+      const pad = fortSize(spots[id].level, id) * 1.2;
+      const occ = clamp(1 - rise / 0.045) * mix(0.45, 1, smooth(pad, pad * 2.1, d));
       let lit = 1;
       if (h > 0) {
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
-        const radial = sun[0] * ca + sun[1] * sa;
-        const spin = (-sun[0] * sa + sun[1] * ca) / Math.max(r, 0.08);
-        for (let s = 1; s <= 8; s++) {
-          const dist = s * 0.024;
-          const rr = r + radial * dist;
-          const aa = a + spin * dist;
-          const fi = clamp(RINGS * (Math.max(rr, 0) / LAND_RADIUS) ** (1 / 0.86), 0, RINGS);
-          const fj = (((aa / TAU) * SECTORS) % SECTORS + SECTORS) % SECTORS;
+        for (let s = 1; s <= 16; s++) {
+          const dist = s * 0.018;
+          const sx = px[at] + sun[0] * dist;
+          const sy = py[at] + sun[1] * dist;
+          const fi = Math.round(((sx / Math.max(0.012, Math.sqrt(Math.max(0, 1 - (sy / (DEPTH * LAND_EDGE)) ** 2)) * LAND_EDGE) + 1) * 0.5) * COLS);
+          const fj = Math.round(((sy / (DEPTH * LAND_EDGE) + 1) * 0.5) * ROWS);
           const hz = h + (sun[2] / Math.hypot(sun[0], sun[1])) * dist;
-          if (gridAt(Math.round(fi), Math.round(fj)) > hz + 0.006) {
-            lit = 0.08;
-            break;
-          }
+          lit = Math.min(lit, clamp(1.4 + (hz - gridAt(fi, fj)) / 0.005, 0.1));
         }
       }
-      vertices.set(
-        [x, y, h, 0, 0, 1, roadAt[at * 2], roadAt[at * 2 + 1] * ROAD_LENGTH, id, d, occ, lit],
-        at * LAND_STRIDE,
-      );
+      vertices.set([px[at], py[at], h, 0, 0, 1, roadAt[at * 2], roadAt[at * 2 + 1], id, d, occ, lit, nextAt[at * 2], nextAt[at * 2 + 1]], at * LAND_STRIDE);
     }
   }
 
-  const at = (i: number, j: number) => (i * SECTORS + ((j + SECTORS) % SECTORS)) * LAND_STRIDE;
-  for (let i = 0; i <= RINGS; i++) {
-    for (let j = 0; j < SECTORS; j++) {
-      const out = at(Math.min(RINGS, i + 1), j);
-      const back = at(Math.max(0, i - 1), j);
-      const left = at(i, j + 1);
-      const right = at(i, j - 1);
+  const at = (i: number, j: number) => (clamp(j, 0, ROWS) * wide + clamp(i, 0, COLS)) * LAND_STRIDE;
+  for (let j = 0; j < tall; j++) {
+    for (let i = 0; i < wide; i++) {
+      const out = at(i, j + 1);
+      const back = at(i, j - 1);
+      const right = at(i + 1, j);
+      const left = at(i - 1, j);
       const d = (p: number, q: number, k: number) => vertices[p + k] - vertices[q + k];
       const n = [
-        d(out, back, 1) * d(left, right, 2) - d(out, back, 2) * d(left, right, 1),
-        d(out, back, 2) * d(left, right, 0) - d(out, back, 0) * d(left, right, 2),
-        d(out, back, 0) * d(left, right, 1) - d(out, back, 1) * d(left, right, 0),
+        d(right, left, 1) * d(out, back, 2) - d(right, left, 2) * d(out, back, 1),
+        d(right, left, 2) * d(out, back, 0) - d(right, left, 0) * d(out, back, 2),
+        d(right, left, 0) * d(out, back, 1) - d(right, left, 1) * d(out, back, 0),
       ];
       const length = Math.hypot(n[0], n[1], n[2]) || 1;
       const sign = n[2] < 0 ? -1 : 1;
-      vertices.set(
-        [(sign * n[0]) / length, (sign * n[1]) / length, i ? (sign * n[2]) / length : 1],
-        at(i, j) + 3,
-      );
-      if (i < RINGS) {
-        const a = i * SECTORS + j;
-        const b = i * SECTORS + ((j + 1) % SECTORS);
-        indices.set([a, a + SECTORS, b, b, a + SECTORS, b + SECTORS], a * 6);
+      vertices.set([(sign * n[0]) / length, (sign * n[1]) / length, (sign * n[2]) / length], at(i, j) + 3);
+      if (j < ROWS && i < COLS) {
+        const a = j * wide + i;
+        const b = a + 1;
+        const c = a + wide;
+        indices.set([a, c, b, b, c, c + 1], (j * COLS + i) * 6);
       }
     }
   }

@@ -120,6 +120,10 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
           renderer.loadRoom(format).then(() => !stopped && setState('ready'), stop);
         }
         if (!renderer.ready) return;
+        if (battle.frame !== renderer.frame) {
+          battle.frame = renderer.frame;
+          battle.lookAt(battle.focus);
+        }
         battle.calm = reduced.matches;
         stepBattle(now);
         renderer.resize(w, h, window.devicePixelRatio || 1, QUALITY[mode]);
@@ -155,23 +159,22 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
       }
     };
 
-    // ---------- the mouse: turn by dragging, zoom with the wheel, click a fortress
-    let drag: { x: number; far: number } | null = null;
+    // ---------- the mouse: move the land by dragging, zoom with the wheel, click a fortress
+    let drag: { x: number; y: number; far: number } | null = null;
     const where = (e: PointerEvent | WheelEvent) => {
       const r = box.getBoundingClientRect();
       return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height] as const;
     };
     const down = (e: PointerEvent) => {
       if (e.button !== 0) return;
-      drag = { x: e.clientX, far: 0 };
+      drag = { x: e.clientX, y: e.clientY, far: 0 };
       canvas.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
       if (drag) {
-        const d = e.clientX - drag.x;
-        drag.x = e.clientX;
-        drag.far += Math.abs(d);
-        battle.turnBy((d / box.clientWidth) * 5.2);
+        const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
+        Object.assign(drag, { x: e.clientX, y: e.clientY, far: drag.far + Math.abs(dx) + Math.abs(dy) });
+        if (renderer?.ready) battle.panBy(...renderer.drag(battle, dx / box.clientWidth, dy / box.clientHeight));
         return;
       }
       if (!renderer?.ready) return;

@@ -3,12 +3,12 @@ import { LAND_STRIDE, type LandMesh, ROAD_LENGTH, road } from './mountain';
 /** Lines of equal height, seen from above. Four numbers per piece: x, y, x, y */
 export interface Contours {
   minor: Float32Array;
-  /** Every fifth line */
+  /** Every fourth line */
   major: Float32Array;
 }
 
 /** The same steps as on the hologram */
-const LINES = 46;
+const LINES = 1 / 0.0055;
 
 export function buildContours({ vertices, indices }: LandMesh): Contours {
   const out: [number[], number[]] = [[], []];
@@ -32,7 +32,7 @@ export function buildContours({ vertices, indices }: LandMesh): Contours {
           vertices[a * LAND_STRIDE + 1] + (vertices[b * LAND_STRIDE + 1] - vertices[a * LAND_STRIDE + 1]) * k,
         );
       }
-      if (ends.length === 4) out[level % 5 ? 0 : 1].push(...ends);
+      if (ends.length === 4) out[level % 4 ? 0 : 1].push(...ends);
     }
   }
   return { minor: new Float32Array(out[0]), major: new Float32Array(out[1]) };

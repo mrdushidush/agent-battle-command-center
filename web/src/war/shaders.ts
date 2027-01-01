@@ -6,7 +6,7 @@
  * colour and brightness live. The hologram is real 3D, drawn with the same
  * camera that rendered the room.
  */
-import { PLACE_COUNT } from './mountain';
+import { DEPTH, PLACE_COUNT } from './mountain';
 
 export const SCREEN_VERTEX = `#version 300 es
 void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0,1);}`;
@@ -36,34 +36,39 @@ const vec3 AMBER=vec3(1.,.40,.055),MINT=vec3(.03,.95,.52),PINK=vec3(1.,.035,.30)
 vec4 safe(vec4 c){return dot(abs(c),vec4(1.))<1e4?max(c,0.):vec4(0.);}
 float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 // the hologram ends at the rim of the table and under the glass, and fades out at the top
-float cut(vec3 w){float r=length(w.xy)/TB.x;if(r>1.06||w.z<TB.y)discard;return smoothstep(TB.w,TB.w-.42,w.z);}
-float rim(vec3 w){float r=length(w.xy)/TB.x;return smoothstep(.030,.0,abs(r-1.045))+smoothstep(.022,.0,w.z-TB.y)*.5*step(1.001,FO.w);}
+float oval(vec3 w){return length(vec2(w.x,w.y/${DEPTH.toFixed(3)}))/TB.x;}
+float cut(vec3 w){float r=oval(w);if(r>1.06||w.z<TB.y)discard;return smoothstep(TB.w,TB.w-.42,w.z);}
+float rim(vec3 w){float r=oval(w);return smoothstep(.030,.0,abs(r-1.045))+smoothstep(.022,.0,w.z-TB.y)*.5*step(1.001,FO.w);}
 float wave(vec2 l){float s=0.;for(int i=0;i<3;i++){float d=length(l-WV[i].xy)-WV[i].z;s+=WV[i].w*(smoothstep(.035,.0,abs(d))+.25*smoothstep(.0,-.14,d)*step(d,0.));}return s;}
 float beam(vec3 w){return (.86+.14*sin(w.z*230.-T*5.))*(.94+.06*hash(vec2(floor(T*24.),floor(w.z*60.))));}
 `;
 
 export const LAND_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 r;layout(location=3)in vec2 b;
-uniform vec4 ST[${PLACE_COUNT}];out vec3 l,w,N;out vec2 rd;out vec3 tr;out vec2 bake;out float foot;
-void main(){l=p;w=world(p);N=turned(n);rd=r.xy;bake=b;vec4 s=ST[int(r.z)];float k=smoothstep(.20,.045,r.w);tr=vec3(s.x*k,s.y*k,s.z*smoothstep(.13,.02,r.w));foot=s.w*smoothstep(.14,.03,r.w);gl_Position=place(w);}`;
+layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 r;layout(location=3)in vec4 b;
+uniform vec4 ST[${PLACE_COUNT}];out vec3 l,w,N;out vec2 rd;out vec3 tr;out vec2 bake;out float foot,nd;
+void main(){l=p;w=world(p);N=turned(n);rd=r.xy;nd=r.w;bake=b.xy;vec4 s=mix(ST[int(r.z)],ST[int(b.z)],.5*smoothstep(.022,.0,b.w-r.w));float k=smoothstep(.20,.045,r.w);tr=vec3(s.x*k,s.y*k,s.z*smoothstep(.13,.02,r.w));foot=s.w*smoothstep(.14,.03,r.w);gl_Position=place(w);}`;
 
 export const LAND_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 l,w,N;in vec2 rd;in vec3 tr;in vec2 bake;in float foot;uniform float SW;uniform vec2 RO;
+in vec3 l,w,N;in vec2 rd;in vec3 tr;in vec2 bake;in float foot,nd;uniform float SW;uniform vec2 RO;
 vec3 toLand(vec3 q){return vec3(RO.x*q.x+RO.y*q.y,-RO.y*q.x+RO.x*q.y,q.z);}
-void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v)),sea=smoothstep(.004,-.006,l.z);
-  float z=l.z*46.,fz=fwidth(z),c1=(1.-smoothstep(.42,1.15,abs(fract(z-.5)-.5)/max(fz,1e-4)))*smoothstep(.85,.35,fz),z4=z/5.,f4=fwidth(z4),c5=(1.-smoothstep(.55,1.45,abs(fract(z4-.5)-.5)/max(f4,1e-4)))*smoothstep(.8,.3,f4);
-  float a=atan(l.y,l.x)*36./3.14159265,rr=length(l.xy)*10.,ga=(1.-smoothstep(.5,1.5,abs(fract(a-.5)-.5)/max(fwidth(a),1e-4))),gr=(1.-smoothstep(.5,1.5,abs(fract(rr-.5)-.5)/fwidth(rr)));
-  vec3 L=normalize(vec3(-.78,-.52,.26));float occ=clamp(bake.x,0.,1.),sun=clamp(bake.y,0.,1.),ndl=max(0.,dot(n,L)),steep=1.-smoothstep(.58,.94,n.z),spec=pow(max(0.,dot(n,normalize(L+v))),48.)*sun*occ*steep,fr=pow(max(0.,1.-nv),3.);
+float line(float x,float f){return 1.-smoothstep(.42,1.15,abs(fract(x-.5)-.5)/max(f,1e-4));}
+void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(toLand(N)),v=normalize(toLand(EYE-w));float nv=abs(dot(n,v));
+  float sea=1.-smoothstep(-.010,-.002,l.z),river=(1.-sea)*smoothstep(.007,.002,l.z);
+  float z=l.z/.0055,fz=fwidth(z),c1=line(z,fz)*smoothstep(.9,.35,fz),z4=z/4.,c5=line(z4,fwidth(z4))*smoothstep(.85,.3,fwidth(z4));
+  float gx=l.x*16.,gy=l.y*16.,grid=max(line(gx,fwidth(gx)),line(gy,fwidth(gy)));
+  vec3 L=normalize(vec3(-.84,-.46,.13));float occ=clamp(bake.x,0.,1.),sun=clamp(bake.y,0.,1.),ndl=max(0.,dot(n,L)),steep=1.-smoothstep(.62,.96,n.z),spec=pow(max(0.,dot(n,normalize(L+v))),36.)*sun*occ*steep,fr=pow(max(0.,1.-nv),3.);
   vec3 col=mix(mix(AMBER,MINT,min(1.,tq.x)),PINK,min(1.,tq.y));
-  float face=occ*(.006+sun*ndl*(.05+.42*steep)+.38*spec)+.07*fr*occ;
-  float lines=(c1*.26+c5*.62)*(.70+.35*sun);
-  float e=(face+lines)*(1.-sea);e+=sea*(gr*.14+ga*.06*smoothstep(1.2,3.,rr)+.010);
-  float d=abs(rd.x),fd=fwidth(rd.x),core=1.-smoothstep(0.,max(.0048,fd*2.6),d),halo=exp(-d*d/max(1e-6,(.012+fd)*(.012+fd))),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9)),on=smoothstep(.016,.009,d);
-  vec3 c=col*e;c*=1.-.42*on*(1.-sea);c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*1.25+halo*.32)+vec3(1.,.86,.48)*dash*.40);
+  float face=occ*(.006+sun*ndl*(.04+.38*steep)+.28*spec)+.06*fr*occ;
+  float lines=(c1*.22+c5*.55)*(.70+.35*sun)*smoothstep(.066,.092,nd)+.30*(1.-smoothstep(0.,fwidth(nd)*1.6+.0005,abs(nd-.064)));
+  float e=(face+lines)*(1.-sea)*(1.-river);
+  float d=abs(rd.x),fd=fwidth(rd.x),core=1.-smoothstep(0.,max(.0048,fd*2.6),d),halo=exp(-d*d/max(1e-6,(.012+fd)*(.012+fd))),real=smoothstep(.014,.007,fd),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9))*real,on=smoothstep(.016,.009,d)*real;core*=real;halo*=real;
+  float flow=.5+.5*sin(l.x*70.+l.y*40.+sin(l.y*90.)*1.5-T*1.6);
+  vec3 c=col*e+vec3(.10,.50,.95)*(sea*(grid*.16+.045)+river*(.075+.05*flow));c*=1.-.42*on*(1.-sea);c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*1.35+halo*.34)+vec3(1.,.86,.48)*dash*.40);
   c+=col*foot*(.16+.28*tq.z)*(1.-sea);
-  float sw=fract((atan(l.y,l.x)-SW)/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.08+.28*c1+.20*gr*sea);c+=vec3(1.,.85,.6)*tq.z*.10+col*wave(l.xy)*(.40+.7*c1);
+  float edge=smoothstep(.02,.18,length(fwidth(tq.xy))+fwidth(tq.z));c+=col*edge*.22*(1.-sea);
+  float sw=fract(rd.y*.22-SW/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.06+.22*c1);c+=vec3(1.,.85,.6)*tq.z*.10+col*wave(l.xy)*(.40+.7*c1);
   float hd=length(l.xy-HV.xy);c+=vec3(1.,.9,.6)*HV.w*(smoothstep(.005+fd,.0,abs(hd-HV.z))*1.2+.10*step(hd,HV.z));
-  c+=AMBER*rim(w)*.9;O=safe(vec4(c*k*beam(w),k*(sea>.5?.10:.88)));}`;
+  c+=AMBER*rim(w)*.9;O=safe(vec4(c*k*beam(w),k*mix(.88,.72,max(sea,river))));}`;
 
 export const FORT_VERTEX = `${HOLO_VERTEX}
 layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 q;layout(location=3)in vec2 i;
@@ -132,17 +137,17 @@ export const RAY_VERTEX = `${HOLO_VERTEX}
 uniform vec4 AT;uniform vec2 WH;uniform float ASP;out vec2 uv;out vec3 w;
 void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);uv=c;w=world(AT.xyz);w.z+=c.y*WH.y;vec4 p=place(w);p.x+=(c.x-.5)*WH.x/ASP;gl_Position=p;}`;
 export const RAY_FRAGMENT = `${HOLO_FRAGMENT}
-in vec2 uv;in vec3 w;uniform vec4 RC;void main(){if(length(w.xy)/TB.x>1.06||w.z<TB.y)discard;float x=abs(uv.x-.5)*2.,k=exp(-x*x*9.)*.5+exp(-x*x*90.);O=safe(vec4(RC.rgb*k*RC.a*pow(clamp(1.-uv.y,0.,1.),1.3)*smoothstep(0.,.02,uv.y+.02),0.));}`;
+in vec2 uv;in vec3 w;uniform vec4 RC;void main(){if(oval(w)>1.06||w.z<TB.y)discard;float x=abs(uv.x-.5)*2.,k=exp(-x*x*9.)*.5+exp(-x*x*90.);O=safe(vec4(RC.rgb*k*RC.a*pow(clamp(1.-uv.y,0.,1.),1.3)*smoothstep(0.,.02,uv.y+.02),0.));}`;
 
 export const DUST_COUNT = 260;
 export const DUST_VERTEX = `${HOLO_VERTEX}
-uniform float PX;out float k;out vec3 w;void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247));float z=fract(r.z+T*(.010+.018*r.x)),q=sqrt(r.x)*1.02,a=r.y*6.2831+T*.02;w=vec3(cos(a)*q*TB.x,sin(a)*q*TB.x,TB.y+z*1.7);k=smoothstep(0.,.1,z)*smoothstep(1.,.5,z)*(.4+.6*sin(T*1.7+i));gl_Position=place(w);gl_PointSize=PX*(1.+2.*r.z);}`;
+uniform float PX;out float k;out vec3 w;void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247));float z=fract(r.z+T*(.010+.018*r.x)),q=sqrt(r.x)*1.02,a=r.y*6.2831+T*.02;w=vec3(cos(a)*q*TB.x,sin(a)*q*TB.x*${DEPTH.toFixed(3)},TB.y+z*.9);k=smoothstep(0.,.1,z)*smoothstep(1.,.5,z)*(.4+.6*sin(T*1.7+i));gl_Position=place(w);gl_PointSize=PX*(1.+2.*r.z);}`;
 export const DUST_FRAGMENT = `${HOLO_FRAGMENT}
 in float k;in vec3 w;void main(){vec2 d=gl_PointCoord-.5;O=safe(vec4(AMBER*max(0.,k)*smoothstep(.5,.0,length(d))*.55,0.));}`;
 
 // ---------- the room: two pictures of light, the wall screen, the hologram and its image in the glass
 export const SMOKE_FRAGMENT = `${HOLO_FRAGMENT}
-in float k;in vec3 w;uniform vec3 SC;void main(){if(length(w.xy)/TB.x>1.06||w.z<TB.y)discard;vec2 d=gl_PointCoord-.5;O=safe(vec4(SC*max(0.,k)*smoothstep(.5,.05,length(d))*.45,0.));}`;
+in float k;in vec3 w;uniform vec3 SC;void main(){if(oval(w)>1.06||w.z<TB.y)discard;vec2 d=gl_PointCoord-.5;O=safe(vec4(SC*max(0.,k)*smoothstep(.5,.05,length(d))*.45,0.));}`;
 
 export const SMOKE_VERTEX = `${HOLO_VERTEX}
 uniform vec4 AT;uniform float PX;out float k;out vec3 w;
@@ -162,7 +167,7 @@ void main(){vec2 u=vec2(gl_FragCoord.x/R.x,1.-gl_FragCoord.y/R.y),q=V.xy+u*V.zw;
   // a wave of mint light runs through the room when a fortress falls
   float rp=0.;if(RP.w>0.){float r=length((q-RP.xy)*vec2(R.x/R.y*V.z/V.w,1.));rp=exp(-pow((r-RP.z)/.055,2.))*RP.w;c+=c*rp*1.6+(b.g*vec3(.04,1.,.62)+h.g*vec3(.02,.6,.4)+b.r*vec3(.01,.12,.08))*rp*1.3;}
   // the curved wall screen
-  if(m.b>.02){vec4 f=IP*vec4(q.x*2.-1.,1.-2.*q.y,.5,1.);vec3 d=normalize(f.xyz/f.w-EYE);float A1=dot(d.xy,d.xy),B1=dot(EYE.xy,d.xy),C1=dot(EYE.xy,EYE.xy)-SC.x*SC.x,t=(-B1+sqrt(max(0.,B1*B1-A1*C1)))/A1;vec3 w=EYE+d*t;float a=atan(w.x,w.y);vec2 s=vec2((a-SW.x)/(SW.y-SW.x),(SW.z-w.z)/(SW.z-SC.y));
+  if(m.b>.02){vec4 f=IP*vec4(q.x*2.-1.,1.-2.*q.y,.5,1.);vec3 d=normalize(f.xyz/f.w-EYE);vec2 e2=EYE.xy-vec2(0.,SC.w);float A1=dot(d.xy,d.xy),B1=dot(e2,d.xy),C1=dot(e2,e2)-SC.x*SC.x,t=(-B1+sqrt(max(0.,B1*B1-A1*C1)))/A1;vec3 w=EYE+d*t;float a=atan(w.x,w.y-SC.w);vec2 s=vec2((a-SW.x)/(SW.y-SW.x),(SW.z-w.z)/(SW.z-SC.y));
     vec2 g=vec2(a*SC.x,w.z)*2.4,fg=fwidth(g);float ln=max(1.-smoothstep(.6,1.6,abs(fract(g.x-.5)-.5)/max(fg.x,1e-4)),1.-smoothstep(.6,1.6,abs(fract(g.y-.5)-.5)/max(fg.y,1e-4)));vec3 e=vec3(.006,.020,.034)+vec3(.004,.020,.030)*ln;
     if(s.x>0.&&s.x<1.&&s.y>0.&&s.y<1.){vec3 x=texture(WALL,vec2(s.x,s.y*SW.w)).rgb;x*=x;e=e*(1.-.6*max(x.r,max(x.g,x.b)))+x*1.35;}e*=(.90+.10*sin(w.z*420.))*(.93+.07*sin(w.z*3.+T*.9));c+=e*m.b*(1.+rp*1.5);}
   vec2 k=(u-BX.xy)/BX.zw;if(k.x>0.&&k.x<1.&&k.y>0.&&k.y<1.){if(m.g>.02)c+=textureLod(MIRR,vec2(k.x,1.-k.y),1.2).rgb*.17*m.g;vec4 x=textureLod(HOLO,vec2(k.x,1.-k.y),0.);c=c*(1.-x.a*m.r)+x.rgb*m.r;}

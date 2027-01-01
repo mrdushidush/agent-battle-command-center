@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Battle } from '../src/war/battle';
+import { Battle, TANK_SCALE } from '../src/war/battle';
 import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
 import { buildContours } from '../src/war/contours';
-import { FORT_STRIDE, FRONT, LAND_STRIDE, PEAK, PLACE_COUNT, SLOT_COUNT, buildForts, buildLand, buildTank, fortSize, slotLevel, spots } from '../src/war/mountain';
+import { DEPTH, FORT_STRIDE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, buildForts, buildLand, buildTank, fortSize, road, slotLevel, spots } from '../src/war/mountain';
 import { clockText } from '../src/war/wallScreen';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
@@ -14,8 +14,8 @@ const allFinite = (list: ArrayLike<number>) => {
   return true;
 };
 
-describe('the mountain', () => {
-  it('has 40 slots that get harder on the way up, and a peak', () => {
+describe('the land', () => {
+  it('has 40 slots that get harder along the road, and a last target', () => {
     expect(spots).toHaveLength(PLACE_COUNT);
     for (let i = 1; i < SLOT_COUNT; i++) {
       expect(slotLevel(i)).toBeGreaterThanOrEqual(slotLevel(i - 1));
@@ -24,6 +24,24 @@ describe('the mountain', () => {
     expect(slotLevel(0)).toBe(1);
     expect(slotLevel(SLOT_COUNT - 1)).toBe(9);
     expect(slotLevel(PEAK)).toBe(10);
+  });
+
+  it('keeps every fortress clear of the others, of the road and of the rim', () => {
+    spots.forEach((a, i) => {
+      const size = fortSize(a.level, i);
+      spots.slice(i + 1).forEach((b, j) => {
+        const need = 2.6 * Math.max(size, fortSize(b.level, i + 1 + j));
+        if (Math.hypot(a.x - b.x, a.y - b.y) < need) throw new Error(`slots ${i} and ${i + 1 + j} touch`);
+      });
+      for (let s = 0; s <= ROAD_LENGTH; s += 0.004) {
+        const [x, y] = road(s);
+        if (i !== PEAK && Math.hypot(a.x - x, a.y - y) < 1.2 * size) throw new Error(`slot ${i} stands on the road at ${s}`);
+      }
+      for (let t = 0; t < 2 * Math.PI; t += 0.01) {
+        if (Math.hypot(a.x - Math.cos(t), a.y - DEPTH * Math.sin(t)) < 1.2 * size) throw new Error(`slot ${i} stands on the rim`);
+      }
+      expect(Math.hypot(a.x, a.y / DEPTH)).toBeLessThan(1);
+    });
   });
 
   it('gives the graphics card only real numbers', () => {
@@ -41,12 +59,10 @@ describe('the mountain', () => {
     const { vertices } = buildLand();
     spots.slice(0, PEAK).forEach((spot, slot) => {
       const size = fortSize(spot.level, slot);
-      const camera = Math.atan2(spot.y, spot.x) - FRONT;
       let under = 0;
       for (let i = 0; i < vertices.length; i += LAND_STRIDE) {
         const [x, y, z] = [vertices[i] - spot.x, vertices[i + 1] - spot.y, vertices[i + 2] - spot.z];
-        const ahead = x * Math.cos(camera) + y * Math.sin(camera);
-        const side = Math.abs(x * Math.sin(camera) - y * Math.cos(camera));
+        const [ahead, side] = [-y, Math.abs(x)]; // the camera stands at -y
         if (Math.hypot(x, y) < size) {
           under++;
           if (vertices[i + 8] !== slot || Math.abs(z) > 0.02) throw new Error(`slot ${slot} stands on the ground of ${vertices[i + 8]}, ${z} off`);
@@ -79,7 +95,7 @@ describe('which slot a task gets', () => {
     for (let i = 1; i < byslot.length; i++) expect(byslot[i][1]).toBeGreaterThanOrEqual(byslot[i - 1][1]);
   });
 
-  it('uses the right part of the mountain for a few tasks', () => {
+  it('uses the right part of the land for a few tasks', () => {
     const slots = assignSlots([war('easy', 1), war('middle', 5), war('hard', 9), war('huge', 10)]);
     expect(slotLevel(slots.get('easy')!)).toBe(1);
     expect(slotLevel(slots.get('middle')!)).toBe(5);
@@ -134,7 +150,7 @@ describe('the battle', () => {
     const slot = battle.slots.get('a')!;
     expect(battle.focus).toBe(slot);
     expect(battle.shields.get(slot)!.k).toBeGreaterThan(0.8);
-    expect(Math.abs(battle.squads.get('coder-01')!.s - (spots[slot].s - 0.125))).toBeLessThan(0.02);
+    expect(Math.abs(battle.squads.get('coder-01')!.s - (spots[slot].s - 0.125 * TANK_SCALE))).toBeLessThan(0.02);
   });
 
   it('fires every letter of the code, and nothing but the code', () => {
@@ -244,7 +260,7 @@ describe('the battle', () => {
   });
 
   it('leaves the camera to the hand for a while', () => {
-    battle.turnBy(0.5);
+    battle.panBy(0.1, 0);
     attack();
     run(3);
     expect(battle.focus).toBe(-1);

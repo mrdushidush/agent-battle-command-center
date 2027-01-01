@@ -3,8 +3,7 @@
  * camera. No WebGL and no React here, so all of it can be tested.
  */
 import {
-  FRONT,
-  type Vec3, PEAK, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
+  DEPTH, LAND_EDGE, PEAK, type Vec3, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
 } from './mountain';
 import { type SquadKind, type WarAgent, type WarTask, assignSlots, isActive } from './board';
 
@@ -30,6 +29,12 @@ export interface Hit { at: number; dir: Vec3 }
 export interface Shield { k: number; to: number; bad: number; burst: number; hits: Hit[] }
 export interface Ray { slot: number; t: number; colour: Vec3 }
 export interface Wave { x: number; y: number; r: number; k: number; v: number }
+/** How a room frames the land: how large all of it is, how near the camera goes, and where a target stands on the table */
+export interface Frame { overview: number; close: number; x: number; y: number }
+/** The road and the tanks against the map, whose 1 is half the table's width */
+export const TANK_SCALE = 0.72;
+/** How far the land is lifted, so that the sea and the rivers lie on the glass and not under it */
+const GROUND = -0.01;
 export interface Camera { turn: number; x: number; y: number; z: number; zoom: number }
 /** The code of one task: how much of it has been fired so far */
 export interface Script { file: string; text: string; fired: number; rate: number }
@@ -59,8 +64,9 @@ export class Battle {
   waves: Wave[] = [];
   /** Shots since the renderer last looked */
   shots: number[] = [];
-  readonly camera: Camera = { turn: 0.4, x: 0, y: 0, z: 0, zoom: 1 };
-  readonly aim: Camera = { turn: 0.4, x: 0, y: 0, z: 0, zoom: 1 };
+  frame: Frame = { overview: 1, close: 2.8, x: 0.14, y: -0.06 };
+  readonly camera: Camera = { turn: 0, x: 0, y: 0, z: 0, zoom: 1 };
+  readonly aim: Camera = { turn: 0, x: 0, y: 0, z: GROUND, zoom: 1 };
   readonly light = { alarm: 0, hit: 0 };
   /** The last fortress that fell: the wave of light through the room starts there */
   ripple = { slot: -1, t: 9 };
@@ -72,7 +78,6 @@ export class Battle {
 
   /** The place every task ever had. In a replay some are gone for a while, and they come back to it. */
   private readonly known = new Map<string, number>();
-  private spin = true;
   private hand = 0;
   private held = 0;
   private started = false;
@@ -144,7 +149,7 @@ export class Battle {
       squad.idle = slot < 0 && next && isActive(next) ? 99 : 0;
       squad.slot = slot;
       if (slot >= 0) {
-        squad.to = slot === PEAK ? ROAD_LENGTH - 0.02 : spots[slot].s - 0.125;
+        squad.to = slot === PEAK ? ROAD_LENGTH - 0.02 : spots[slot].s - 0.125 * TANK_SCALE;
         if (!this.started) squad.s = squad.to; // the page was opened in the middle of a fight
       }
     });
@@ -185,42 +190,42 @@ export class Battle {
   }
 
   // ---------- the camera
-  /** Turns the mountain so that this fortress is in front; -1 shows all of it */
+  /** Brings the camera to this fortress; -1 shows all of the land */
   lookAt(slot: number, byHand = false) {
     this.focus = slot;
     if (byHand) this.hand = HOLD_AFTER_HAND;
     this.held = 0;
-    this.spin = slot < 0;
+    const { overview, close, x, y } = this.frame;
     if (slot < 0) {
-      Object.assign(this.aim, { x: 0, y: 0, z: 0, zoom: 1, turn: this.camera.turn });
+      Object.assign(this.aim, { x: 0, y: 0, zoom: overview });
       return;
     }
     const p = spots[slot];
-    const zoom = slot === PEAK ? 2.2 : 2.8;
-    const stand = slot === PEAK ? road(ROAD_LENGTH - 0.04) : road(Math.max(0, p.s - 0.125));
-    Object.assign(this.aim, {
-      turn: wrap(-Math.PI / 2 + FRONT - Math.atan2(p.y, p.x)),
-      zoom,
-      x: p.x * 0.78 + stand[0] * 0.22,
-      y: p.y * 0.78 + stand[1] * 0.22,
-      // the ground has to stay above the glass, or the fortress floats
-      z: Math.max(0, p.z - 0.27 / (zoom * 1.96)),
-    });
+    Object.assign(this.aim, { zoom: close, ...this.inside(p.x - x / close, p.y - y / close, close) });
   }
 
-  /** The visitor turns the mountain with the mouse */
-  turnBy(angle: number) {
-    this.camera.turn += angle;
-    this.aim.turn = this.camera.turn;
-    this.spin = false;
+  /** The nearest middle of the view from which the land still fills nearly all of the table */
+  private inside(x: number, y: number, zoom: number) {
+    const room = Math.max(0, LAND_EDGE - this.frame.overview / zoom);
+    const far = Math.hypot(x, y / DEPTH);
+    const k = far > room ? room / far : 1;
+    return { x: x * k, y: y * k };
+  }
+
+  /** The visitor moves the land with the mouse */
+  panBy(dx: number, dy: number) {
+    const to = this.inside(this.camera.x + dx, this.camera.y + dy, this.aim.zoom);
+    Object.assign(this.aim, to);
+    Object.assign(this.camera, to);
     this.hand = HOLD_AFTER_HAND;
   }
 
   zoomBy(factor: number) {
-    const zoom = clamp(this.aim.zoom * factor, 1, 3.2);
+    const { overview, close } = this.frame;
+    const zoom = clamp(this.aim.zoom * factor, overview, Math.max(close * 1.25, 3.2));
     this.aim.zoom = zoom;
     this.hand = HOLD_AFTER_HAND;
-    if (zoom === 1) Object.assign(this.aim, { x: 0, y: 0, z: 0 });
+    Object.assign(this.aim, zoom <= overview ? { x: 0, y: 0 } : this.inside(this.aim.x, this.aim.y, zoom));
   }
 
   private direct(dt: number) {
@@ -233,7 +238,6 @@ export class Battle {
     for (const [slot, t] of this.tasks) if (rank(t) > rank(this.tasks.get(next))) next = slot;
     if (!rank(this.tasks.get(next))) next = -1;
     if (next !== this.focus) this.lookAt(next);
-    else if (next < 0) this.spin = true;
   }
 
   // ---------- one step of time
@@ -250,8 +254,6 @@ export class Battle {
 
     const c = this.camera;
     const a = this.aim;
-    if (this.spin && !this.calm) a.turn += dt * 0.07;
-    c.turn += wrap(a.turn - c.turn) * (1 - Math.exp(-dt * 2.1));
     for (const k of ['x', 'y', 'z', 'zoom'] as const) c[k] = follow(c[k], a[k], 2.1, dt);
 
     this.places.forEach((p, i) => {
@@ -281,8 +283,8 @@ export class Battle {
     q.s = clamp(q.s + q.v * Math.min(dt, 0.1), 0, ROAD_LENGTH);
     const enemy = q.slot >= 0 && Math.abs(q.to - q.s) < 0.12 ? spots[q.slot] : null;
     q.tanks.forEach((tank, j) => {
-      const s = q.s - (j >> 1) * 0.05 + (j === 4 ? 0.004 : 0);
-      const side = j === 4 ? 0 : j % 2 ? 0.017 : -0.017;
+      const s = q.s - ((j >> 1) * 0.05 + (j === 4 ? 0.004 : 0)) * TANK_SCALE;
+      const side = j === 4 ? 0 : (j % 2 ? 0.017 : -0.017) * TANK_SCALE;
       const a = road(s);
       const b = road(s + 0.01);
       const along = Math.atan2(b[1] - a[1], b[0] - a[0]);
@@ -322,7 +324,7 @@ export class Battle {
     const r = u * 1.75 * 0.86;
     const flight = between(0.48, 0.62);
     this.shots.push(
-      tank.x + Math.cos(tank.heading) * 0.048, tank.y + Math.sin(tank.heading) * 0.048, tank.z + 0.017, this.clock,
+      tank.x + Math.cos(tank.heading) * 0.048 * TANK_SCALE, tank.y + Math.sin(tank.heading) * 0.048 * TANK_SCALE, tank.z + 0.017 * TANK_SCALE, this.clock,
       p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.z + between(0.25, 1.5) * u, flight,
       letter > 32 && letter < 127 ? letter - 32 : 14, between(0.035, 0.075), Math.random(), SHOT_COLOURS[q.kind],
     );

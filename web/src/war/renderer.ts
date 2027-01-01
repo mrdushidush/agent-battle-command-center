@@ -3,38 +3,32 @@
  * nothing else: what stands where comes from Battle, what the wall screen says
  * comes from a canvas.
  */
-import { type Battle, SHOT_COLOURS, SHOT_STRIDE, TANKS } from './battle';
-import { type LandMesh, PLACE_COUNT, type Vec3, buildForts, buildTank, clamp, fortHeight, fortSize, spots } from './mountain';
+import { type Battle, type Frame, SHOT_COLOURS, SHOT_STRIDE, TANKS, TANK_SCALE } from './battle';
+import { DEPTH, type LandMesh, PLACE_COUNT, type Vec3, buildForts, buildTank, clamp, fortHeight, fortSize, spots } from './mountain';
+import { ALL_ROOMS } from './rooms';
 import * as S from './shaders';
 import { WALL_HEIGHT, WALL_LOW, WALL_WIDTH } from './wallScreen';
 
-/** d: normal panels, w: very wide ones. The camera that rendered each picture. */
+/** d: normal panels, w: very wide ones */
 export type Format = 'd' | 'w';
 type Matrix = readonly (readonly number[])[];
-const ROOMS: Record<Format, { aspect: number; P: Matrix }> = {
-  d: {
-    aspect: 2560 / 1440,
-    P: [
-      [2.222222089767456, 0.3062337040901184, -0.04817583039402962, 2.6676878929138184],
-      [0, 0.6139493584632874, 3.9026200771331787, -7.649130821228027],
-      [0, 0.9878703951835632, -0.15540902316570282, 8.505616188049316],
-      [0, 0.9878507256507874, -0.1554059237241745, 8.605445861816406],
-    ],
-  },
-  w: {
-    aspect: 3440 / 1434,
-    P: [
-      [1.6460903882980347, 0.3246077597141266, -0.05106639117002487, 2.827749729156494],
-      [0, 0.6139492988586426, 3.9026198387145996, -7.649130344390869],
-      [0, 0.9878703951835632, -0.15540902316570282, 8.505616188049316],
-      [0, 0.9878507256507874, -0.1554059237241745, 8.605445861816406],
-    ],
-  },
-};
-const EYE: Vec3 = [0, -8.2, 3.25];
-const GLASS = 1.02; // height of the table's glass
-const MAP_SIZE = 1.96; // the hologram's radius on it
-const SCREEN = { radius: 8.7, bottom: 2.12, top: 4.75, half: 47 }; // the curved wall screen, half = degrees
+/** Where things are in a picture of the room. Blender writes it beside the picture. */
+export interface Room {
+  aspect: number;
+  /** The camera that rendered it */
+  P: Matrix;
+  eye: Vec3;
+  /** The glass: half its width, half its depth, its height */
+  table: Vec3;
+  /** The code screen: a piece of a cylinder. half = degrees, back = where the middle of its circle is */
+  screen: { radius: number; bottom: number; top: number; half: number; back: number };
+  /** How the camera of the battle frames a target here */
+  frame: Frame;
+}
+const DESIGN = new URLSearchParams(globalThis.location?.search ?? '').get('room') === 'b' ? 'b' : 'a';
+const ROOMS = ALL_ROOMS[DESIGN];
+/** How high the light over the table goes */
+const TOP = 0.95;
 const MAX_SHOTS = 1024;
 
 /** Squad colours: coder, qa, cto, one for shots that go wrong, scout. In the order of SHOT_COLOURS. */
@@ -254,7 +248,7 @@ export class WarRoomRenderer {
 
   // ---------- loading
   setLand(land: LandMesh) {
-    if (!this.gone) this.landMesh ??= this.mesh(land.vertices, [3, 3, 4, 2], land.indices);
+    if (!this.gone) this.landMesh ??= this.mesh(land.vertices, [3, 3, 4, 4], land.indices);
   }
 
   /** Loads the pictures of the room for a format; the old one stays until they are here */
@@ -262,7 +256,7 @@ export class WarRoomRenderer {
     if (!this.rooms.has(format)) {
       const pictures = await Promise.all(
         ['base', 'holo', 'mask'].map(async (name) => {
-          const url = `/room/${format}-${name}.webp`;
+          const url = `/room/${DESIGN}-${format}-${name}.webp`;
           const answer = await fetch(url);
           if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
           // the numbers in the picture are light, so nobody may correct its colours
@@ -311,7 +305,7 @@ export class WarRoomRenderer {
     if (panel < picture) vw *= panel / picture;
     else vh *= picture / panel;
     const edge = 0.0075;
-    this.view = [clamp(0.655 - vw * 0.62, edge, 1 - edge - vw), clamp((1 - vh) * 0.62, edge, 1 - edge - vh), vw, vh];
+    this.view = [clamp((1 - vw) / 2, edge, 1 - edge - vw), clamp((1 - vh) / 2, edge, 1 - edge - vh), vw, vh];
 
     for (const t of this.targets) this.drop(t);
     this.targets = [this.target(w, h)];
@@ -322,8 +316,8 @@ export class WarRoomRenderer {
     const ys: number[] = [];
     for (let i = 0; i < 48; i++) {
       const a = (i / 48) * Math.PI * 2;
-      for (const z of [GLASS - 0.02, GLASS + 1.62]) {
-        const p = this.onPanel([Math.cos(a) * MAP_SIZE * 1.07, Math.sin(a) * MAP_SIZE * 1.07, z]);
+      for (const z of [this.glass - 0.02, this.glass + TOP + 0.02]) {
+        const p = this.onPanel([Math.cos(a) * this.map * 1.07, Math.sin(a) * this.map * 1.07 * DEPTH, z]);
         xs.push(p[0]);
         ys.push(p[1]);
       }
@@ -342,6 +336,27 @@ export class WarRoomRenderer {
   }
 
   // ---------- from the land to the panel and back
+  private get room(): Room {
+    return ROOMS[this.format];
+  }
+  private get glass() {
+    return this.room.table[2];
+  }
+  /** What 1 in the land's own measure is in the room: the land ends a little inside the glass */
+  private get map() {
+    return this.room.table[0] * 0.975;
+  }
+  get frame(): Frame {
+    return this.room.frame;
+  }
+
+  /** How far the land has to move so that it follows a mouse that moved by this much of the panel */
+  drag(battle: Battle, dx: number, dy: number): [number, number] {
+    const at = (x: number, y: number) => this.onPanel([x * this.map, y * this.map, this.glass]);
+    const middle = at(0, 0);
+    return [-dx / (at(1, 0)[0] - middle[0]) / battle.camera.zoom, -dy / ((at(0, 0.1)[1] - middle[1]) * 10) / battle.camera.zoom];
+  }
+
   private onPanel(w: Vec3): [number, number, number] {
     const c = ROOMS[this.format].P.map((r) => r[0] * w[0] + r[1] * w[1] + r[2] * w[2] + r[3]);
     const x = (c[0] / c[3]) * 0.5 + 0.5;
@@ -355,7 +370,7 @@ export class WarRoomRenderer {
     const v = (y - at.y) * zoom;
     const c = Math.cos(turn);
     const s = Math.sin(turn);
-    return [(u * c - v * s) * MAP_SIZE, (u * s + v * c) * MAP_SIZE, (z - at.z) * zoom * MAP_SIZE + GLASS + 0.012];
+    return [(u * c - v * s) * this.map, (u * s + v * c) * this.map, (z - at.z) * zoom * this.map + this.glass + 0.012];
   }
 
   /** Where the top of a fortress is on the panel (0 to 1), or null if it is off the table */
@@ -364,7 +379,7 @@ export class WarRoomRenderer {
     if (!task) return null;
     const p = spots[slot];
     const w = this.inRoom(battle, p.x, p.y, p.z + fortSize(task.level, slot) * fortHeight(task.level));
-    if (Math.hypot(w[0], w[1]) > MAP_SIZE * 1.05 || w[2] > GLASS + 1.5 || w[2] < GLASS) return null;
+    if (Math.hypot(w[0], w[1] / DEPTH) > this.map * 1.05 || w[2] > this.glass + TOP || w[2] < this.glass) return null;
     const [x, y] = this.onPanel(w);
     return [x, y];
   }
@@ -378,10 +393,10 @@ export class WarRoomRenderer {
       const p = spots[slot];
       const size = fortSize(task.level, slot);
       const w = this.inRoom(battle, p.x, p.y, p.z + size * fortHeight(task.level) * 0.42);
-      if (Math.hypot(w[0], w[1]) > MAP_SIZE * 1.03 || w[2] < GLASS - 0.02) continue;
+      if (Math.hypot(w[0], w[1] / DEPTH) > this.map * 1.03 || w[2] < this.glass - 0.02) continue;
       const [u, v, depth] = this.onPanel(w);
       const scale = (Math.hypot(...ROOMS[this.format].P[1].slice(0, 3)) * 0.5) / depth / this.view[3];
-      const reach = Math.max(0.024, size * battle.camera.zoom * MAP_SIZE * scale * 1.7);
+      const reach = Math.max(0.024, size * battle.camera.zoom * this.map * scale * 1.7);
       const d = Math.hypot((x - u) * aspect, y - v) / reach + depth * 0.01;
       if (d < nearest) {
         nearest = d;
@@ -444,6 +459,7 @@ export class WarRoomRenderer {
     const { land, fort, shot, dome, ray, dust, smoke } = this.programs;
     const { camera: cam, clock } = battle;
     const aspect = t.w / t.h;
+    const { eye } = this.room;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.frame);
     gl.viewport(0, 0, t.w, t.h);
     gl.clearColor(0, 0, 0, 0);
@@ -465,10 +481,10 @@ export class WarRoomRenderer {
       gl.uniform4f(p.u('BX'), ...this.box);
       gl.uniform4f(p.u('FO'), cam.x, cam.y, cam.z, cam.zoom);
       gl.uniform2f(p.u('RO'), Math.cos(cam.turn), Math.sin(cam.turn));
-      gl.uniform4f(p.u('TB'), MAP_SIZE, GLASS, GLASS + 0.012, GLASS + 1.58);
+      gl.uniform4f(p.u('TB'), this.map, this.glass, this.glass + 0.012, this.glass + TOP);
       gl.uniform1f(p.u('MIR'), mirror);
       gl.uniform1f(p.u('T'), clock % 600);
-      gl.uniform3f(p.u('EYE'), EYE[0], EYE[1], mirror ? 2 * GLASS - EYE[2] : EYE[2]);
+      gl.uniform3f(p.u('EYE'), eye[0], eye[1], mirror ? 2 * this.glass - eye[2] : eye[2]);
       gl.uniform4fv(p.u('WV'), waves);
       gl.uniform4f(p.u('HV'), hover?.x ?? 9, hover?.y ?? 9, hover ? fortSize(battle.tasks.get(battle.hovered)!.level, battle.hovered) * 2.1 : 0, hover ? 1 : 0);
       return p;
@@ -488,7 +504,7 @@ export class WarRoomRenderer {
     gl.bindVertexArray(this.forts.array);
     gl.drawArrays(gl.TRIANGLES, 0, this.forts.count);
     gl.bindVertexArray(this.tank.array);
-    const size = 0.0225 * mix(1.9, 1, clamp(cam.zoom - 1));
+    const size = 0.0225 * TANK_SCALE * mix(1.9, 1, clamp(cam.zoom / this.frame.overview - 1));
     for (const squad of battle.squads.values()) {
       const colour = SQUAD_COLOURS[SHOT_COLOURS[squad.kind]];
       gl.uniform4f(p.u('TC'), ...colour, 1);
@@ -522,7 +538,7 @@ export class WarRoomRenderer {
     for (const r of battle.rays) {
       const at = spots[r.slot];
       gl.uniform4f(p.u('AT'), at.x, at.y, at.z, 0);
-      gl.uniform2f(p.u('WH'), 0.3 * Math.sqrt(cam.zoom), 1.7);
+      gl.uniform2f(p.u('WH'), 0.3 * Math.sqrt(cam.zoom), TOP);
       gl.uniform1f(p.u('ASP'), aspect);
       gl.uniform4f(p.u('RC'), ...r.colour, Math.min(1, r.t * 5) * clamp((5 - r.t) / 3) * 0.9);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -565,15 +581,16 @@ export class WarRoomRenderer {
 
   /** The part of the curved wall that the text gets: as much as the panel shows, in the text's own shape */
   private wallWindow(): [number, number, number] {
+    const SCREEN = this.room.screen;
     const middle = (SCREEN.bottom + SCREEN.top) / 2;
     const at = (deg: number, z = middle) =>
-      this.onPanel([SCREEN.radius * Math.sin((deg * Math.PI) / 180), SCREEN.radius * Math.cos((deg * Math.PI) / 180), z]);
+      this.onPanel([SCREEN.radius * Math.sin((deg * Math.PI) / 180), SCREEN.back + SCREEN.radius * Math.cos((deg * Math.PI) / 180), z]);
     let z = SCREEN.top - 0.04;
-    while (z > SCREEN.bottom + 1 && at(0, z)[1] < 0.03) z -= 0.03;
+    while (z > SCREEN.bottom + 0.4 && at(0, z)[1] < 0.035) z -= 0.01;
     let a = -SCREEN.half;
     let b = SCREEN.half;
-    while (a < b && at(a)[0] < 0.3) a += 0.5;
-    while (b > a && at(b)[0] > 0.975) b -= 0.5;
+    while (a < b && at(a)[0] < 0.02) a += 0.5;
+    while (b > a && at(b)[0] > 0.98) b -= 0.5;
     const centre = (a + b) / 2;
     const metres = ((b - a) * Math.PI * SCREEN.radius) / 180;
     this.wallHeight = Math.round(clamp((WALL_WIDTH * (z - SCREEN.bottom)) / metres, WALL_LOW, WALL_HEIGHT));
@@ -601,8 +618,9 @@ export class WarRoomRenderer {
     gl.uniform4f(p.u('BX'), ...this.box);
     gl.uniform1f(p.u('T'), battle.clock % 600);
     gl.uniformMatrix4fv(p.u('IP'), false, columns(invert(ROOMS[this.format].P)));
-    gl.uniform3f(p.u('EYE'), ...EYE);
-    gl.uniform4f(p.u('SC'), SCREEN.radius, SCREEN.bottom, SCREEN.top, 0);
+    gl.uniform3f(p.u('EYE'), ...this.room.eye);
+    const { radius, bottom, top, back } = this.room.screen;
+    gl.uniform4f(p.u('SC'), radius, bottom, top, back);
     gl.uniform4f(p.u('SW'), ...this.wallWindow(), this.wallHeight / WALL_HEIGHT);
     const { ripple } = battle;
     if (ripple.slot >= 0 && ripple.t < 1.3) {
@@ -673,7 +691,7 @@ export class WarRoomRenderer {
     gl.uniform1i(post.u('B1'), 1);
     gl.uniform2f(post.u('R'), this.width, this.height);
     gl.uniform1f(post.u('T'), battle.clock % 900);
-    gl.uniform3f(post.u('G'), 0.16, 1.19, 0.45);
+    gl.uniform3f(post.u('G'), 0.16, 1.19, 0);
     this.triangle();
   }
 

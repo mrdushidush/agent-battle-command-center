@@ -2,20 +2,21 @@ import { useEffect, useRef } from 'react';
 import type { Contours } from './contours';
 import { roadLine } from './contours';
 import { type Phase, isActive } from './board';
-import { spots } from './mountain';
+import { DEPTH, spots } from './mountain';
 import { battle, connectBattle, isModelBusy, loadTerrain, stepBattle } from './table';
 import { phaseLook } from './wallScreen';
 
-const SIZE = 208;
-/** The mountain's rim, as a part of half the picture */
-const EDGE = 0.88;
+const WIDTH = 264;
+const HEIGHT = 148;
+/** Half the width of the land, in points */
+const HALF = 124;
 const SQUADS = { scout: '#b6ff5a', coder: '#4fdcff', qa: '#f4f8ff', cto: '#b48cff' };
 const colourOf = (phase: Phase) => (phase === 'waiting' ? '#ffb454' : phaseLook[phase].colour);
 
 /**
- * The mountain from above, small: every fortress in the colour of its state,
- * the squads, and where the camera is. A click on a fortress turns the camera
- * there, a click beside one shows the whole mountain.
+ * The land from above, small: every fortress in the colour of its state, the
+ * squads, and the part the war room shows. A click on a fortress brings the
+ * camera there, a click beside one shows all of the land.
  */
 export function Minimap({ onSelect }: { onSelect: (task: number | null) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -28,38 +29,36 @@ export function Minimap({ onSelect }: { onSelect: (task: number | null) => void 
     const c = canvas?.getContext('2d');
     if (!canvas || !c) return;
     const scale = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = canvas.height = SIZE * scale;
-    const mid = SIZE / 2;
-    const k = mid * EDGE;
-    const at = (x: number, y: number) => [mid + x * k, mid - y * k] as const;
+    canvas.width = WIDTH * scale;
+    canvas.height = HEIGHT * scale;
+    const at = (x: number, y: number) => [WIDTH / 2 + x * HALF, HEIGHT / 2 - y * HALF] as const;
     let land: HTMLCanvasElement | null = null;
     let frame = 0;
     let last = 0;
     let gone = false;
-    void loadTerrain().then(({ contours }) => (land = drawLand(contours, SIZE * scale)));
+    void loadTerrain().then(({ contours }) => (land = drawLand(contours, scale)));
 
     const draw = () => {
       c.setTransform(scale, 0, 0, scale, 0, 0);
-      c.clearRect(0, 0, SIZE, SIZE);
+      c.clearRect(0, 0, WIDTH, HEIGHT);
       c.lineWidth = 1;
       c.strokeStyle = 'rgb(255 180 84 / .45)';
       c.beginPath();
-      c.arc(mid, mid, k * 1.06, 0, Math.PI * 2);
+      c.ellipse(WIDTH / 2, HEIGHT / 2, HALF, HALF * DEPTH, 0, 0, Math.PI * 2);
       c.stroke();
-      if (land) c.drawImage(land, 0, 0, SIZE, SIZE);
+      if (land) c.drawImage(land, 0, 0, WIDTH, HEIGHT);
 
-      // where the war room looks from
-      const look = -Math.PI / 2 - battle.camera.turn;
-      c.save();
-      c.translate(mid + Math.cos(look) * k * 1.06, mid - Math.sin(look) * k * 1.06);
-      c.rotate(-look);
-      c.fillStyle = '#ffd9a8';
-      c.beginPath();
-      c.moveTo(-5, 0);
-      c.lineTo(3, -4);
-      c.lineTo(3, 4);
-      c.fill();
-      c.restore();
+      // what the war room shows
+      const seen = battle.frame.overview / battle.camera.zoom;
+      if (seen < 0.97) {
+        const [x, y] = at(battle.camera.x, battle.camera.y);
+        c.strokeStyle = 'rgb(255 241 214 / .75)';
+        c.fillStyle = 'rgb(255 217 168 / .07)';
+        c.beginPath();
+        c.ellipse(x, y, HALF * seen, HALF * DEPTH * seen, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+      }
 
       for (const [slot, task] of battle.tasks) {
         const [x, y] = at(spots[slot].x, spots[slot].y);
@@ -112,8 +111,8 @@ export function Minimap({ onSelect }: { onSelect: (task: number | null) => void 
 
     const find = (e: MouseEvent) => {
       const box = canvas.getBoundingClientRect();
-      const x = (e.clientX - box.left - mid) / k;
-      const y = (mid - (e.clientY - box.top)) / k;
+      const x = (e.clientX - box.left - WIDTH / 2) / HALF;
+      const y = (HEIGHT / 2 - (e.clientY - box.top)) / HALF;
       let best = -1;
       let near = 0.12;
       for (const slot of battle.tasks.keys()) {
@@ -147,20 +146,23 @@ export function Minimap({ onSelect }: { onSelect: (task: number | null) => void 
       role="img"
       aria-label="Minimap of all fortresses. The task list has the same tasks as text."
       className="glass block cursor-pointer"
-      style={{ width: SIZE, height: SIZE }}
+      style={{ width: WIDTH, height: HEIGHT }}
     />
   );
 }
 
-function drawLand({ minor, major }: Contours, size: number): HTMLCanvasElement {
-  const out = Object.assign(document.createElement('canvas'), { width: size, height: size });
+function drawLand({ minor, major }: Contours, scale: number): HTMLCanvasElement {
+  const out = Object.assign(document.createElement('canvas'), { width: WIDTH * scale, height: HEIGHT * scale });
   const c = out.getContext('2d')!;
-  const k = (size / 2) * EDGE;
-  c.translate(size / 2, size / 2);
+  const k = HALF;
+  c.scale(scale, scale);
+  c.translate(WIDTH / 2, HEIGHT / 2);
+  c.ellipse(0, 0, HALF, HALF * DEPTH, 0, 0, Math.PI * 2);
+  c.clip();
   c.strokeStyle = '#ffb454';
   const lines = (list: Float32Array, alpha: number) => {
     c.globalAlpha = alpha;
-    c.lineWidth = size / 420;
+    c.lineWidth = 0.5;
     c.beginPath();
     for (let i = 0; i < list.length; i += 4) {
       c.moveTo(list[i] * k, -list[i + 1] * k);
@@ -171,7 +173,7 @@ function drawLand({ minor, major }: Contours, size: number): HTMLCanvasElement {
   lines(minor, 0.1);
   lines(major, 0.28);
   c.globalAlpha = 0.6;
-  c.lineWidth = size / 160;
+  c.lineWidth = 1.3;
   c.beginPath();
   const road = roadLine();
   for (let i = 0; i < road.length; i += 2) c.lineTo(road[i] * k, -road[i + 1] * k);
