@@ -110,6 +110,13 @@ impl Inner {
         let mission = ops::row(&store, task)?.mission;
         if by_hand {
             good(&store, task)?;
+            // Read now, the whole of it would never be read by itself.
+            if is_more_to_come(&store, task)? {
+                return Err(AppError::Refused(
+                    "More tasks of this order are still to come. They are read together."
+                        .to_owned(),
+                ));
+            }
         } else if good(&store, task).is_err()
             || is_more_to_come(&store, task)?
             || was_read(&read_all(&store)?, mission)
@@ -232,11 +239,7 @@ impl Inner {
                 Applied::Refused { refusal, .. } => Err(AppError::Refused(refusal.to_string())),
             }
         })?;
-        // Somebody who stopped the crew in the meantime does not want it to start
-        // by itself. The task waits for Continue then.
-        if !locked(&self.now).rests {
-            Runner::of(self).start_soon();
-        }
+        Runner::of(self).start_unless_it_rests();
         Ok(())
     }
 }

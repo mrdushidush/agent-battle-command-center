@@ -112,8 +112,20 @@ impl Runner {
     }
 
     fn start(&self) -> Result<(), AppError> {
+        self.start_with(locked(&self.0.now))
+    }
+
+    /// Start, for work that came back by itself. Somebody who stopped the crew in
+    /// the meantime does not want that: the work waits for the next Start then.
+    pub(crate) fn start_unless_it_rests(&self) {
+        let now = locked(&self.0.now);
+        if !now.rests {
+            let _ = self.start_with(now);
+        }
+    }
+
+    fn start_with(&self, mut now: MutexGuard<'_, Now>) -> Result<(), AppError> {
         let inner = &self.0;
-        let mut now = locked(&inner.now);
         now.rests = false;
         if now.doing == Doing::Running {
             now.again = true;

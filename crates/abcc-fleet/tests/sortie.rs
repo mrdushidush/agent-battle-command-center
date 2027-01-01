@@ -490,6 +490,96 @@ fn a_held_task_the_operator_asked_for_goes_before_the_board() {
     );
 }
 
+/// A reviewer sent the older one back while the operator had paused the newer
+/// one. Both may go on, and the one that Continue was pressed on is first.
+#[test]
+fn continue_goes_before_work_that_came_back_by_itself() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let sent_back = seed(&mut store, "read by a reviewer");
+    let read = held_at(&mut store, sent_back, Cause::Fresh, None);
+    store
+        .append(Event::SentBack {
+            task: sent_back,
+            by: "Grok".to_owned(),
+            points: "the last line is missing".to_owned(),
+        })
+        .expect("sent back");
+    let paused = seed(&mut store, "the paused one");
+    let of = held_at(&mut store, paused, Cause::Fresh, Some(Control::Pause));
+    let repo = Repo::open(&subject.root).expect("open");
+    let provider = Scripted::new(vec![]);
+    let next = |store: &mut Store| {
+        Fleet::new(store, &repo, &provider, MODEL, subject.worktrees.clone())
+            .admit()
+            .expect("admit")
+    };
+    assert_eq!(
+        next(&mut store),
+        Admission::Resume {
+            task: sent_back,
+            cause: Cause::Review { of: read }
+        }
+    );
+    resume_typed(&mut store, paused);
+    assert_eq!(
+        next(&mut store),
+        Admission::Resume {
+            task: paused,
+            cause: Cause::Retry { of }
+        }
+    );
+}
+
+/// The reviewer's words hold for every try until one is good again. After that
+/// the operator's words are about something else.
+#[test]
+fn a_review_is_in_force_until_the_work_is_good_again() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store, "one returns two");
+    let repo = Repo::open(&subject.root).expect("open");
+    let provider = Scripted::new(vec![]);
+    let in_force = |store: &mut Store| {
+        Fleet::new(store, &repo, &provider, MODEL, subject.worktrees.clone())
+            .review_in_force(task)
+            .expect("in force")
+    };
+    let tried = |store: &mut Store, outcome| {
+        let started = store.append(Event::AttemptStarted {
+            task,
+            unit: UnitId(1),
+            cause: Cause::Fresh,
+            checkpoint_from: None,
+        });
+        let attempt = AttemptId::at(started.expect("started").seq);
+        store
+            .append(Event::AttemptEnded {
+                task,
+                attempt,
+                outcome,
+            })
+            .expect("ended");
+    };
+    tried(&mut store, AttemptOutcome::Success);
+    let points = "the last line is missing".to_owned();
+    store
+        .append(Event::SentBack {
+            task,
+            by: "Grok".to_owned(),
+            points: points.clone(),
+        })
+        .expect("sent back");
+    assert_eq!(in_force(&mut store), Some(points.clone()));
+    let why = Why::NothingToRun {
+        detail: "no tests".to_owned(),
+    };
+    tried(&mut store, AttemptOutcome::Uncertain { why });
+    assert_eq!(in_force(&mut store), Some(points));
+    tried(&mut store, AttemptOutcome::Success);
+    assert_eq!(in_force(&mut store), None);
+}
+
 /// 🚨🚨 **A redirect buys a fresh line of enquiry, and a resume does not.**
 ///
 /// ADR-0010's budget is spent on *one question asked repeatedly*, so

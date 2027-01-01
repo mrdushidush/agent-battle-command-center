@@ -69,6 +69,7 @@ fn dossier(measured: &Measured) -> Dossier<'_> {
 
 fn review() -> Review {
     Review {
+        notes: "The literal is right. The comment above it still says one.".to_owned(),
         assessment: "It changes the literal and leaves the doc comment stale.".to_owned(),
         findings: vec![Finding {
             at: "src/lib.rs:1".to_owned(),

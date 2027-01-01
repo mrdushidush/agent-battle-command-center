@@ -38,13 +38,18 @@ const ROUNDS: u32 = 16;
 
 /// With questions, which come first: a model that has to write its tasks before it
 /// can ask has nothing left to ask.
+///
+/// `notes` is first in both, as in QA's form: the CTO answers without thinking
+/// before it, so it thinks in the first field there is. Without this one, that
+/// was the middle of the coder's task.
 const FIRST: Schema = Schema {
     name: "plan_or_questions",
     json: r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["questions", "summary", "tasks"],
+  "required": ["notes", "questions", "summary", "tasks"],
   "properties": {
+    "notes": { "type": "string" },
     "questions": {
       "type": "array",
       "maxItems": 3,
@@ -82,8 +87,9 @@ const SECOND: Schema = Schema {
     json: r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["summary", "tasks"],
+  "required": ["notes", "summary", "tasks"],
   "properties": {
+    "notes": { "type": "string" },
     "summary": { "type": "string" },
     "tasks": {
       "type": "array",
@@ -392,13 +398,15 @@ fn planning(order: &Order, found: &str) -> String {
     let _ = write!(text, "\n## What you found in the repository\n\n{found}\n");
     text.push_str(
         "\n## What is wanted from you now\n\n\
-         Split the order into tasks, in the order in which they are done. Use as few as it \
+         `notes` is yours, and nobody reads it. Settle there, in a few lines, what the order \
+         leaves open.\n\n\
+         Then split the order into tasks, in the order in which they are done. Use as few as it \
          takes, and one is fine. Each task:\n\n\
          - `title`: one short line that says what will be there afterwards.\n\
          - `what`: everything the coder has to know. It sees this text and the repository, and \
            neither the order nor the other tasks. Name the files, the functions, how they \
-           behave, also in the odd cases, and the tests to write. Make up your mind before you \
-           write a line: it holds what is to be done, and not how you got there, no other way \
+           behave, also in the odd cases, and the tests to write. By now you have made up your \
+           mind: it holds what is to be done, and not how you got there, no other way \
            that you thought of, and no \"maybe\", \"actually\" or \"I will assume\".\n\
          - `level`: how hard it is, from 1 (a line or two) to 10 (few people could do it).\n\n\
          `summary` is for the operator, who reads it before anybody starts and then says yes or \

@@ -265,6 +265,26 @@ fn an_order_is_read_as_a_whole() {
     }
 }
 
+/// The first part of an order is good and the second still to come. A review of
+/// the first would be the only one the order ever gets.
+#[test]
+fn half_an_order_is_not_read() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let (grok, page) = Grok::beside(&base);
+    pick(&page, "grok");
+    let mut store = page.log();
+    let title = "Two new files".to_owned();
+    let born = store.append(Event::MissionCreated { title });
+    let mission = MissionId::at(born.expect("mission").seq);
+    let first = after(&page, mission, "the first file", None);
+    left(&page, first, None, ("a.txt", "a\n"), 0);
+    after(&page, mission, "the second file", Some(first));
+    let (status, why) = page.press(&json!({"order": "review", "task": first.born().get()}));
+    assert_eq!(status, 409);
+    assert!(why.contains("still to come"), "{why}");
+    assert_eq!(grok.times(), 0);
+}
+
 /// An answer nobody can read, or none at all, is no review and no harm.
 #[test]
 fn a_review_that_fails_says_why() {

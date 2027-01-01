@@ -90,7 +90,7 @@
 pub mod breaker;
 pub mod budget;
 
-use abcc_core::attempt::{Cause, NextAction};
+use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Control, Event};
 use abcc_core::redact::Secrets;
 use abcc_core::seq::{AttemptId, Seq, TaskId, UnitId};
@@ -390,12 +390,18 @@ impl<'a> Fleet<'a> {
         // A held task the operator asked for goes first. `continue` and
         // `redirect` point at one task, and until 2027-01-01 the whole board flew
         // before it: with a task still waiting, pressing Continue started a
-        // different one. A hold nobody asked about still delays nothing.
+        // different one. A hold nobody asked about still delays nothing. And the
+        // one somebody pressed Continue on goes before one that goes on by
+        // itself, such as work that a reviewer sent back in the meantime.
+        let mut asked = Vec::new();
         for row in &rows {
-            if !matches!(row.state, TaskState::Holding { .. }) {
-                continue;
+            if matches!(row.state, TaskState::Holding { .. }) {
+                asked.push((self.held(row.id, row.since)?, row));
             }
-            let cause = match self.held(row.id, row.since)? {
+        }
+        asked.sort_by_key(|(held, _)| *held != Held::Asked);
+        for (held, row) in asked {
+            let cause = match held {
                 Held::Stays => continue,
                 // The same question, from the checkpoint. It costs no retry: the
                 // attempt that was paused never answered, and [`Fleet::asked`]
@@ -723,7 +729,9 @@ impl<'a> Fleet<'a> {
             }))
     }
 
-    /// What a reviewer found in this task's work, for every attempt since then.
+    /// What a reviewer found in this task's work, for every attempt since then
+    /// until one is good again. That one did what the reviewer asked for: when the
+    /// operator sends the work back after it, it is about something else.
     ///
     /// The operator's own words come after it and not instead of it: both are in
     /// the brief, and the brief says which of them wins.
@@ -732,11 +740,17 @@ impl<'a> Fleet<'a> {
     ///
     /// [`FleetError::Store`] if the log will not read.
     pub fn review_in_force(&self, task: TaskId) -> Result<Option<String>> {
-        let history = self.store.task_history(task)?;
-        Ok(history.iter().rev().find_map(|logged| match &logged.event {
-            Event::SentBack { points, .. } => Some(points.clone()),
-            _ => None,
-        }))
+        for logged in self.store.task_history(task)?.into_iter().rev() {
+            match logged.event {
+                Event::SentBack { points, .. } => return Ok(Some(points)),
+                Event::AttemptEnded {
+                    outcome: AttemptOutcome::Success,
+                    ..
+                } => return Ok(None),
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     /// The last attempt this task had, which is the one a retry follows.

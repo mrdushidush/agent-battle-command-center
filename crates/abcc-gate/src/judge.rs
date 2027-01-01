@@ -140,11 +140,16 @@ pub const REVIEW: Schema = Schema {
 /// report; an array that runs into the token cap costs the whole call, which is
 /// what happened to 17 of 57 of them (ADR-0008). Bound the artifact, never the
 /// verdict — there is no verdict here to bound.
+///
+/// `notes` comes first because a model fills in a form from top to bottom. One
+/// that is asked without thinking thinks in the first field it gets, and that
+/// was the assessment, in front of the operator.
 const REVIEW_JSON: &str = r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["assessment", "findings"],
+  "required": ["notes", "assessment", "findings"],
   "properties": {
+    "notes": { "type": "string" },
     "assessment": { "type": "string" },
     "findings": {
       "type": "array",
@@ -289,6 +294,9 @@ pub struct Finding {
 /// turns it into a measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
+    /// What it thought on the way. On the log, and shown to nobody.
+    #[serde(default)]
+    pub notes: String,
     pub assessment: String,
     pub findings: Vec<Finding>,
 }
@@ -445,7 +453,10 @@ pub fn brief_with_scope(dossier: &Dossier<'_>, view: RungView, scope: ScopeNote)
          them refused and you know why, that belongs in the assessment.\n\n\
          ## What is wanted from you now\n\n\
          {scope}\
-         Say what this change does to the tree it started from, in at most three sentences. \
+         `notes` is yours. Work through the change there, as far as you need to, and keep it \
+         short: nobody reads it.\n\n\
+         `assessment` is for the operator. Say what this change does to the tree it started \
+         from, in at most three sentences, as somebody who has made up their mind. \
          Then report the defects you actually found, most serious first, and at most five.\n\n\
          Every defect carries three things beyond where it is and what is wrong: `call`, the \
          command or the input that shows it; `expected`, what that should produce; and \
