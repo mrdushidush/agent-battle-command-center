@@ -2,7 +2,7 @@
  * What moves in the war room: squads on the road, shots, shields, light and the
  * camera. No WebGL and no React here, so all of it can be tested.
  */
-import { 
+import {
   FRONT,
   type Vec3, PEAK, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
 } from './mountain';
@@ -182,12 +182,14 @@ export class Battle {
       return;
     }
     const p = spots[slot];
-    const zoom = slot === PEAK ? 1.55 : 2.1;
+    const zoom = slot === PEAK ? 2.2 : 2.8;
+    const stand = slot === PEAK ? road(ROAD_LENGTH - 0.04) : road(Math.max(0, p.s - 0.125));
     Object.assign(this.aim, {
       turn: wrap(-Math.PI / 2 + FRONT - Math.atan2(p.y, p.x)),
       zoom,
-      x: p.x * 0.8,
-      y: p.y * 0.8,
+      x: p.x * 0.78 + stand[0] * 0.22,
+      y: p.y * 0.78 + stand[1] * 0.22,
+      // the ground has to stay above the glass, or the fortress floats
       z: Math.max(0, p.z - 0.27 / (zoom * 1.96)),
     });
   }

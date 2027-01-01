@@ -79,7 +79,7 @@ export function invert(m: Matrix): number[][] {
 
 export class WarRoomRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'land' | 'fort' | 'shot' | 'dome' | 'ray' | 'dust' | 'room' | 'down' | 'up' | 'post', Program>;
+  private readonly programs: Record<'land' | 'fort' | 'shot' | 'dome' | 'ray' | 'dust' | 'smoke' | 'room' | 'down' | 'up' | 'post', Program>;
   private readonly rooms = new Map<Format, WebGLTexture[]>();
   private readonly none: WebGLVertexArrayObject;
   private readonly tank: Mesh;
@@ -90,6 +90,7 @@ export class WarRoomRenderer {
   private forts: Mesh;
   private revision = -1;
   private nextShot = 0;
+  private readonly bases = Float32Array.from(spots, (p) => p.z);
   private stat = new Float32Array(PLACE_COUNT * 4);
   private format: Format = 'd';
   private targets: Target[] = [];
@@ -119,6 +120,7 @@ export class WarRoomRenderer {
       dome: this.program(S.DOME_VERTEX, S.DOME_FRAGMENT),
       ray: this.program(S.RAY_VERTEX, S.RAY_FRAGMENT),
       dust: this.program(S.DUST_VERTEX, S.DUST_FRAGMENT),
+      smoke: this.program(S.SMOKE_VERTEX, S.SMOKE_FRAGMENT),
       room: this.program(S.SCREEN_VERTEX, S.ROOM_FRAGMENT),
       down: this.program(S.SCREEN_VERTEX, S.DOWN_FRAGMENT),
       up: this.program(S.SCREEN_VERTEX, S.UP_FRAGMENT),
@@ -439,7 +441,7 @@ export class WarRoomRenderer {
 
   private drawHologram(battle: Battle, t: Target, mirror: 0 | 1) {
     const gl = this.gl;
-    const { land, fort, shot, dome, ray, dust } = this.programs;
+    const { land, fort, shot, dome, ray, dust, smoke } = this.programs;
     const { camera: cam, clock } = battle;
     const aspect = t.w / t.h;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.frame);
@@ -480,6 +482,7 @@ export class WarRoomRenderer {
 
     p = use(fort);
     gl.uniform4fv(p.u('ST'), this.stat);
+    gl.uniform1fv(p.u('BZ'), this.bases);
     gl.uniform4f(p.u('TK'), 0, 0, 0, 0);
     gl.uniform4f(p.u('TC'), 0, 0, 0, 0);
     gl.bindVertexArray(this.forts.array);
@@ -529,6 +532,19 @@ export class WarRoomRenderer {
       gl.uniform1f(p.u('PX'), Math.max(1, t.h / 520));
       gl.drawArrays(gl.POINTS, 0, S.DUST_COUNT);
     }
+    // smoke over a lost fortress, and over one whose shield the work has worn down
+    p = use(smoke);
+    gl.uniform1f(p.u('PX'), Math.max(1.5, t.h / 380));
+    for (const [slot, task] of battle.tasks) {
+      const shield = battle.shields.get(slot);
+      const lost = task.phase === 'lost';
+      if (!lost && !(shield && shield.k < 0.55 && shield.to < 0.7)) continue;
+      const at = spots[slot];
+      const u = fortSize(task.level, slot);
+      gl.uniform4f(p.u('AT'), at.x, at.y, at.z + u * 0.4, u * 1.6);
+      gl.uniform3fv(p.u('SC'), lost ? [0.55, 0.22, 0.18] : [0.35, 0.28, 0.24]);
+      gl.drawArrays(gl.POINTS, 0, S.SMOKE_COUNT);
+    }
     p = use(shot);
     gl.uniform1f(p.u('NOW'), clock);
     gl.uniform1f(p.u('SZ'), 0.4 * Math.min(1.2, cam.zoom / 2.1));
@@ -537,7 +553,10 @@ export class WarRoomRenderer {
     this.bind(0, this.glyphs);
     gl.uniform1i(p.u('GL'), 0);
     gl.bindVertexArray(this.shots.array);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, MAX_SHOTS);
+    for (const tail of [1, 0]) {
+      gl.uniform1f(p.u('TAIL'), tail);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, MAX_SHOTS);
+    }
     gl.bindVertexArray(null);
     gl.disable(gl.BLEND);
     gl.depthMask(true);

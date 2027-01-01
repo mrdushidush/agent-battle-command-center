@@ -60,40 +60,60 @@ void main(){vec3 tq=clamp(tr,0.,2.);float k=cut(w);vec3 n=normalize(toLand(N)),v
   float e=(face+lines)*(1.-sea);e+=sea*(gr*.14+ga*.06*smoothstep(1.2,3.,rr)+.010);
   float d=abs(rd.x),fd=fwidth(rd.x),core=1.-smoothstep(0.,max(.0048,fd*2.6),d),halo=exp(-d*d/max(1e-6,(.012+fd)*(.012+fd))),dash=smoothstep(fd+.0016,.0,d)*step(.42,fract(rd.y*26.-T*.9)),on=smoothstep(.016,.009,d);
   vec3 c=col*e;c*=1.-.42*on*(1.-sea);c+=(1.-sea)*(mix(vec3(1.,.70,.26),MINT,min(1.,tq.x))*(core*1.25+halo*.32)+vec3(1.,.86,.48)*dash*.40);
-  c+=col*foot*(.08+.18*tq.z)*(1.-sea);
+  c+=col*foot*(.16+.28*tq.z)*(1.-sea);
   float sw=fract((atan(l.y,l.x)-SW)/6.2831853);c+=col*pow(sw,14.)*smoothstep(1.,.97,sw)*(.08+.28*c1+.20*gr*sea);c+=vec3(1.,.85,.6)*tq.z*.10+col*wave(l.xy)*(.40+.7*c1);
   float hd=length(l.xy-HV.xy);c+=vec3(1.,.9,.6)*HV.w*(smoothstep(.005+fd,.0,abs(hd-HV.z))*1.2+.10*step(hd,HV.z));
   c+=AMBER*rim(w)*.9;O=safe(vec4(c*k*beam(w),k*(sea>.5?.10:.88)));}`;
 
 export const FORT_VERTEX = `${HOLO_VERTEX}
 layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 q;layout(location=3)in vec2 i;
-uniform vec4 ST[${PLACE_COUNT}],TK;uniform float TZ;out vec3 w,N;out vec4 st;flat out float kind;flat out vec4 s;
-// TK: a tank (place, direction, size); size 0 = this is a fortress
+uniform vec4 ST[${PLACE_COUNT}],TK;uniform float TZ;uniform float BZ[${PLACE_COUNT}];
+out vec3 w,N;out vec4 st;out float up;flat out float kind;flat out vec4 s;
 void main(){vec3 l=p,m=n;s=TK.w>0.?vec4(1.,0.,0.,1.):ST[int(i.x)];if(TK.w>0.){float c=cos(TK.z),d=sin(TK.z);mat2 r=mat2(c,d,-d,c);l=vec3(r*p.xy*TK.w+TK.xy,p.z*TK.w+TZ);m.xy=r*n.xy;}
+  up=TK.w>0.?0.:l.z-BZ[int(i.x)];
   w=world(l);N=turned(m);st=q;kind=i.y;gl_Position=place(w);
-  // a new fortress is put together face by face
   if(TK.w<=0.&&s.w*1.02<fract(q.z*7.13+q.w*3.7+i.x*.37)*.8)gl_Position=vec4(2.,2.,2.,1.);}`;
 
 export const FORT_FRAGMENT = `${HOLO_FRAGMENT}
-in vec3 w,N;in vec4 st;flat in float kind;flat in vec4 s;uniform vec4 TC;
-void main(){float k=cut(w);vec3 n=normalize(N),v=normalize(EYE-w);float nv=abs(dot(n,v)),fr=pow(max(0.,1.-nv),2.),lit=max(0.,dot(n,normalize(vec3(-.45,-.35,.75)))),tank=TC.w;
-  // edge lines that stay one pixel wide
-  float a=min(st.x,1.-st.x)*st.z,b=min(st.y,1.-st.y)*st.w,fa=fwidth(st.x)*st.z,fb=fwidth(st.y)*st.w;if(kind>2.5)a=9.;float ln=max(smoothstep(fa*1.7,fa*.4,a),smoothstep(fb*1.7,fb*.4,b)),tight=smoothstep(.0,3.,min(st.z/max(fa,1e-6),st.w/max(fb,1e-6)));ln*=mix(.35,1.,tight);
+in vec3 w,N;in vec4 st;in float up;flat in float kind;flat in vec4 s;uniform vec4 TC;
+void main(){float k=cut(w);vec3 n=normalize(N),v=normalize(EYE-w);float nv=abs(dot(n,v)),fr=pow(max(0.,1.-nv),2.4),lit=max(0.,dot(n,normalize(vec3(-.78,-.52,.26)))),tank=TC.w;
+  float a=min(st.x,1.-st.x)*st.z,b=min(st.y,1.-st.y)*st.w,fa=fwidth(st.x)*st.z,fb=fwidth(st.y)*st.w;if(kind>2.5)a=9.;
+  float ln=max(smoothstep(fa*1.7,fa*.4,a),smoothstep(fb*1.7,fb*.4,b)),tight=smoothstep(.0,3.,min(st.z/max(fa,1e-6),st.w/max(fb,1e-6)));
+  float outer=smoothstep(.05,.22,min(st.z,st.w));ln*=mix(.22,1.,tight)*mix(.28,1.,outer);
   vec3 col=mix(mix(vec3(1.,.50,.11),MINT,s.x),PINK,s.y);col=mix(col,TC.rgb*.8,tank);
-  float e=.055+.17*lit+.26*fr;if(kind>1.5&&kind<2.5)e+=.9;
-  if(kind<.5&&n.z<.6){vec2 g=vec2(st.x*st.z,st.y*st.w)/.05*vec2(9.,7.5),f=fwidth(g);float far=smoothstep(.55,.2,max(f.x,f.y));vec2 c=fract(g);float win=step(.26,c.x)*step(c.x,.74)*step(.30,c.y)*step(c.y,.72)*step(.42,hash(floor(g)+s.w));e+=mix(.10,win*.85,far)*step(.0015,a)*step(.0015,b);}
-  vec3 c=col*e+mix(col,vec3(1.),mix(.10,.25,tank))*ln*mix(.85,1.1,tank);c+=vec3(1.,.92,.8)*s.z*(.20+.55*ln);c*=k*beam(w);O=safe(vec4(c,k*.88));}`;
+  float roof=smoothstep(.55,.92,n.z),taken=step(.45,s.x),lost=step(.45,s.y);
+  float e=tank>.5?.055+.17*lit+.26*fr:.018+.07*lit+.16*fr+.10*roof;if(kind>1.5&&kind<2.5)e+=.7;
+  if(tank<.5&&kind<.5&&n.z<.6){
+    vec2 g=vec2(st.x*st.z,st.y*st.w)/.026*vec2(12.,10.),f=fwidth(g);float far=smoothstep(.75,.28,max(f.x,f.y));vec2 c=fract(g);
+    float win=step(.32,c.x)*step(c.x,.68)*step(.30,c.y)*step(c.y,.70);
+    float rise=taken>.5?step(up,s.x*.30):lost>.5?step(s.y*.30,up):step(.40,hash(floor(g)+s.w));
+    float warm=win*rise;e+=mix(.02,warm*(taken>.5?1.25:.85),far)*step(.0015,a)*step(.0015,b);
+    float gate=step(up,.045)*step(.35,st.y)*smoothstep(.55,.15,abs(st.x-.5));e+=gate*.55;
+  }
+  e+=s.z*(.25+.45*fr);if(lost>.5)e*=.45;
+  vec3 edge=mix(col,vec3(1.,.86,.62),mix(.22,.25,tank));
+  vec3 c=col*e+edge*ln*mix(1.25,1.1,tank);c+=vec3(1.,.92,.8)*s.z*(.18+.40*ln);
+  if(tank<.5&&taken>.5)c=mix(c,MINT*e+vec3(.7,1.,.85)*ln, .35*step(up,s.x*.30));
+  c*=k*beam(w);O=safe(vec4(c,k*(tank>.5?.88:.96)));}`;
 
 /** The shots: letters of the code, flying in a bow */
 export const SHOT_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec4 a;layout(location=1)in vec4 b;layout(location=2)in vec4 g;uniform float NOW,SZ,ASP;out vec2 uv;out float al;flat out vec4 G;out vec3 w;
-// a: from, when; b: to, how long; g: letter, bow, chance, colour
-void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);float t=(NOW-a.w)/b.w;G=g;uv=c;w=vec3(0.);al=0.;if(t<0.||t>1.35){gl_Position=vec4(2.,2.,2.,1.);return;}float e=min(t,1.),bow=4.*e*(1.-e);vec3 l=mix(a.xyz,b.xyz,e);l.z+=bow*g.y;if(t>1.){float q=t-1.;vec3 o=normalize(a.xyz-b.xyz+vec3(fract(g.z*7.)-.5,fract(g.z*13.)-.5,.25)*.09);l+=o*q*.10;l.z+=q*.05-q*q*.16;}
-  w=world(l);al=smoothstep(0.,.05,t)*(t>1.?smoothstep(1.35,1.,t):1.);vec4 p=place(w);float s=SZ*(t>1.?1.:.55+.45*smoothstep(0.,.2,t));p.xy+=(c-.5)*vec2(s/ASP,-s)*1.25;gl_Position=p;}`;
+layout(location=0)in vec4 a;layout(location=1)in vec4 b;layout(location=2)in vec4 g;uniform float NOW,SZ,ASP,TAIL;out vec2 uv;out float al,flash;flat out vec4 G;out vec3 w;
+// a: from, when; b: to, how long; g: letter, bow, chance, colour. Drawn twice: the letter, and with TAIL the light behind it.
+vec3 path(float e){vec3 l=mix(a.xyz,b.xyz,e);l.z+=4.*e*(1.-e)*g.y;return l;}
+void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);float t=(NOW-a.w)/b.w;G=g;uv=c;w=vec3(0.);al=0.;flash=0.;if(t<0.||t>1.35||(TAIL>.5&&t>1.)){gl_Position=vec4(2.,2.,2.,1.);return;}
+  vec3 l=path(min(t,1.));if(t>1.){float q=t-1.;vec3 o=normalize(a.xyz-b.xyz+vec3(fract(g.z*7.)-.5,fract(g.z*13.)-.5,.25)*.09);l+=o*q*.10;l.z+=q*.05-q*q*.16;}
+  w=world(l);al=smoothstep(0.,.05,t)*(t>1.?smoothstep(1.35,1.,t):1.);float s=SZ*(t>1.?1.:.55+.45*smoothstep(0.,.2,t));vec4 p=place(w);
+  if(TAIL>.5){w=world(path(max(t-.16,0.)));vec4 q=place(w);vec2 d=(p.xy/p.w-q.xy/q.w)*vec2(ASP,1.);d/=max(length(d),1e-5);if(c.y<.5)p=q;p.xy+=(c.x-.5)*vec2(-d.y/ASP,d.x)*s*.34;}
+  else{flash=smoothstep(.14,0.,t);if(flash>0.)al=1.;p.xy+=(c-.5)*vec2(s/ASP,-s)*1.25;}
+  gl_Position=p;}`;
 
 export const SHOT_FRAGMENT = `${HOLO_FRAGMENT}
-in vec2 uv;in float al;flat in vec4 G;in vec3 w;uniform sampler2D GL;uniform vec3 SC[5];
-void main(){float k=cut(w);float i=floor(G.x);vec2 c=vec2(mod(i,16.),floor(i/16.));vec4 t=texture(GL,(c+uv)/vec2(16.,6.));vec3 col=SC[int(G.w)];O=safe(vec4(col*(t.r*2.6+t.g*.55)*al*k,0.));}`;
+in vec2 uv;in float al,flash;flat in vec4 G;in vec3 w;uniform sampler2D GL;uniform vec3 SC[5];uniform float TAIL;
+void main(){float k=cut(w);vec3 col=SC[int(G.w)];
+  if(TAIL>.5){float x=(uv.x-.5)*2.;O=safe(vec4(col*uv.y*uv.y*exp(-x*x*5.)*(1.-x*x)*1.1*al*k,0.));return;}
+  float i=floor(G.x);vec2 c=vec2(mod(i,16.),floor(i/16.));vec4 t=texture(GL,(c+uv)/vec2(16.,6.));float r=length(uv-.5)*2.;
+  O=safe(vec4(col*((t.r*2.6+t.g*.55)*(1.-flash)+flash*(exp(-r*r*7.)-.001)*step(r,1.)*4.)*al*k,0.));}`;
 
 /** The shield over a fortress under attack */
 export const DOME_VERTICES = 30 * 12 * 6;
@@ -105,7 +125,7 @@ export const DOME_FRAGMENT = `${HOLO_FRAGMENT}
 in vec3 w,D;in vec2 h;uniform vec4 HT[8];uniform vec3 SH;
 float hex(vec2 p){p.x*=1.1547;p.y+=mod(floor(p.x),2.)*.5;p=abs(fract(p)-.5);return abs(max(p.x*1.5+p.y,p.y*2.)-1.);}
 void main(){float k=cut(w);vec3 d=normalize(D),v=normalize(EYE-w);float fr=pow(max(0.,1.-abs(dot(d,v))),2.4),x=hex(vec2(h.x*3.4,h.y*4.6)),ln=smoothstep(.16,.02,x),f=0.;for(int i=0;i<8;i++){float t=HT[i].w;if(t<1.){float q=acos(clamp(dot(d,HT[i].xyz),-1.,1.));f+=(1.-t)*(smoothstep(.16,.0,abs(q-t*1.1))*.8+smoothstep(.30,.0,q)*(1.-t)*1.3);}}
-  vec3 col=mix(vec3(1.,.55,.16),PINK,SH.y);float e=SH.x*(.05+fr*.35+ln*(.05+.20*fr))+f*(.25+ln*1.1)*min(1.,SH.x*3.);e+=SH.z*(ln*1.4+.4);O=safe(vec4(col*e*k*beam(w),0.));}`;
+  vec3 col=mix(vec3(1.,.55,.16),PINK,SH.y);float e=SH.x*(.012+fr*.06+ln*.02)+f*(.35+ln*1.3)*min(1.,SH.x*3.);e+=SH.z*(ln*1.4+.4);O=safe(vec4(col*e*k*beam(w),0.));}`;
 
 /** The beam of light over a fortress that has just fallen */
 export const RAY_VERTEX = `${HOLO_VERTEX}
@@ -121,6 +141,17 @@ export const DUST_FRAGMENT = `${HOLO_FRAGMENT}
 in float k;in vec3 w;void main(){vec2 d=gl_PointCoord-.5;O=safe(vec4(AMBER*max(0.,k)*smoothstep(.5,.0,length(d))*.55,0.));}`;
 
 // ---------- the room: two pictures of light, the wall screen, the hologram and its image in the glass
+export const SMOKE_FRAGMENT = `${HOLO_FRAGMENT}
+in float k;in vec3 w;uniform vec3 SC;void main(){if(length(w.xy)/TB.x>1.06||w.z<TB.y)discard;vec2 d=gl_PointCoord-.5;O=safe(vec4(SC*max(0.,k)*smoothstep(.5,.05,length(d))*.45,0.));}`;
+
+export const SMOKE_VERTEX = `${HOLO_VERTEX}
+uniform vec4 AT;uniform float PX;out float k;out vec3 w;
+void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247));float z=fract(r.z+T*(.08+.05*r.x));
+  w=world(AT.xyz+vec3((r.x-.5)*AT.w, (r.y-.5)*AT.w, z*AT.w*2.4));k=AT.w>0.?smoothstep(0.,.15,z)*smoothstep(1.,.45,z)*(.35+.65*r.x):0.;
+  gl_Position=place(w);gl_PointSize=PX*(1.4+2.2*z);}`;
+
+export const SMOKE_COUNT = 36;
+
 export const ROOM_FRAGMENT = `#version 300 es
 precision highp float;
 uniform vec2 R;uniform vec4 V,SC,SW,BX,RP;uniform float T;uniform mat4 IP;uniform vec3 EYE,L0,L1,L2,H0,H1,H2;
