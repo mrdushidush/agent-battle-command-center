@@ -1,11 +1,13 @@
 /**
  * Fire, smoke, flashes and what they leave in the ground. All of it follows what the battle
  * reports: a shot that leaves, a shot that arrives, a base that falls, one that is lost, a shield
- * that wears down. Nothing burns for show. No WebGL here, so it can be tested.
+ * that wears down. Nothing burns for show: what rises over a fortress that nobody attacks is the
+ * steam of its power plant. No WebGL here, so it can be tested.
  */
-import { type Battle, SHIELD, SHOT_STRIDE } from './battle';
-import { type Vec3, clamp, fortSize, spots } from './land';
+import { type Battle, SHOT_STRIDE } from './battle';
+import { type Vec3, clamp } from './land';
 import { LIGHTS } from './surface';
+import { type Aim, SHIELD, UNIT } from './theatre';
 import { SHOT } from './units';
 
 /** 12 numbers per sprite: place (3), size, age (0 to 1), film, chance, heat, colour of the smoke (3), how thick */
@@ -23,6 +25,9 @@ interface Flash { x: number; y: number; z: number; k: number; colour: Vec3 }
 
 const SMOKE: Vec3 = [0.13, 0.118, 0.108];
 const SOOT: Vec3 = [0.13, 0.115, 0.105];
+const STEAM: Vec3 = [0.5, 0.51, 0.52];
+/** Where the cooling towers of a power plant end, in the measure of the models */
+const TOWERS: readonly Vec3[] = [[-1.52, 1.18, 2.5], [-1.52, -1.18, 2.5]];
 /** What a gun and a rocket leave where they were fired: powder and dust, not oil */
 const POWDER: Vec3 = [0.3, 0.275, 0.24];
 const FIRE: Vec3 = [1, 0.46, 0.13];
@@ -96,9 +101,9 @@ export class Effects {
 
     // shots that arrive: a small blast on the shield, and now and then a burnt place under it
     let latest = this.seen;
-    for (const [slot, shield] of battle.shields) {
-      const spot = spots[slot];
-      const r = fortSize(battle.tasks.get(slot)?.level ?? spot.level, slot) * SHIELD * 0.96;
+    for (const shield of battle.shields.values()) {
+      const spot = shield.over;
+      const r = spot.size * SHIELD * 0.96;
       for (const hit of shield.hits) {
         if (hit.at <= this.seen) continue;
         latest = Math.max(latest, hit.at);
@@ -111,13 +116,20 @@ export class Effects {
       }
     }
     this.seen = latest;
+    // guns and gates that the crew has got past
+    for (const b of battle.blasts) {
+      if (battle.calm) continue;
+      this.blast(now, b.x, b.y, b.z, b.size, 1.3);
+      this.scorches.push({ x: b.x, y: b.y, size: b.size * 1.1, k: 0.7 });
+    }
+    battle.blasts.length = 0;
 
     // a base that falls goes up in a chain of blasts, one that is lost burns
     const falling = new Set<number>();
     for (const ray of battle.rays) {
       falling.add(ray.slot);
-      const spot = spots[ray.slot];
-      const u = fortSize(battle.tasks.get(ray.slot)?.level ?? spot.level, ray.slot);
+      const spot = battle.spots[ray.slot];
+      const u = spot.size;
       const before = this.falls.get(ray.slot) ?? 0;
       this.falls.set(ray.slot, ray.t);
       if (battle.calm) continue;
@@ -151,8 +163,7 @@ export class Effects {
       if (glow > 0.02) lamps.push({ x: p.x, y: p.y, z: p.z + p.size * 0.6, r: 0.05 + p.size * 4.2, k: p.light * glow * 4.2, colour: FIRE });
     }
     /** A fire that goes on: two films, half a round apart, that take turns */
-    const plume = (slot: number, size: number, thick: number, heat: number, dx: number, dy: number, colour: Vec3) => {
-      const spot = spots[slot];
+    const plume = (spot: Pick<Aim, 'x' | 'y' | 'z'>, slot: number, size: number, thick: number, heat: number, dx: number, dy: number, colour: Vec3) => {
       for (const half of [0, 0.5]) {
         const age = (now * 0.24 + slot * 0.37 + dx * 31 + half) % 1;
         list.push([spot.x + dx, spot.y + dy, spot.z + 0.002, size, age, FILM.plume, (slot * 0.618 + half) % 1, heat, ...colour, thick * (1 - Math.abs(age * 2 - 1)) ** 0.7]);
@@ -160,21 +171,37 @@ export class Effects {
       const flicker = battle.calm ? 1 : 0.8 + 0.2 * Math.sin(now * 11 + slot) * Math.sin(now * 7.3 + slot * 3);
       if (heat > 0.05) lamps.push({ x: spot.x + dx, y: spot.y + dy, z: spot.z + size * 0.5, r: size * 4.5, k: heat * 2.6 * flicker, colour: FIRE });
     };
-    for (const [slot, task] of battle.tasks) {
-      const u = fortSize(task.level, slot);
+    for (const slot of battle.tasks.keys()) {
+      const spot = battle.spots[slot];
+      const u = spot.size;
       const shield = battle.shields.get(slot);
       const gone = battle.places[slot].lost;
       // one that is still going up is not worn. A worn one smokes, only a lost one is in flames
       const worn = shield && !shield.bad && shield.to > 0 ? clamp((0.9 - Math.max(shield.k, shield.to)) * 1.7) : 0;
       if (gone > 0.05) {
-        plume(slot, u * 1.35, gone, gone * 0.95, -u * 0.25, u * 0.1, SOOT);
-        plume(slot, u * 0.85, gone * 0.9, gone * 0.85, u * 0.45, -u * 0.35, SOOT);
-      } else if (worn > 0.02) plume(slot, u * (0.32 + 0.34 * worn), worn * 0.7, 0, u * 0.3, -u * 0.1, SOOT);
+        // on the side that was attacked: in the middle of a large building nobody would see the flames
+        const [ax, ay] = battle.theatre.way(spot.s);
+        const far = Math.hypot(ax - spot.x, ay - spot.y) || 1;
+        const [dx, dy] = [((ax - spot.x) / far) * u, ((ay - spot.y) / far) * u];
+        plume({ ...spot, z: spot.z + spot.high * 0.34 }, slot, u * 1.35, gone, gone * 0.95, dx * 0.72, dy * 0.72, SOOT);
+        plume(spot, slot, u * 0.85, gone * 0.9, gone * 0.85, dx * 1.2 - dy * 0.55, dy * 1.2 + dx * 0.55, SOOT);
+      } else if (worn > 0.02) plume(shield!.over, slot, shield!.over.size * (0.32 + 0.34 * worn), worn * 0.7, 0, u * 0.3, -u * 0.1, SOOT);
     }
+    battle.theatre.pieces.forEach((p, i) => {
+      // a gun that was shot to pieces goes on smoking a little
+      if (p.armed && battle.beaten[i] > 0.5 && i % 3 === 0) plume(p, i, p.size * 1.1, 0.5, 0, 0, 0, SOOT);
+      if (p.kind !== 'power') return;
+      const place = battle.places[battle.of[i]];
+      if (place && place.taken + place.lost > 0.3) return;
+      const [c, s] = [Math.cos(p.turn), Math.sin(p.turn)];
+      TOWERS.forEach(([x, y, z], j) => plume({ x: p.x + (x * c - y * s) * p.size, y: p.y + (x * s + y * c) * p.size, z: p.z + z * p.size }, i + j * 5, 1.35 * UNIT, 0.5, 0, 0, 0, STEAM));
+    });
     for (const f of this.flashes) lamps.push({ x: f.x, y: f.y, z: f.z, r: 0.06, k: f.k * 2.6, colour: f.colour });
 
     // from the back to the front: smoke hides what is behind it
-    list.sort((a, b) => b[1] - a[1]);
+    const [away, aside] = [Math.cos(battle.camera.turn), Math.sin(battle.camera.turn)];
+    const depth = (p: number[]) => p[0] * aside + p[1] * away;
+    list.sort((a, b) => depth(b) - depth(a));
     this.count = Math.min(MAX_SPRITES, list.length);
     for (let i = 0; i < this.count; i++) this.sprites.set(list[i], i * SPRITE_STRIDE);
     lamps.sort((a, b) => b.k * b.r - a.k * a.r);

@@ -72,7 +72,7 @@ let real: Snapshot = { tasks: [], orders: [], missions: new Map(), about: null, 
 const page = store<Snapshot>(real);
 const replay = store<Replay | null>(null);
 /** The campaign of the replay, how many events of the order are in it, and its timer */
-let past: { run: Run; campaign: Campaign; come: number; timer: number } | null = null;
+let past: { order: number; run: Run; campaign: Campaign; come: number; timer: number } | null = null;
 /** Apart from the page: words come ten times a second, and only the feed shows them */
 const voice = store<Voice>(SILENT);
 const writers = new Set<(w: Written, old: boolean) => void>();
@@ -173,7 +173,7 @@ export function watch(order: number): boolean {
   const run = runOf(log, order);
   if (!run) return false;
   stopWatching();
-  past = { run, campaign: newCampaign(), come: 0, timer: window.setInterval(step, TICK) };
+  past = { order, run, campaign: newCampaign(), come: 0, timer: window.setInterval(step, TICK) };
   const end = run.moments[run.moments.length - 1];
   replay.set({ title: run.title, playing: true, speed: 2, at: 0, end, clock: log[run.from].at_ms });
   seek(0);
@@ -258,6 +258,8 @@ export function isModelWriting(): boolean {
   return asked.size > 0 && tasks.some(isRunning);
 }
 /** The time for everything that counts from the start of a task */
+/** The order that is being watched again */
+export const watchedOrder = () => past?.order ?? null;
 export const clock = () => replay.get()?.clock ?? Date.now();
 export const allEvents = (): readonly Logged[] => log;
 export const useReplay = replay.use;

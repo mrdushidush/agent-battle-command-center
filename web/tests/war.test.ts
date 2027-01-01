@@ -1,161 +1,19 @@
-import { readFileSync } from 'node:fs';
-import { inflateSync } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Battle, SHIELD, SHOT_COLOURS, SHOT_STRIDE, TANK_SCALE, meets } from '../src/war/battle';
-import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
-import { buildContours } from '../src/war/contours';
-import { CORNER_BYTES, MODELS } from '../src/war/models';
+import { Battle, SHOT_COLOURS, SHOT_STRIDE, meets } from '../src/war/battle';
+import type { WarAgent, WarTask } from '../src/war/board';
 import { Pace } from '../src/war/pace';
-import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from '../src/war/territory';
-import { DEPTH, LAND_EDGE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, TREE_STRIDE, buildLand, buildTrees, fortSize, heightAt, road, slotLevel, spots } from '../src/war/land';
-import { CREWS, SHOT, baseModel } from '../src/war/units';
+import { SHIELD, UNIT, makeTheatre } from '../src/war/theatre';
+import { SHOT } from '../src/war/units';
 import { clockText } from '../src/war/wallScreen';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
-  id, title: id, level, rated: true, phase: 'waiting', agentId: null, progress: 0, startedAt: null, finishedAt: null, ...over,
+  id, title: id, level, rated: true, phase: 'waiting', agentId: null, progress: 0, startedAt: null, finishedAt: null, createdAt: 0, ...over,
 });
 const coder: WarAgent = { id: 'coder-01', name: 'Coder', kind: 'coder' };
 const allFinite = (list: ArrayLike<number>) => {
   for (let i = 0; i < list.length; i++) if (!Number.isFinite(list[i])) return false;
   return true;
 };
-
-describe('the land', () => {
-  it('has 40 slots that get harder along the road, and a last target', () => {
-    expect(spots).toHaveLength(PLACE_COUNT);
-    for (let i = 1; i < SLOT_COUNT; i++) {
-      expect(slotLevel(i)).toBeGreaterThanOrEqual(slotLevel(i - 1));
-      expect(spots[i].z).toBeGreaterThan(spots[i - 1].z);
-    }
-    expect(slotLevel(0)).toBe(1);
-    expect(slotLevel(SLOT_COUNT - 1)).toBe(9);
-    expect(slotLevel(PEAK)).toBe(10);
-  });
-
-  it('keeps every fortress clear of the others, of the road and of the rim', () => {
-    spots.forEach((a, i) => {
-      const size = fortSize(a.level, i);
-      spots.slice(i + 1).forEach((b, j) => {
-        const need = 2.6 * Math.max(size, fortSize(b.level, i + 1 + j));
-        if (Math.hypot(a.x - b.x, a.y - b.y) < need) throw new Error(`slots ${i} and ${i + 1 + j} touch`);
-      });
-      for (let s = 0; s <= ROAD_LENGTH; s += 0.004) {
-        const [x, y] = road(s);
-        if (i !== PEAK && Math.hypot(a.x - x, a.y - y) < 1.2 * size) throw new Error(`slot ${i} stands on the road at ${s}`);
-      }
-      for (let t = 0; t < 2 * Math.PI; t += 0.01) {
-        if (Math.hypot(a.x - Math.cos(t), a.y - DEPTH * Math.sin(t)) < 1.2 * size) throw new Error(`slot ${i} stands on the rim`);
-      }
-      expect(Math.hypot(a.x, a.y / DEPTH)).toBeLessThan(1);
-    });
-  });
-
-  it('gives the graphics card only real numbers', () => {
-    const land = buildLand();
-    expect(allFinite(land.vertices)).toBe(true);
-    expect(Math.max(...[...land.indices.slice(-600)])).toBeLessThan(land.vertices.length / LAND_STRIDE);
-    const contours = buildContours(land);
-    expect(contours.minor.length).toBeGreaterThan(contours.major.length);
-    expect(contours.major.length % 4).toBe(0);
-    expect(allFinite(contours.minor)).toBe(true);
-  });
-
-  it('gives every fortress flat ground of its own, and nothing in front of it', () => {
-    const { vertices } = buildLand();
-    spots.slice(0, PEAK).forEach((spot, slot) => {
-      const size = fortSize(spot.level, slot);
-      let under = 0;
-      for (let i = 0; i < vertices.length; i += LAND_STRIDE) {
-        const [x, y, z] = [vertices[i] - spot.x, vertices[i + 1] - spot.y, vertices[i + 2] - spot.z];
-        const [ahead, side] = [-y, Math.abs(x)]; // the camera stands at -y
-        if (Math.hypot(x, y) < size) {
-          under++;
-          if (Math.abs(vertices[i + 10] - Math.hypot(x, y)) > 1e-5 || Math.abs(z) > 0.02) throw new Error(`slot ${slot} stands on the ground of another, ${z} off`);
-        } else if (ahead > 0.04 && side < size && z > ahead * 0.38 + 0.012) throw new Error(`something ${z} high stands ${ahead} in front of slot ${slot}`);
-      }
-      expect(under).toBeGreaterThan(20);
-    });
-  });
-
-  it('has a model for every level and every member of the crew, and all corners of them', () => {
-    const corners = inflateSync(readFileSync(new URL('../public/room/models.bin', import.meta.url)));
-    let next = 0;
-    for (const m of Object.values(MODELS)) {
-      expect(m.first).toBe(next);
-      expect(m.count % 3).toBe(0);
-      next += m.count;
-    }
-    expect(corners.length).toBe(next * CORNER_BYTES);
-    for (let level = 1; level <= 10; level++) expect(baseModel(level).reach).toBeLessThan(1.34); // or it stands in its neighbour
-    for (const crew of Object.values(CREWS)) expect(MODELS[crew.model].count).toBeGreaterThan(1000);
-  });
-
-  it('plants woods on dry ground, and not in a base', () => {
-    const trees = buildTrees();
-    expect(trees.length / TREE_STRIDE).toBeGreaterThan(800);
-    for (let i = 0; i < trees.length; i += TREE_STRIDE) {
-      const [x, y] = trees.subarray(i, i + TREE_STRIDE);
-      if (heightAt(x, y) < 0 || spots.some((s, slot) => Math.hypot(x - s.x, y - s.y) < 1.4 * fortSize(s.level, slot))) throw new Error(`a tree stands at ${x}, ${y}`);
-    }
-  });
-
-  it('colours the ground of every base in its own colour, and nothing twice', () => {
-    const territory = new Territory();
-    const state = new Float32Array(PLACE_COUNT * 4);
-    spots.forEach((_, i) => state.set([i % 2, 1 - (i % 2), 0, 1], i * 4));
-    expect(territory.paint(state)).toBe(true);
-    expect(territory.paint(state)).toBe(false);
-    spots.forEach((s, i) => {
-      const column = Math.floor(((s.x + LAND_EDGE) / (2 * LAND_EDGE)) * FIELD_WIDTH);
-      const row = Math.floor(((s.y + DEPTH * LAND_EDGE) / (2 * DEPTH * LAND_EDGE)) * FIELD_HEIGHT);
-      const [taken, lost] = territory.pixels.subarray((row * FIELD_WIDTH + column) * 4);
-      expect(i % 2 ? taken : lost).toBeGreaterThan(0.95);
-      expect(i % 2 ? lost : taken).toBeLessThan(0.05);
-    });
-    expect(Math.max(...territory.pixels)).toBeLessThanOrEqual(1.0001);
-  });
-});
-
-describe('which slot a task gets', () => {
-  it('puts harder tasks higher, also when a level has more tasks than slots', () => {
-    const levels = [9, 9, 9, 9, 9, 9, 1, 1, 1, 4, 4, 4, 4, 4, 4, 4, 2, 2, 3, 3, 3, 3, 3, 3, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8];
-    const tasks = levels.map((level, i) => war(`t${i}`, level));
-    const slots = assignSlots(tasks);
-    expect(new Set(slots.values()).size).toBe(40);
-    const byslot = tasks.map((t) => [slots.get(t.id)!, t.level]).sort((a, b) => a[0] - b[0]);
-    for (let i = 1; i < byslot.length; i++) expect(byslot[i][1]).toBeGreaterThanOrEqual(byslot[i - 1][1]);
-  });
-
-  it('uses the right part of the land for a few tasks', () => {
-    const slots = assignSlots([war('easy', 1), war('middle', 5), war('hard', 9), war('huge', 10)]);
-    expect(slotLevel(slots.get('easy')!)).toBe(1);
-    expect(slotLevel(slots.get('middle')!)).toBe(5);
-    expect(slotLevel(slots.get('hard')!)).toBe(9);
-    expect(slots.get('huge')).toBe(PEAK);
-  });
-
-  it('never moves a task that has a slot', () => {
-    const before = assignSlots([war('a', 3), war('b', 3)]);
-    const after = assignSlots([war('c', 3), war('b', 3), war('d', 1), war('a', 3)], before);
-    expect(after.get('a')).toBe(before.get('a'));
-    expect(after.get('b')).toBe(before.get('b'));
-    expect(new Set(after.values()).size).toBe(4);
-  });
-
-  it('fills all 41 places and leaves the rest out', () => {
-    const slots = assignSlots(Array.from({ length: 60 }, (_, i) => war(`t${i}`, 6)));
-    expect(slots.size).toBe(PLACE_COUNT);
-    expect(new Set(slots.values()).size).toBe(PLACE_COUNT);
-    expect(assignSlots([]).size).toBe(0);
-  });
-
-  it('puts a second level 10 task beside the peak, not on it', () => {
-    const slots = assignSlots([war('one', 10), war('two', 10)]);
-    expect(slots.get('one')).toBe(PEAK);
-    expect(slots.get('two')).toBeLessThan(PEAK);
-    expect(slotLevel(slots.get('two')!)).toBe(9);
-  });
-});
 
 describe('the size of the picture', () => {
   const draw = (pace: Pace, pictures: number, dt: number) => {
@@ -192,18 +50,24 @@ describe('the battle', () => {
   };
   beforeEach(() => {
     battle = new Battle();
-    battle.update([war('a', 2), war('b', 8)], [coder]);
+    battle.update([war('1', 2), war('2', 8)], [coder]);
     run(0.5);
   });
-  const attack = (over: Partial<WarTask> = {}) => battle.update([war('a', 2, { phase: 'fighting', agentId: 'coder-01', ...over }), war('b', 8)], [coder]);
+  const attack = (over: Partial<WarTask> = {}) => battle.update([war('1', 2, { phase: 'fighting', agentId: 'coder-01', ...over }), war('2', 8)], [coder]);
 
   it('sends the squad, raises the shield and looks there', () => {
     attack();
     run(6);
-    const slot = battle.slots.get('a')!;
+    const slot = battle.slots.get('1')!;
     expect(battle.focus).toBe(slot);
     expect(battle.shields.get(slot)!.k).toBeGreaterThan(0.8);
-    expect(Math.abs(battle.squads.get('coder-01')!.s - (spots[slot].s - 0.125 * TANK_SCALE))).toBeLessThan(0.02);
+    // in front of what it breaks through first, and not under its shield
+    const squad = battle.squads.get('coder-01')!;
+    const aim = battle.under(slot);
+    expect(Math.abs(squad.s - squad.to)).toBeLessThan(0.02);
+    const far = Math.min(...squad.tanks.map((q) => Math.hypot(q.x - aim.x, q.y - aim.y)));
+    expect(far).toBeGreaterThan(aim.size * SHIELD);
+    expect(far).toBeLessThan(aim.size * SHIELD + 9 * UNIT);
   });
 
   /** What is fired in the next seconds: what it is, whose, and how far from the middle of the base it ends */
@@ -213,8 +77,8 @@ describe('the battle', () => {
     const all = [];
     for (let i = 0; i < battle.shots.length; i += SHOT_STRIDE) {
       const s = battle.shots.slice(i, i + SHOT_STRIDE);
-      const spot = spots[battle.slots.get('a')!];
-      all.push({ shot: s[8], colour: s[11], far: Math.hypot(s[4] - spot.x, s[5] - spot.y, s[6] - spot.z), high: s[6] - spot.z });
+      const { over } = battle.shields.get(battle.slots.get('1')!)!;
+      all.push({ shot: s[8], colour: s[11], far: Math.hypot(s[4] - over.x, s[5] - over.y, s[6] - over.z) / over.size, high: s[6] - over.z });
     }
     expect(allFinite(battle.shots)).toBe(true);
     return all;
@@ -225,9 +89,9 @@ describe('the battle', () => {
     run(6);
     attack({ phase: 'moving' }); // nobody fires now
     expect(fired(3)).toHaveLength(0);
-    battle.write('a', 'a.py', 'x = [1,\n\t2]');
+    battle.write('1', 'a.py', 'x = [1,\n\t2]');
     const shells = fired(1.5);
-    expect(battle.scripts.get('a')).toMatchObject({ text: 'x = [1,\n  2]', fired: 12 });
+    expect(battle.scripts.get('1')).toMatchObject({ text: 'x = [1,\n  2]', fired: 12 });
     expect(shells.length).toBeGreaterThan(0);
     expect(shells.every((s) => s.shot === SHOT.shell && s.colour === SHOT_COLOURS.coder)).toBe(true);
     expect(fired(3)).toHaveLength(0);
@@ -237,9 +101,9 @@ describe('the battle', () => {
     attack();
     run(6);
     attack({ phase: 'moving' });
-    battle.write('a', 'a.py', 'x'.repeat(200));
+    battle.write('1', 'a.py', 'x'.repeat(200));
     const slow = fired(6).length;
-    battle.write('a', 'a.py', 'x'.repeat(9000));
+    battle.write('1', 'a.py', 'x'.repeat(9000));
     const fast = fired(6).length;
     expect(slow).toBeGreaterThan(5);
     expect(fast).toBeGreaterThan(slow * 1.5);
@@ -252,14 +116,13 @@ describe('the battle', () => {
     ['qa', 'testing', SHOT.rocket],
     ['cto', 'fighting', SHOT.rocket],
   ] as const)('gives the %s a weapon that ends on the shield, above the ground', (kind, phase, shot) => {
-    battle.update([war('a', 5, { phase, agentId: kind })], [{ id: kind, name: kind, kind }]);
+    battle.update([war('1', 5, { phase, agentId: kind })], [{ id: kind, name: kind, kind }]);
     run(8);
     const all = fired(6);
     expect(all.length).toBeGreaterThan(3);
     expect(all.every((s) => s.shot === shot && s.colour === SHOT_COLOURS[kind])).toBe(true);
-    const radius = fortSize(5, battle.slots.get('a')!) * SHIELD;
     for (const s of all) {
-      expect(s.far).toBeCloseTo(radius, 5);
+      expect(s.far).toBeCloseTo(SHIELD, 4);
       expect(s.high).toBeGreaterThan(0);
     }
   });
@@ -276,7 +139,7 @@ describe('the battle', () => {
   it('knows how many shots are in the air, and forgets them when the story jumps', () => {
     attack();
     run(6);
-    battle.write('a', 'a.py', 'x'.repeat(9000));
+    battle.write('1', 'a.py', 'x'.repeat(9000));
     let most = 0;
     for (let i = 0; i < 90; i++) {
       battle.step(1 / 60);
@@ -298,7 +161,7 @@ describe('the battle', () => {
     attack({ phase: 'taken' });
     run(1);
     expect(events).toEqual(['taken']);
-    const slot = battle.slots.get('a')!;
+    const slot = battle.slots.get('1')!;
     expect(battle.places[slot].taken).toBeGreaterThan(0.9);
     run(6);
     expect(battle.shields.has(slot)).toBe(false);
@@ -314,7 +177,7 @@ describe('the battle', () => {
     expect(battle.light.alarm).toBe(1);
     run(2);
     expect(squad.s).toBeLessThan(front - 0.08);
-    const slot = battle.slots.get('a')!;
+    const slot = battle.slots.get('1')!;
     expect(battle.places[slot].lost).toBeGreaterThan(0.9);
     attack();
     run(2);
@@ -338,7 +201,7 @@ describe('the battle', () => {
     const fresh = new Battle();
     const heard = vi.fn();
     fresh.onEvent = heard;
-    fresh.update([war('done', 3, { phase: 'taken' }), war('gone', 4, { phase: 'lost' })], [coder]);
+    fresh.update([war('1', 3, { phase: 'taken' }), war('2', 4, { phase: 'lost' })], [coder]);
     fresh.step(0.016);
     expect(heard).not.toHaveBeenCalled();
     expect(fresh.light.alarm).toBe(0);
@@ -346,7 +209,7 @@ describe('the battle', () => {
 
   it('clears the road for the squad that takes over', () => {
     const crew: WarAgent[] = [coder, { id: 'qa', name: 'QA', kind: 'qa' }];
-    const at = (agentId: string, phase: WarTask['phase']) => battle.update([war('a', 2, { phase, agentId })], crew);
+    const at = (agentId: string, phase: WarTask['phase']) => battle.update([war('1', 2, { phase, agentId })], crew);
     at('coder-01', 'fighting');
     run(6);
     at('qa', 'testing');
@@ -362,30 +225,30 @@ describe('the battle', () => {
 
   it('goes to where somebody is at work, and not to a task that waits for an answer', () => {
     const at = (phase: WarTask['phase'], agentId = phase === 'help' ? null : 'coder') => ({ phase, agentId });
-    const now = (a: WarTask['phase'], b: WarTask['phase'], asks = false) => battle.update([war('a', 2, at(a)), war('b', 8, asks ? at(b, 'coder') : at(b))], [coder]);
+    const now = (a: WarTask['phase'], b: WarTask['phase'], asks = false) => battle.update([war('1', 2, at(a)), war('2', 8, asks ? at(b, 'coder') : at(b))], [coder]);
     const looksAt = () => [...battle.slots].find(([, slot]) => slot === battle.focus)?.[0];
     now('help', 'waiting');
     run(30);
     expect(looksAt()).toBeUndefined();
     now('help', 'fighting');
     run(6);
-    expect(looksAt()).toBe('b');
+    expect(looksAt()).toBe('2');
     now('fighting', 'fighting'); // and stays there while that one is at work
     run(6);
-    expect(looksAt()).toBe('b');
+    expect(looksAt()).toBe('2');
     now('help', 'taken'); // then back to the whole land
     run(10);
     expect(looksAt()).toBeUndefined();
     now('help', 'help', true); // the crew itself asks something
     run(6);
-    expect(looksAt()).toBe('b');
+    expect(looksAt()).toBe('2');
   });
 
   it('stays where a hand has put it, until somebody is at work', () => {
     attack({ phase: 'taken' });
-    battle.lookAt(battle.slots.get('a')!, true);
+    battle.lookAt(battle.slots.get('1')!, true);
     run(60);
-    expect(battle.focus).toBe(battle.slots.get('a'));
+    expect(battle.focus).toBe(battle.slots.get('1'));
     battle.lookAt(-1, true);
     battle.zoomBy(2);
     run(60);
@@ -400,12 +263,12 @@ describe('the battle', () => {
     run(3);
     expect(battle.focus).toBe(-1);
     run(20);
-    expect(battle.focus).toBe(battle.slots.get('a'));
+    expect(battle.focus).toBe(battle.slots.get('1'));
   });
 
   it('forgets tasks and agents that are gone', () => {
     attack();
-    battle.write('a', 'a.py', 'x');
+    battle.write('1', 'a.py', 'x');
     run(1);
     battle.update([], []);
     run(1);
@@ -414,10 +277,76 @@ describe('the battle', () => {
 
   it('keeps going for a long time without growing', () => {
     attack();
-    battle.write('a', 'a.py', 'x = 1\n'.repeat(3000));
+    battle.write('1', 'a.py', 'x = 1\n'.repeat(3000));
     run(120);
     expect(battle.shots.length).toBeLessThanOrEqual(12 * 2060);
     expect(allFinite(battle.shots)).toBe(true);
     expect(allFinite(Object.values(battle.camera))).toBe(true);
+  });
+
+  // ---------- the field
+  it('leaves the room when the land is tilted, and not when it is only turned', () => {
+    battle.turnBy(0.8, 0);
+    expect([battle.outside, battle.away]).toEqual([false, true]);
+    battle.turnBy(0, 0.02); // a hand is never quite steady
+    expect(battle.outside).toBe(false);
+    battle.turnBy(0, -0.5);
+    run(3);
+    expect(battle.outside).toBe(true);
+    expect(battle.camera.out).toBe(1);
+    expect(battle.camera.tilt).toBeLessThan(-0.2);
+    battle.toTable();
+    run(5);
+    expect([battle.outside, battle.away, battle.camera.out]).toEqual([false, false, 0]);
+    expect(Math.sin(battle.camera.turn)).toBeCloseTo(0, 2);
+    expect(battle.camera.tilt).toBeCloseTo(0, 2);
+  });
+
+  it('never looks from below the ground, however far it is tilted and wherever it stands', () => {
+    for (const seed of [15, 27, 1]) {
+      battle.enter(makeTheatre(seed));
+      const { reach, tilt } = battle.frame;
+      for (let i = 0; i < 24; i++) {
+        battle.turnBy(0.5, i % 8 === 7 ? 3 : -3);
+        battle.zoomBy(i % 3 ? 1.5 : 0.3);
+        battle.panBy(0.3 * Math.sin(i), 0.3 * Math.cos(i * 1.7));
+        run(1);
+        const c = battle.camera;
+        const angle = tilt + c.tilt;
+        const [far, high] = [(reach * Math.cos(angle)) / c.zoom, (reach * Math.sin(angle)) / c.zoom];
+        const under = battle.theatre.height(c.x - far * Math.sin(c.turn), c.y - far * Math.cos(c.turn));
+        expect(c.z + high, `fortress ${seed}, look ${i}`).toBeGreaterThan(under);
+        expect(angle).toBeLessThan(Math.PI / 2 + 0.05);
+        expect(allFinite(Object.values(c))).toBe(true);
+      }
+    }
+  });
+
+  it('breaks through from the outside in: outposts, then the wall, then the target', () => {
+    const only = (over: Partial<WarTask>) => battle.update([war('1', 5, over)], [coder, { id: 'scout', name: 'Scout', kind: 'scout' }, { id: 'qa', name: 'QA', kind: 'qa' }]);
+    const at = () => battle.under(battle.slots.get('1')!);
+    const silent = () => battle.beaten.filter((b) => b > 0.9).length;
+    battle.enter(makeTheatre(4));
+    const heart = battle.spots.length - 1;
+    only({ phase: 'fighting', agentId: 'scout' });
+    expect(battle.slots.get('1')).toBe(heart); // the only task of an order is the whole attack
+    const first = at();
+    run(8);
+    only({ phase: 'fighting', agentId: 'coder-01' });
+    const wall = at();
+    run(8);
+    const [early, standing] = [silent(), battle.beaten.filter((b) => b === 0).length];
+    only({ phase: 'testing', agentId: 'qa' });
+    const last = at();
+    run(8);
+    expect(silent()).toBeGreaterThan(early);
+    expect(standing).toBeGreaterThan(0);
+    expect(first.s).toBeLessThan(wall.s + 0.001);
+    expect(wall.s).toBeLessThan(last.s);
+    expect(Math.hypot(last.x - battle.spots[heart].x, last.y - battle.spots[heart].y)).toBeLessThan(1e-6);
+    only({ phase: 'taken' });
+    run(8);
+    const guns = battle.theatre.pieces.flatMap((p, i) => (p.armed ? [battle.beaten[i]] : []));
+    expect(Math.min(...guns)).toBeGreaterThan(0.9);
   });
 });

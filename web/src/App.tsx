@@ -19,7 +19,7 @@ import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
 import { WarRoom } from './war/WarRoom';
-import { battle } from './war/table';
+import { lookAt, showOrderOf } from './war/table';
 import { speakPlain, word } from './war/words';
 
 /** What can hang under the bar, one at a time */
@@ -97,7 +97,7 @@ export function App() {
 
   const look = (id: number | null) => {
     setSelected(id);
-    battle.lookAt(id === null ? -1 : (battle.slots.get(String(id)) ?? -1), true);
+    lookAt(id);
   };
   /** One large panel at a time */
   const close = () => {
@@ -146,10 +146,12 @@ export function App() {
   // it was paused or stopped, or it has a question: nobody should have to look for it
   const left = running || replaying ? undefined : leftStanding(tasks, last);
   useEffect(() => {
-    if (left) battle.lookAt(battle.slots.get(String(left.id)) ?? -1, true);
+    if (left) lookAt(left.id);
   }, [left?.id]);
   // the feed follows the run, unless somebody picked a task
   const shown = tasks.find((t) => t.id === selected) ?? running ?? ended ?? left ?? (replaying ? latest(tasks, feedOf) : undefined);
+  // the table shows the mission of what the panel tells about
+  useEffect(() => showOrderOf(shown?.id ?? null), [shown?.id]);
   const busy = !!shown || status.running || replaying;
   const desk = connected && !asked && !large && (ordering === 'new' || !busy);
   const small = desk && folded && ordering !== 'new';
@@ -178,7 +180,7 @@ export function App() {
   // nobody is at work: the whole land, and the wall counts
   const calm = desk && !busy;
   useEffect(() => {
-    if (calm) battle.lookAt(-1, true);
+    if (calm) lookAt(null, false);
   }, [calm]);
 
   return (
@@ -322,7 +324,7 @@ export function App() {
         </div>
       )}
 
-      {small && <Folded needsYou={needsYou} onOpen={() => setOrdering('new')} />}
+      {small && <Folded hint={hints.hint('land')} needsYou={needsYou} onOpen={() => setOrdering('new')} />}
       {desk && !small && (
         <Desk
           hint={hints.hint('order')}

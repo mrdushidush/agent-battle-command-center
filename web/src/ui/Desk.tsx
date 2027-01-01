@@ -135,13 +135,16 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
 }
 
 /** The box for a new order as one line, so that the land is free */
-export function Folded({ needsYou, onOpen }: { needsYou: number; onOpen: () => void }) {
+export function Folded({ hint, needsYou, onOpen }: { hint: ReactNode; needsYou: number; onOpen: () => void }) {
   return (
-    <button type="button" onClick={onOpen} className="glass absolute inset-x-0 bottom-4 z-10 mx-auto flex w-[min(36rem,calc(100%-22rem))] cursor-pointer items-center gap-3 bg-[rgb(7_9_11/0.88)] px-5 py-3 text-base text-amber-100 hover:bg-black">
-      <span className="min-w-0 flex-1 truncate text-left">What do you want done?</span>
-      {needsYou > 0 && <span className="shrink-0 rounded-full bg-amber-300/25 px-2 text-sm text-amber-200">{needsYou} for you</span>}
-      <span aria-hidden="true">▴</span>
-    </button>
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 mx-auto flex w-[min(36rem,calc(100%-22rem))] flex-col gap-3 *:pointer-events-auto">
+      {hint}
+      <button type="button" onClick={onOpen} className="glass flex cursor-pointer items-center gap-3 bg-[rgb(7_9_11/0.88)] px-5 py-3 text-base text-amber-100 hover:bg-black">
+        <span className="min-w-0 flex-1 truncate text-left">What do you want done?</span>
+        {needsYou > 0 && <span className="shrink-0 rounded-full bg-amber-300/25 px-2 text-sm text-amber-200">{needsYou} for you</span>}
+        <span aria-hidden="true">▴</span>
+      </button>
+    </div>
   );
 }
 

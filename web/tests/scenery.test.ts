@@ -2,62 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Battle } from '../src/war/battle';
 import type { WarAgent, WarTask } from '../src/war/board';
 import { Effects, FILM, MAX_SPRITES, SPRITE_STRIDE } from '../src/war/effects';
-import { ROAD_LENGTH, buildLand, buildTrees, fortSize, heightAt, road, spots } from '../src/war/land';
-import { MODELS, SKINS } from '../src/war/models';
-import { THING_STRIDE, buildScatter, surveyor } from '../src/war/scatter';
 import { LIGHTS } from '../src/war/surface';
 
 const war = (over: Partial<WarTask> = {}): WarTask => ({
-  id: 'a', title: 'a', level: 3, rated: true, phase: 'fighting', agentId: 'coder-01', progress: 0, startedAt: null, finishedAt: null, ...over,
+  id: '1', title: 'a', level: 3, rated: true, phase: 'fighting', agentId: 'coder-01', progress: 0, startedAt: null, finishedAt: null, createdAt: 0, ...over,
 });
 const coder: WarAgent = { id: 'coder-01', name: 'Coder', kind: 'coder' };
-
-describe('what lies on the land', () => {
-  const land = buildLand();
-  const things = buildScatter(land, buildTrees());
-
-  it('knows the height of the finished land', () => {
-    const at = surveyor(land);
-    for (const spot of spots.slice(0, 40)) expect(Math.abs(at(spot.x, spot.y) - spot.z)).toBeLessThan(0.003);
-  });
-
-  it('keeps clear of the water, the road and the bases, and is the same every time', () => {
-    const way = Array.from({ length: 1200 }, (_, i) => road((i / 1199) * ROAD_LENGTH));
-    for (const [name, list] of Object.entries(things)) {
-      expect(list.length % THING_STRIDE).toBe(0);
-      expect(MODELS).toHaveProperty(name);
-      // the small green may stand close to the road
-      const away = name === 'grass' || name === 'bush' ? 0.007 : 0.0115;
-      for (let i = 0; i < list.length; i += THING_STRIDE) {
-        const [x, y, z, size] = list.subarray(i, i + 4);
-        if (![x, y, z, size].every(Number.isFinite) || size <= 0) throw new Error(`${name}: a broken number`);
-        if (heightAt(x, y) < 0) throw new Error(`${name} stands in the sea at ${x}, ${y}`);
-        if (spots.some((s, slot) => Math.hypot(x - s.x, y - s.y) < 1.38 * fortSize(s.level, slot))) throw new Error(`${name} stands in a base at ${x}, ${y}`);
-        if (way.some((p) => Math.hypot(x - p[0], y - p[1]) < away)) throw new Error(`${name} stands on the road at ${x}, ${y}`);
-      }
-    }
-    expect(buildScatter(land, buildTrees())).toEqual(things);
-  });
-
-  it('puts old wrecks far from every base, so that nobody takes them for a loss', () => {
-    for (const name of ['wreck1', 'wreck2', 'ruin1', 'ruin2'] as const) {
-      const list = things[name]!;
-      for (let i = 0; i < list.length; i += THING_STRIDE) {
-        const near = Math.min(...spots.map((s, slot) => Math.hypot(list[i] - s.x, list[i + 1] - s.y) / fortSize(s.level, slot)));
-        expect(near).toBeGreaterThan(1.85);
-      }
-    }
-  });
-
-  it('has a surface for every model', () => {
-    for (const m of Object.values(MODELS)) expect(m.layer).toBeLessThan(SKINS);
-  });
-});
 
 describe('a replay', () => {
   it('empties the places of tasks that were not there yet', () => {
     const battle = new Battle();
-    battle.update([war({ phase: 'taken' }), war({ id: 'b', phase: 'lost', agentId: null })], [coder]);
+    battle.update([war({ phase: 'taken' }), war({ id: '2', phase: 'lost', agentId: null })], [coder]);
     for (let i = 0; i < 120; i++) battle.step(1 / 60);
     expect(battle.places.filter((p) => p.taken > 0.9 || p.lost > 0.9)).toHaveLength(2);
     battle.ripple = { slot: 0, t: 0.2 };
@@ -85,23 +40,33 @@ describe('fire and smoke', () => {
       battle.step(1 / 60);
       effects.update(battle, 1 / 60);
       battle.shots.length = 0; // the renderer takes them
-      most = Math.max(most, effects.count);
+      most = Math.max(most, fire());
       lamps = Math.max(lamps, effects.lit);
       burnt += effects.scorches.length;
       effects.scorches.length = 0;
     }
     return { most, burnt, lamps };
   };
+  /** What is not the white steam of the power plant, which rises as long as that stands */
+  const fire = () => Array.from({ length: effects.count }, (_, i) => effects.sprites.slice(i * SPRITE_STRIDE, (i + 1) * SPRITE_STRIDE)).filter((p) => p[8] < 0.5).length;
   const films = () => Array.from({ length: effects.count }, (_, i) => effects.sprites[i * SPRITE_STRIDE + 5]);
 
   it('shows nothing where nothing happens', () => {
-    battle.update([war({ phase: 'waiting', agentId: null }), war({ id: 'b', phase: 'taken', agentId: null })], [coder]);
+    battle.update([war({ phase: 'waiting', agentId: null })], [coder]);
     expect(run(6)).toEqual({ most: 0, burnt: 0, lamps: 0 });
+  });
+
+  it('lets the guns of a taken fortress smoke, without a flame', () => {
+    battle.update([war({ phase: 'taken', agentId: null })], [coder]);
+    const after = run(6);
+    expect(after).toMatchObject({ burnt: 0, lamps: 0 });
+    expect(after.most).toBeGreaterThan(0);
+    expect(Math.min(...battle.theatre.pieces.flatMap((p, i) => (p.armed ? [battle.beaten[i]] : [])))).toBe(1);
   });
 
   it('flashes at the barrel and blasts on the shield while code is written, and not without end', () => {
     battle.update([war()], [coder]);
-    battle.write('a', 'a.rs', 'fn main() {} '.repeat(400));
+    battle.write('1', 'a.rs', 'fn main() {} '.repeat(400));
     const seen = run(8);
     expect(seen.most).toBeGreaterThan(3);
     expect(seen.most).toBeLessThan(40);
@@ -129,25 +94,25 @@ describe('fire and smoke', () => {
     expect(films().filter((f) => f === FILM.plume).length).toBeGreaterThan(0);
     battle.update([war({ phase: 'waiting', agentId: null })], [coder]);
     run(6);
-    expect(effects.count).toBe(0);
+    expect(fire()).toBe(0);
   });
 
   it('forgets everything when the story jumps, and stays calm for who asks for less motion', () => {
     battle.update([war()], [coder]);
-    battle.write('a', 'a.rs', 'x'.repeat(4000));
+    battle.write('1', 'a.rs', 'x'.repeat(4000));
     run(4);
     battle.cut();
     effects.update(battle, 0);
-    expect([effects.count, effects.lit, effects.bursts.length, effects.scorches.length]).toEqual([0, 0, 0, 0]);
+    expect([fire(), effects.lit, effects.bursts.length, effects.scorches.length]).toEqual([0, 0, 0, 0]);
     battle.calm = true;
     battle.update([war()], [coder]);
-    battle.write('a', 'a.rs', 'x'.repeat(4000));
+    battle.write('1', 'a.rs', 'x'.repeat(4000));
     run(3);
     expect([effects.bursts.length, films().includes(FILM.blast)]).toEqual([0, false]);
   });
 
   it('never has more than the graphics card was told', () => {
-    battle.update(Array.from({ length: 41 }, (_, i) => war({ id: `t${i}`, level: 1 + (i % 10), phase: 'lost', agentId: null })), [coder]);
+    battle.update(Array.from({ length: 41 }, (_, i) => war({ id: `${i}`, level: 1 + (i % 10), phase: 'lost', agentId: null })), [coder]);
     run(2);
     expect(effects.count).toBeLessThanOrEqual(MAX_SPRITES);
     for (const v of effects.sprites) if (!Number.isFinite(v)) throw new Error('a broken number');

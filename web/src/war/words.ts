@@ -22,6 +22,7 @@ const BATTLE = {
   asks: 'The CTO has a question',
   soon: 'The bases go up here when you start it.',
   overview: 'Show the whole land',
+  table: 'Back to the table',
 };
 
 const PLAIN: typeof BATTLE = {

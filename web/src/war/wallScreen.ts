@@ -32,6 +32,8 @@ export interface WallTask {
 export interface WallBoard {
   kind: 'board';
   tasks: WarTask[];
+  /** What the order is about */
+  title?: string;
   /** How far an order is that has no tasks yet */
   order?: 'plans' | 'asks' | 'plan';
 }
@@ -184,10 +186,10 @@ function drawTask(c: CanvasRenderingContext2D, { task, script, agent, model, sec
   return task.phase === 'taken' || task.phase === 'lost' ? 0.34 : bright;
 }
 
-function drawBoard(c: CanvasRenderingContext2D, { tasks, order }: WallBoard, height: number) {
+function drawBoard(c: CanvasRenderingContext2D, { tasks, order, title }: WallBoard, height: number) {
   c.font = `700 44px ${DISPLAY}`;
   c.fillStyle = '#ffc98a';
-  c.fillText(word(tasks.length ? 'all' : (order ?? 'none')), 120, 74);
+  c.fillText(tasks.length && title ? fit(c, title, tasks.length > 1 ? 900 : 1750) : word(tasks.length ? 'all' : (order ?? 'none')), 120, 74);
   if (!tasks.length) {
     c.font = `500 34px ${MONO}`;
     c.fillStyle = '#6f95a8';
@@ -210,29 +212,25 @@ function drawBoard(c: CanvasRenderingContext2D, { tasks, order }: WallBoard, hei
     c.fillStyle = '#9cc3d6';
     c.fillText(what, x, 300);
   });
-  // one column per level, one block per task
-  const x0 = 1100;
-  const rated = tasks.filter((t) => t.rated);
-  const wide = 90;
-  const floor = height - 100;
-  for (let level = 1; level <= MAX_LEVEL; level++) {
-    const x = x0 + (level - 1) * wide;
-    const here = rated.filter((t) => t.level === level);
-    const step = Math.min(44, (floor - 40) / Math.max(1, here.length));
-    here.forEach((t, i) => {
-      c.fillStyle = phaseLook[t.phase].colour;
-      c.fillRect(x, floor - (i + 1) * step, wide - 14, step - 7);
-    });
-    c.fillStyle = '#17323e';
-    c.fillRect(x, floor + 6, wide - 14, 4);
+  if (tasks.length === 1) return 0.26;
+  // the targets of the mission, from the outside to the headquarters
+  const x0 = 1130;
+  const room = height - 90;
+  const step = clamp(room / tasks.length, 44, 76);
+  const rows = Math.floor(room / step);
+  const shown = tasks.length > rows ? rows - 1 : tasks.length;
+  tasks.slice(0, shown).forEach((t, i) => {
+    const y = 74 + i * step;
+    c.fillStyle = phaseLook[t.phase].colour;
+    c.fillRect(x0, y - 24, 26, 26);
+    c.font = `500 32px ${MONO}`;
+    c.fillStyle = t.phase === 'waiting' ? '#7ea3b5' : '#dbeaf2';
+    c.fillText(fit(c, t.title, 740), x0 + 48, y);
+  });
+  if (shown < tasks.length) {
     c.font = `500 28px ${MONO}`;
     c.fillStyle = '#6f95a8';
-    c.textAlign = 'center';
-    c.fillText(String(level), x + (wide - 14) / 2, floor + 48);
-    c.textAlign = 'left';
+    c.fillText(`and ${tasks.length - shown} more`, x0 + 48, 74 + shown * step);
   }
-  c.font = `500 26px ${MONO}`;
-  c.fillStyle = '#4f7a90';
-  c.fillText(rated.length < tasks.length ? `level of difficulty (${tasks.length - rated.length} not rated)` : 'level of difficulty', x0, floor + 86);
   return 0.26;
 }

@@ -89,6 +89,13 @@ All major changes are written down here, the newest version first.
   - *Loading:* an order that comes while a model is still being loaded begins by itself once the model is there. Before, it waited without a word. Found in the live test.
   - *Plans:* how many tasks there are is the operator's word. If the plan has another number, it says why.
   - Grok read the change and found four things: three were real and are fixed.
+- **Every order is an attack on one enemy fortress (2027-01-02).** The operator's word on the land before: a road with random buildings beside it, which makes no sense. Now each order has a fortress of its own, and only its tasks are on the table.
+  - **A generator with rules, not a model** (`web/src/war/fort.ts`). One number gives one fortress, the number comes from the order, so a replay shows the same one. Outposts, bunkers and cannons stand outside; then the wall with a gate; radar, power plant, factory and depots lie inside; the headquarters lies deepest. Eight shapes of wall, eight landscapes. Tests hold 60 of them to these rules.
+  - **The tasks are the targets** (`theatre.ts`), from the outside in, and the last one of a plan is the headquarters. A harder task gets a larger building. Nobody moves when more tasks come. An order with one task is the whole attack: the scouts take the outposts, the written code breaks the gate, the checks silence the rest.
+  - **Still the log.** A gun falls silent when the phase before it is over, and the targets change colour with their tasks. Patrol trucks, steam and flags are scenery.
+  - **Turn and tilt** with the right mouse button. Turning stays on the table. Tilting leads out of the room: the land fills the screen, from straight above down to just over the ground, and one button leads back. The camera never goes through a mountain.
+  - **Lived in, after Grok's advice:** walls and roofs are worn and patched, paths are trodden where people would walk, wheels have left ruts, earth has gathered at the walls, woods grow in clumps, lamps are on, each landscape has its own sun, haze, clouds and things in the air.
+  - **What it costs:** the land of an order is worked out in the background in under a second. A picture takes 8 to 10 ms at 3440x1440 on an RTX 5060 Ti, as before.
 
 ---
 

@@ -10,14 +10,18 @@ import { WarSound } from './sound';
 import { Radio, type Spoken } from './voices';
 import { word } from './words';
 import { Retreat, Sharing, gap } from './share';
-import { battle, connectBattle, loadTerrain, stepBattle } from './table';
+import { battle, connectBattle, missionNow, onStage, stepBattle } from './table';
 
 const css = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(Math.min(1, v) ** 0.6 * 255)).join(' ')})`;
 export const SQUAD_CSS = Object.fromEntries(CREW.map((a) => [a.id, css(SQUAD_COLOURS[SHOT_COLOURS[a.kind]])]));
 
+/** What one turn of the whole land is in widths of the panel, and a quarter in heights */
+const TURN = 2 * Math.PI * 0.7;
+const TILT = Math.PI * 0.55;
+
 /**
- * The war room: every task is a base on the hologram of a land, every member
- * of the crew a squad of its own machines, and they fire while code gets
+ * The war room: an order is a mission against one fortress, every task of it a
+ * target there, and every member of the crew a squad of its own machines. They fire while code gets
  * written, faster when more of it comes. `volume` 0 is silent, `quiet`: something else is on top,
  * `loaded`: a local model is on the card, null when nobody can tell, `onGrab`: somebody
  * takes the land into the hand.
@@ -25,7 +29,8 @@ export const SQUAD_CSS = Object.fromEntries(CREW.map((a) => [a.id, css(SQUAD_COL
 export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: number; quiet: boolean; loaded: boolean | null; onGrab: () => void; onSelect: (task: number | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
-  const [away, setAway] = useState(false);
+  /** Whether the camera is on a part of the land, and whether it has left the room */
+  const [away, setAway] = useState<false | 'near' | 'field'>(false);
   /** Another program needs the card, and nobody is at this page */
   const [resting, setResting] = useState(false);
   const [state, setState] = useState<'loading' | 'ready' | string>('loading');
@@ -73,9 +78,11 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
     let renderer: WarRoomRenderer | null = null;
     let frame = 0;
     let stopped = false;
+    let unstage = () => {};
     const stop = (reason?: unknown) => {
       stopped = true;
       cancelAnimationFrame(frame);
+      unstage();
       renderer?.dispose();
       canvas.remove();
       if (reason) {
@@ -89,14 +96,15 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
     let wallAt = -9;
     let wallKey = '';
     let last = performance.now();
-    let wasAway = false;
+    let wasAway: false | 'near' | 'field' = false;
     let loading: string | null = null;
 
     const wallContent = (): WallTask | WallBoard => {
       const task = battle.tasks.get(battle.focus);
       if (!task) {
         const open = waitsForAnswer(current().orders);
-        return { kind: 'board', tasks: [...battle.tasks.values()], order: battle.planning ? 'plans' : open && (open.state === 'asks' ? 'asks' : 'plan') };
+        const only = battle.tasks.size === 1 ? [...battle.tasks.values()][0].title : undefined;
+        return { kind: 'board', title: missionNow()?.title ?? only, tasks: [...battle.tasks.values()], order: battle.planning ? 'plans' : open && (open.state === 'asks' ? 'asks' : 'plan') };
       }
       const view = current().tasks.find((t) => String(t.id) === task.id);
       return {
@@ -149,7 +157,7 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
         battle.calm = reduced.matches;
         stepBattle(now);
         pace.step(dt, renderer.canvas.width * renderer.canvas.height);
-        renderer.resize(w, h, window.devicePixelRatio || 1, quality(share, pace.pixels));
+        renderer.resize(w, h, window.devicePixelRatio || 1, quality(share, pace.pixels), battle.camera.out > 0);
         box.dataset.small = String(h < 420);
 
         // the wall screen: smoothly while code is written, otherwise once a second
@@ -176,22 +184,23 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
             if (el.textContent !== text) el.textContent = text;
           }
         }
-        if (battle.away !== wasAway) setAway((wasAway = battle.away));
+        const isAway = battle.outside ? 'field' : battle.away && 'near';
+        if (isAway !== wasAway) setAway((wasAway = isAway));
       } catch (e) {
         stop(e);
       }
     };
 
-    // ---------- the mouse: move the land by dragging, zoom with the wheel, click a fortress
-    let drag: { x: number; y: number; far: number } | null = null;
+    // ---------- the mouse: move the land by dragging, turn and tilt it with the right button, zoom with the wheel, click a target
+    let drag: { x: number; y: number; far: number; turns: boolean } | null = null;
     const where = (e: PointerEvent | WheelEvent) => {
       const r = box.getBoundingClientRect();
       return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height] as const;
     };
     const down = (e: PointerEvent) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.button !== 2) return;
       touched = performance.now();
-      drag = { x: e.clientX, y: e.clientY, far: 0 };
+      drag = { x: e.clientX, y: e.clientY, far: 0, turns: e.button === 2 };
       canvas.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
@@ -200,7 +209,10 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
         Object.assign(drag, { x: e.clientX, y: e.clientY, far: drag.far + Math.abs(dx) + Math.abs(dy) });
         touched = performance.now();
         if (drag.far >= 6) grab.current();
-        if (renderer?.ready) battle.panBy(...renderer.drag(battle, dx / box.clientWidth, dy / box.clientHeight));
+        if (!renderer?.ready) return;
+        const [u, v] = [dx / box.clientWidth, dy / box.clientHeight];
+        if (!drag.turns) battle.panBy(...renderer.drag(battle, u, v));
+        else if (drag.far >= 6) battle.turnBy(u * TURN, v * TILT);
         return;
       }
       if (!renderer?.ready) return;
@@ -209,7 +221,7 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
       canvas.style.cursor = battle.hovered >= 0 ? 'pointer' : renderer.overTable(x, y) ? 'grab' : '';
     };
     const up = (e: PointerEvent) => {
-      const clicked = drag && drag.far < 6;
+      const clicked = drag && drag.far < 6 && !drag.turns;
       drag = null;
       if (!clicked || !renderer?.ready) return;
       const slot = renderer.pick(battle, ...where(e));
@@ -226,6 +238,8 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
       grab.current();
       battle.zoomBy(Math.exp(-e.deltaY * 0.0012));
     };
+    // the right button turns the land, so the browser's menu stays away
+    const menu = (e: Event) => e.preventDefault();
     const lost = (e: Event) => {
       e.preventDefault();
       if (!stopped) stop('The graphics card stopped this picture.');
@@ -236,14 +250,15 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
     canvas.addEventListener('pointercancel', cancel);
     canvas.addEventListener('pointerleave', leave);
     canvas.addEventListener('wheel', wheel, { passive: false });
+    canvas.addEventListener('contextmenu', menu);
     canvas.addEventListener('webglcontextlost', lost);
 
-    Promise.all([loadTerrain(), document.fonts?.load('600 40px "JetBrains Mono"'), document.fonts?.load('700 40px "Orbitron"')])
-      .then(([{ land, things }]) => {
+    Promise.all([document.fonts?.load('600 40px "JetBrains Mono"'), document.fonts?.load('700 40px "Orbitron"')])
+      .then(() => {
         if (stopped) return;
-        renderer = new WarRoomRenderer(canvas);
-        renderer.setLand(land, things);
-        renderer.loadModels().catch(stop);
+        const one = (renderer = new WarRoomRenderer(canvas));
+        unstage = onStage((stage) => one.setStage(stage));
+        one.loadModels().catch(stop);
         if (import.meta.env.DEV) Object.assign(window, { __warRoom: { battle, renderer, wall, sharing } });
       })
       .catch(stop);
@@ -284,12 +299,12 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
         <button
           type="button"
           onClick={() => {
-            battle.lookAt(-1, true);
+            battle.toTable();
             onSelect(null);
           }}
           className="glass absolute right-4 top-14 cursor-pointer px-3 py-1.5 font-mono text-sm text-amber-200 hover:bg-black"
         >
-          {word('overview')}
+          {word(away === 'field' ? 'table' : 'overview')}
         </button>
       )}
     </div>

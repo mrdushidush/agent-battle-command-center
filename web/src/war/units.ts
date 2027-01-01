@@ -1,7 +1,6 @@
 /** Which model everybody and everything has. The models themselves come from Blender, see models.ts */
 import type { SquadKind } from './board';
-import { type Model, MODELS, type ModelName } from './models';
-import { MAX_LEVEL, clamp } from './land';
+import type { ModelName } from './models';
 
 export interface Crew {
   model: ModelName;
@@ -45,10 +44,3 @@ export const CREWS: Record<SquadKind, Crew> = {
   qa: { model: 'rockets', count: 4, size: 1, air: 0, part: 'aim', muzzle: [0.3, 1.1, 0.25], arms: ROCKETS, recoil: 0.001 },
   cto: { model: 'heli', count: 3, size: 1.15, air: 0.045, part: 'rotor', muzzle: [0.5, 0.2, 0.35], arms: { ...ROCKETS, burst: 2, gap: 0.25, bow: [0.005, 0.02] }, recoil: 0.0005 },
 };
-
-const level = (n: number) => clamp(Math.round(n), 1, MAX_LEVEL);
-export const baseModel = (n: number): Model => MODELS[`base${level(n)}` as ModelName];
-/** This base has guns that turn to whoever attacks it; on the others a radar goes round */
-export const hasGuns = (n: number) => level(n) === 2;
-/** Height of a level's base, in units of its size */
-export const fortHeight = (n: number) => baseModel(n).height;

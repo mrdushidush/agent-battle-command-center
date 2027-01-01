@@ -2,8 +2,7 @@
  * From the campaign to what stands on the war room's table.
  * Pure functions: the same input always gives the same board.
  */
-import { type TaskView, isOver, isRunning, isWon } from '../log/campaign';
-import { MAX_LEVEL, PEAK, PLACE_COUNT, SLOT_COUNT, slotLevel } from './land';
+import { type OrderView, type TaskView, isRunning, isWon } from '../log/campaign';
 
 /** What is happening to a task, as the war room shows it */
 export type Phase = 'waiting' | 'moving' | 'fighting' | 'testing' | 'paused' | 'help' | 'taken' | 'lost' | 'stopped';
@@ -13,7 +12,7 @@ export interface WarTask {
   id: string;
   title: string;
   level: number;
-  /** False: nobody rated it, and `level` is only a size for the fortress */
+  /** False: nobody rated it, and `level` is only a guess */
   rated: boolean;
   phase: Phase;
   agentId: string | null;
@@ -21,6 +20,7 @@ export interface WarTask {
   progress: number;
   startedAt: number | null;
   finishedAt: number | null;
+  createdAt: number;
 }
 
 export interface WarAgent {
@@ -40,7 +40,7 @@ export const CREW: readonly WarAgent[] = [
   { id: 'cto', name: 'CTO', kind: 'cto' },
 ];
 
-/** The size of a fortress whose task has no rating */
+/** The level of a task without a rating */
 const UNRATED = 3;
 
 const busy = (p: Phase) => p === 'moving' || p === 'fighting' || p === 'testing' || p === 'help';
@@ -88,61 +88,27 @@ export const warTask = (task: TaskView): WarTask => ({
   progress: progress(task),
   startedAt: task.startedAt,
   finishedAt: task.finishedAt,
+  createdAt: task.createdAt,
 });
 
-/**
- * The tasks that get a place on the land. There is room for 41: whatever is
- * being worked on, then what waits, then the newest results. What the operator
- * stopped or threw away is neither won nor lost, and has no base.
- */
-export function selectTasks(tasks: readonly TaskView[]): WarTask[] {
-  const rank = (t: TaskView) => (isOver(t) ? 2 : t.state === 'queued' ? 1 : 0);
-  return tasks
-    .filter((t) => taskPhase(t) !== 'stopped')
-    .sort((a, b) => rank(a) - rank(b) || (isOver(a) ? (b.finishedAt ?? 0) - (a.finishedAt ?? 0) : a.id - b.id))
-    .slice(0, PLACE_COUNT)
-    .map(warTask);
-}
+/** When something happened to it last */
+const touched = (t: TaskView) => t.finishedAt ?? t.startedAt ?? t.createdAt;
 
 /**
- * Gives every task a slot: easy ones at the foot, hard ones near the top, the
- * first level 10 task on the peak. A task that has a slot keeps it. New tasks
- * are laid out together, so that a harder one never ends up below an easier one.
+ * Whose mission is on the table: the order that is being watched again, or the one somebody looks
+ * at, or the one at work, or the last one. Null: there has never been an order.
  */
-export function assignSlots(tasks: readonly WarTask[], before: ReadonlyMap<string, number> = new Map()): Map<string, number> {
-  const slots = new Map<string, number>();
-  const taken = new Set<number>();
-  const put = (t: WarTask, slot: number) => {
-    slots.set(t.id, slot);
-    taken.add(slot);
-  };
-  for (const t of tasks) {
-    const slot = before.get(t.id);
-    if (slot !== undefined && !taken.has(slot)) put(t, slot);
-  }
-  let fresh = tasks.filter((t) => !slots.has(t.id));
-  const hardest = fresh.find((t) => t.level === MAX_LEVEL);
-  if (hardest && !taken.has(PEAK)) put(hardest, PEAK);
-  const free = Array.from({ length: SLOT_COUNT }, (_, i) => i).filter((i) => !taken.has(i));
-  fresh = fresh.filter((t) => !slots.has(t.id));
-  // the peak takes a lesser task only when everything else is full
-  if (fresh.length > free.length && !taken.has(PEAK)) free.push(PEAK);
-  fresh = fresh.slice(0, free.length).sort((a, b) => a.level - b.level);
-
-  // The cheapest way to put the tasks, in order, on the free slots, in order.
-  // best[i][j]: the first i tasks on the first j slots
-  const best = [new Array<number>(free.length + 1).fill(0)];
-  for (let i = 1; i <= fresh.length; i++) {
-    const row = new Array<number>(free.length + 1).fill(Infinity);
-    for (let j = i; j <= free.length; j++) {
-      const wrongLevel = Math.abs(slotLevel(free[j - 1]) - fresh[i - 1].level);
-      row[j] = Math.min(row[j - 1], best[i - 1][j - 1] + wrongLevel * SLOT_COUNT + j / free.length);
-    }
-    best.push(row);
-  }
-  for (let i = fresh.length, j = free.length; i > 0; j--) {
-    if (best[i][j] === best[i][j - 1]) continue;
-    put(fresh[--i], free[j - 1]);
-  }
-  return slots;
+export function orderOnTable(tasks: readonly TaskView[], orders: readonly OrderView[], looked: number | null, watched: number | null): number | null {
+  if (watched !== null) return watched;
+  const task = tasks.find((t) => t.id === looked) ?? tasks.find(isRunning);
+  if (task) return task.order;
+  const planning = orders.find((o) => o.state === 'planning');
+  if (planning) return planning.id;
+  let [last, when]: [number | null, number] = [null, -Infinity];
+  for (const t of tasks) if (touched(t) >= when) [last, when] = [t.order, touched(t)];
+  for (const o of orders) if ((o.startedAt ?? 0) >= when) [last, when] = [o.id, o.startedAt ?? 0];
+  return last;
 }
+
+/** The targets of a mission. What the operator stopped or threw away is neither won nor lost, and is no target. */
+export const selectTasks = (tasks: readonly TaskView[], order: number | null): WarTask[] => tasks.filter((t) => t.order === order && taskPhase(t) !== 'stopped').map(warTask);

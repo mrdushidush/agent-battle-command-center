@@ -1,4 +1,5 @@
-import { LAND_STRIDE, type LandMesh, ROAD_LENGTH, road } from './land';
+import { LAND_STRIDE, type LandMesh } from './land';
+import { UNIT } from './theatre';
 
 /** Lines of equal height, seen from above. Four numbers per piece: x, y, x, y */
 export interface Contours {
@@ -7,16 +8,20 @@ export interface Contours {
   major: Float32Array;
 }
 
-/** The same steps as on the hologram */
-const LINES = 1 / 0.0055;
+/** From one line to the next */
+const STEP = 0.8 * UNIT;
+/** The small map ends here */
+export const MAP_EDGE = 0.64;
 
 export function buildContours({ vertices, indices }: LandMesh): Contours {
   const out: [number[], number[]] = [[], []];
-  const height = (i: number) => vertices[i * LAND_STRIDE + 2] * LINES;
+  const height = (i: number) => vertices[i * LAND_STRIDE + 2] / STEP;
   for (let t = 0; t < indices.length; t += 3) {
     const corners = [indices[t], indices[t + 1], indices[t + 2]];
+    const first = corners[0] * LAND_STRIDE;
+    if (Math.abs(vertices[first]) > MAP_EDGE || Math.abs(vertices[first + 1]) > MAP_EDGE) continue;
     const heights = corners.map(height);
-    const low = Math.max(1, Math.ceil(Math.min(...heights)));
+    const low = Math.ceil(Math.min(...heights));
     const high = Math.floor(Math.max(...heights));
     for (let level = low; level <= high; level++) {
       const ends: number[] = [];
@@ -36,15 +41,4 @@ export function buildContours({ vertices, indices }: LandMesh): Contours {
     }
   }
   return { minor: new Float32Array(out[0]), major: new Float32Array(out[1]) };
-}
-
-/** The road as a line of points: x, y */
-export function roadLine(points = 500): Float32Array {
-  const out = new Float32Array(points * 2);
-  for (let i = 0; i < points; i++) {
-    const p = road((i / (points - 1)) * ROAD_LENGTH);
-    out[i * 2] = p[0];
-    out[i * 2 + 1] = p[1];
-  }
-  return out;
 }

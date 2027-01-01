@@ -3,7 +3,6 @@ import { type TaskView, editedCode, writtenFile, isReady, isRunning, newCampaign
 import type { Event, Logged } from '../src/log/events';
 import { reader } from '../src/log/follow';
 import { type Phase, selectTasks, taskPhase, warTask, workerOf } from '../src/war/board';
-import { PLACE_COUNT } from '../src/war/land';
 import realRun from './real-run.json';
 
 const run = realRun as unknown as Logged[];
@@ -125,12 +124,16 @@ describe('what becomes of a task', () => {
 });
 
 describe('the board', () => {
-  it('has the work first, then what waits, then the newest results', () => {
+  it('has the targets of one order, without what was thrown away', () => {
     const base = fold(log(created)).tasks[0];
-    const old = Array.from({ length: 60 }, (_, i): TaskView => ({ ...base, id: i + 10, state: 'accomplished', finishedAt: 1000 * i }));
-    const chosen = selectTasks([...old, { ...base, id: 1 }, { ...base, id: 2, state: 'engaged' }]);
-    expect(chosen).toHaveLength(PLACE_COUNT);
-    expect(chosen.slice(0, 3).map((t) => t.id)).toEqual(['2', '1', '69']);
+    const all: TaskView[] = [
+      { ...base, id: 1, order: 7, state: 'accomplished' },
+      { ...base, id: 2, order: 8, state: 'engaged' },
+      { ...base, id: 3, order: 7, state: 'queued' },
+      { ...base, id: 4, order: 7, state: 'aborted' },
+    ];
+    expect(selectTasks(all, 7).map((t) => t.id)).toEqual(['1', '3']);
+    expect(selectTasks(all, null)).toEqual([]);
     expect(isRunning({ ...base, state: 'engaged' })).toBe(true);
   });
 });
