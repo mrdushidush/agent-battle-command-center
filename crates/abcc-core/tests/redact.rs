@@ -353,3 +353,16 @@ fn the_default_scrubber_still_carries_the_shapes() {
     assert!(scrub.touched(), "an unconfigured Secrets scrubbed nothing");
     assert_eq!(Secrets::default().literals(), 0);
 }
+
+/// What goes on the log is shortened after the scrub. The other way round, half
+/// of a key that sits on the cut would stay.
+#[test]
+fn a_key_on_the_cut_is_gone_before_the_text_is_shortened() {
+    let key = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+    let text = format!("{}\n{key}\n", "a = 1\n".repeat(20));
+    let cut = Secrets::default().scrub(text).text.cut(130);
+    assert!(!cut.as_str().contains("sk-abc"), "{cut}");
+    assert!(cut.as_str().chars().count() <= 130);
+    let short = Secrets::default().scrub("für").text.cut(2);
+    assert_eq!(short.as_str(), "fü");
+}

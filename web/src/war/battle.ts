@@ -86,6 +86,7 @@ export class Battle {
     Object.assign(this, { rays: [], waves: [], coming: [], started: false });
     this.shots.length = 0;
     this.light.alarm = 0;
+    for (const squad of this.squads.values()) Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99 });
   }
 
   /** Takes over the newest state of the app */

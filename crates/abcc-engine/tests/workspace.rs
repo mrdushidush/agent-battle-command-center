@@ -582,6 +582,11 @@ fn the_loop_drives_this_workspace_and_the_write_lands_on_disk() {
             "edit_file",
             r#"{"path":"src/new.rs","old_text":"fn other()","new_text":"fn two()"}"#,
         ),
+        Script::calls(
+            "t3",
+            "apply_patch",
+            r#"{"diff":"--- a/src/new.rs\n+++ b/src/new.rs\n@@ -1 +1,2 @@\n-fn main() {}\n+// the start\n+fn main() {}\n"}"#,
+        ),
         Script::says("written"),
     ]);
     let (mut control, _handle) = ControlPoint::new();
@@ -600,14 +605,14 @@ fn the_loop_drives_this_workspace_and_the_write_lands_on_disk() {
     match &ended {
         PhaseEnded::Answered { text, report } => {
             assert_eq!(text, "written");
-            assert_eq!(report.tool_calls, 2);
+            assert_eq!(report.tool_calls, 3);
             assert_eq!(report.denials, 0);
         }
         other => panic!("expected an answer, got {other:?}"),
     }
     assert_eq!(
         fs::read_to_string(dir.path().join("src/new.rs")).expect("read"),
-        "fn main() {}\n"
+        "// the start\nfn main() {}\n"
     );
     let ended_calls: Vec<_> = log
         .iter()
@@ -629,7 +634,8 @@ fn the_loop_drives_this_workspace_and_the_write_lands_on_disk() {
         ended_calls,
         [
             ("write_file", true, Some("fn main() {}\n")),
-            ("edit_file", false, None)
+            ("edit_file", false, None),
+            ("apply_patch", true, Some("// the start\nfn main() {}\n")),
         ]
     );
 }

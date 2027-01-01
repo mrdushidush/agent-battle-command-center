@@ -75,6 +75,16 @@ impl Scrubbed {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The first `most` characters. Shorten here and not before the scrub: half
+    /// a key no longer looks like a key, and stays.
+    #[must_use]
+    pub fn cut(mut self, most: usize) -> Self {
+        if let Some((at, _)) = self.0.char_indices().nth(most) {
+            self.0.truncate(at);
+        }
+        self
+    }
 }
 
 impl fmt::Display for Scrubbed {

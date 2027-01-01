@@ -1066,7 +1066,7 @@ impl<'a> TurnLoop<'a> {
                         wrote: (result.unmeasured.is_none())
                             .then(|| written(spec.name, &call.arguments))
                             .flatten()
-                            .map(|code| self.secrets.scrub(code).text),
+                            .map(|code| self.secrets.scrub(code).text.cut(MOST_WRITTEN)),
                     });
                     body.append(Message::tool_result(&call.id, shown));
                 }
@@ -1438,14 +1438,24 @@ fn seed_for(attempt: AttemptId, posting: Posting, round: u32) -> u32 {
 /// The most of one piece of code that goes on the log.
 const MOST_WRITTEN: usize = 12_000;
 
-/// The code in the arguments of a call that writes a file.
+/// The code in the arguments of a call that writes a file. Of a patch, the lines
+/// that it puts in.
 fn written(tool: &str, arguments: &str) -> Option<String> {
     let field = match tool {
         "edit_file" => "new_text",
         "write_file" => "content",
+        "apply_patch" => "diff",
         _ => return None,
     };
     let given: serde_json::Value = serde_json::from_str(arguments).ok()?;
-    let code = given.get(field)?.as_str()?;
-    (!code.trim().is_empty()).then(|| code.chars().take(MOST_WRITTEN).collect())
+    let text = given.get(field)?.as_str()?;
+    let code = if tool == "apply_patch" {
+        text.lines()
+            .filter(|line| !line.starts_with("+++"))
+            .filter_map(|line| line.strip_prefix('+'))
+            .fold(String::new(), |all, line| all + line + "\n")
+    } else {
+        text.to_owned()
+    };
+    (!code.trim().is_empty()).then_some(code)
 }

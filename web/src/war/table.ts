@@ -20,12 +20,11 @@ export function isModelBusy(): boolean {
 }
 
 /** Code from the past is on the wall at once; only new code is fired letter by letter */
-function write({ task, file, text }: Written) {
+function write({ task, file, text }: Written, old: boolean) {
   battle.write(String(task), file, text);
   const script = battle.scripts.get(String(task));
-  const { live, tasks } = current();
-  const view = tasks.find((t) => t.id === task);
-  if (script && (!live || !view || isOver(view))) script.fired = script.text.length;
+  const view = current().tasks.find((t) => t.id === task);
+  if (script && (old || !view || isOver(view))) script.fired = script.text.length;
 }
 
 let users = 0;

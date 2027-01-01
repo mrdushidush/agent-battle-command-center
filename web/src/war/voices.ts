@@ -99,8 +99,9 @@ export function callFor(event: Event): Call | null {
 const MATTERS: readonly Cue[] = ['won', 'lost', 'stuck'];
 /** The same thing is not said again for so many seconds */
 const AGAIN = 25;
-/** Whoever did not get a word in for so many seconds lets it be: it is old news */
+/** Whoever did not get a word in for so many seconds lets it be: it is old news. A win can wait for longer. */
 const STALE = 5;
+const STALE_BUT_MATTERS = 20;
 
 export interface Spoken {
   who: SquadKind;
@@ -133,6 +134,12 @@ export class Radio {
     void this.next();
   }
 
+  /** The page jumps to another moment: what was to be said belongs to the one before */
+  forget() {
+    this.waiting = null;
+    this.last.clear();
+  }
+
   private async next() {
     if (this.speaking || !this.waiting) return;
     const { who, cue, at } = this.waiting;
@@ -140,7 +147,7 @@ export class Radio {
     const key = `${VOICE[who]} ${cue}`;
     const before = this.last.get(key);
     const now = this.now();
-    if (now - at > STALE || (before && now - before.at < AGAIN && !MATTERS.includes(cue))) return;
+    if (now - at > (MATTERS.includes(cue) ? STALE_BUT_MATTERS : STALE) || (before && now - before.at < AGAIN && !MATTERS.includes(cue))) return;
     const lines = LINES[VOICE[who]][cue];
     // any of them but the one from last time
     let line = Math.floor(this.random() * (before ? lines.length - 1 : lines.length));

@@ -67,6 +67,27 @@ describe('the radio', () => {
     expect(said.at(-1)?.words).toBe('Mission complete');
   });
 
+  it('waits longer for a win than for anything else', async () => {
+    const { it: r, said, clock, end } = radio();
+    r.hear([starts]);
+    r.hear([won]);
+    clock.now += 9;
+    await end();
+    expect(said.at(-1)?.words).toBe('Mission complete');
+  });
+
+  it('carries nothing over when the page jumps to another moment', async () => {
+    const { it: r, said, end } = radio();
+    r.hear([starts]);
+    r.hear([won]);
+    r.forget();
+    await end();
+    expect(said.length).toBe(1);
+    // the same words would be old news, had it not forgotten
+    r.hear([starts]);
+    expect(said.length).toBe(2);
+  });
+
   it('says no old news, and nothing twice in a row', async () => {
     const { it: r, said, clock, end } = radio();
     r.hear([starts]);

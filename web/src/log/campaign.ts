@@ -146,11 +146,11 @@ export const isWon = (t: TaskView) => t.state === 'accomplished' || (t.state ===
 
 const EDIT = /^edited (.+?): .*\nlines \d+-\d+ now read:\n/;
 
-/** What a tool that writes files says when it worked: "edited a.rs: …", "created a.rs (…" */
-const WROTE = /^(?:edited|created|replaced) (.+?)(?:: | \(\d)/;
+/** What a tool that writes files says when it worked: "edited a.rs: …", "created a.rs (…", "applied 2 hunks to 1 file: a.rs (2)" */
+const WROTE = /^(?:edited|created|replaced|applied \d+ hunks? to \d+ files?:) (.+?)(?:: | \(\d)/;
 
 /** The file a tool call wrote, or nothing */
-export const writtenFile = (tool: string, output = '') => (/^(edit|write)_file$/.test(tool) && WROTE.exec(output)?.[1]) || '';
+export const writtenFile = (tool: string, output = '') => (/^(edit_file|write_file|apply_patch)$/.test(tool) && WROTE.exec(output)?.[1]) || '';
 
 /** The lines an edit left behind. The tool answers with them, so they are what is really in the file. */
 export function editedCode(tool: string, output = ''): { file: string; text: string } | null {

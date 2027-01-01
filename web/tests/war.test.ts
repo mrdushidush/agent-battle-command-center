@@ -183,6 +183,19 @@ describe('the battle', () => {
     expect(battle.places[slot].lost).toBeLessThan(0.1);
   });
 
+  it('puts the squad back in front of the fortress when a replay jumps back', () => {
+    attack();
+    run(6);
+    const squad = battle.squads.get('coder-01')!;
+    const front = squad.to;
+    attack({ phase: 'lost' });
+    run(2);
+    expect(squad.s).toBeLessThan(front);
+    battle.cut();
+    attack();
+    expect([squad.s, squad.to]).toEqual([front, front]);
+  });
+
   it('shows old results without a fanfare', () => {
     const fresh = new Battle();
     const heard = vi.fn();

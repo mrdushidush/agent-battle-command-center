@@ -44,6 +44,7 @@ export interface Past {
   tries: number;
   tasks: number;
   end: 'won' | 'lost' | 'stopped' | 'open';
+  /** All of it is on the branch */
   accepted: boolean;
 }
 
@@ -145,7 +146,7 @@ export function statistics(log: readonly Logged[]): Statistics {
         tasks: (before?.tasks ?? 0) + 1,
         // an order is as good as the worst of its tasks
         end: before && rank[before.end] > rank[how] ? before.end : how,
-        accepted: (before?.accepted ?? false) || task.landed !== '',
+        accepted: (before?.accepted ?? true) && task.landed !== '',
       });
     }
     if (!isOver(task)) continue;

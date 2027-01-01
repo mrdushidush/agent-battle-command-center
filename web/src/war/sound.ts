@@ -11,6 +11,9 @@ export class WarSound {
   private volume = 0;
   private last = { fire: 0, hit: 0 };
   private readonly voices = new Map<string, AudioBuffer>();
+  private speaking: AudioBufferSourceNode | null = null;
+  /** Counts the silences, for a voice that is still on its way */
+  private hushed = 0;
 
   /** 0 is silent */
   set(volume: number) {
@@ -61,10 +64,18 @@ export class WarSound {
     }
   }
 
+  /** Ends the voice that speaks. Its `voice` is done then. */
+  hush() {
+    this.hushed++;
+    this.speaking?.stop();
+    this.speaking = null;
+  }
+
   /** Plays a voice, and is done when it is over. With the sound off it is over at once. */
   async voice(file: string, onStart: () => void): Promise<void> {
     const a = this.wake();
     if (!a) return;
+    const { hushed } = this;
     let sound = this.voices.get(file);
     if (!sound) {
       const answer = await fetch(file);
@@ -72,8 +83,8 @@ export class WarSound {
       sound = await a.decodeAudioData(await answer.arrayBuffer());
       this.voices.set(file, sound);
     }
-    // switched off, or closed, while it was on its way
-    if (!this.volume || a !== this.context) return;
+    // switched off, closed, or not wanted any more, while it was on its way
+    if (!this.volume || a !== this.context || hushed !== this.hushed) return;
     const source = a.createBufferSource();
     const gain = a.createGain();
     source.buffer = sound;
@@ -81,6 +92,7 @@ export class WarSound {
     source.connect(gain).connect(this.out!);
     const over = new Promise((done) => (source.onended = done));
     source.start();
+    this.speaking = source;
     onStart();
     // a closed context never says that it is over
     await Promise.race([over, new Promise((done) => setTimeout(done, sound.duration * 1000 + 500))]);

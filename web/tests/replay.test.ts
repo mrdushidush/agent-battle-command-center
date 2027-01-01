@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Event, Logged } from '../src/log/events';
 import { LONGEST_WAIT, clockAt, comeBy, runOf } from '../src/log/replay';
 import { median, statistics } from '../src/log/statistics';
-import { changeReplay, current, onCut, onNews, seek, stopWatching, takeAll, watch } from '../src/log/store';
+import { changeReplay, current, onCut, onNews, onWritten, seek, stopWatching, takeAll, watch } from '../src/log/store';
 import realRun from './real-run.json';
 
 const run = realRun as unknown as Logged[];
@@ -24,23 +24,24 @@ const order = log(
   [601, { kind: 'attempt_started', task: 5 }],
   [602, { kind: 'model_call_started', attempt: 9, model: 'qwen' }],
   [612, { kind: 'model_call_ended', attempt: 9, finish: { finish: 'stop' }, usage: { prompt_tokens: 50, completion_tokens: 400 }, ttfb_ms: 2000, elapsed_ms: 10_000 }],
+  [615, { kind: 'tool_call_ended', attempt: 9, tool: 'write_file', exit: null, output: 'created a.rs (9 bytes, 1 lines)', wrote: 'fn a() {}' }],
   [621, { kind: 'attempt_ended', task: 5, attempt: 9, outcome: { outcome: 'success' } }],
   [621, to(5, 'accomplished')],
   [622, { kind: 'attempt_started', task: 7 }],
-  [632, { kind: 'attempt_ended', task: 7, attempt: 14, outcome: { outcome: 'success' } }],
+  [632, { kind: 'attempt_ended', task: 7, attempt: 15, outcome: { outcome: 'success' } }],
   [632, to(7, 'accomplished')],
-  [633, { kind: 'review_asked', mission: 1, task: 7, attempt: 14, by: 'Grok', files: [], bytes: 9 }],
-  [723, { kind: 'review_made', mission: 1, task: 7, attempt: 14, by: 'Grok', verdict: 'no', findings: [{ place: '', problem: '', shows: '', serious: true }], spent }],
+  [633, { kind: 'review_asked', mission: 1, task: 7, attempt: 15, by: 'Grok', files: [], bytes: 9 }],
+  [723, { kind: 'review_made', mission: 1, task: 7, attempt: 15, by: 'Grok', verdict: 'no', findings: [{ place: '', problem: '', shows: '', serious: true }], spent }],
   [723, { kind: 'sent_back', task: 7, by: 'Grok', points: '' }],
   [724, { kind: 'attempt_started', task: 7 }],
-  [744, { kind: 'attempt_ended', task: 7, attempt: 20, outcome: { outcome: 'refused' } }],
+  [744, { kind: 'attempt_ended', task: 7, attempt: 21, outcome: { outcome: 'refused' } }],
   [744, to(7, 'failed')],
   [9000, { kind: 'change_landed', task: 5, change: 'abc' }],
 );
 
 it('cuts the waits, and nothing else', () => {
   const whole = runOf(order, 1)!;
-  expect([whole.title, whole.from, whole.to]).toEqual(['Two files', 8, 21]);
+  expect([whole.title, whole.from, whole.to]).toEqual(['Two files', 8, 22]);
   // the ten seconds of the model are four here
   expect(whole.moments.slice(0, 3)).toEqual([0, 1000, 1000 + LONGEST_WAIT]);
   expect(comeBy(whole, 0)).toBe(1);
@@ -68,7 +69,7 @@ it('counts what the log says', () => {
   // ten seconds, of which it took two to begin
   expect(all.models).toEqual([{ name: 'qwen', won: 1, lost: 0, stopped: 0, atOnce: 1, times: [20_000], written: 400, writing: 8000 }]);
   expect(all.reviewers).toEqual([{ name: 'Grok', read: 1, clean: 0, sentBack: 1, failed: 0, ms: 90_000, tokens: 1200, microDollars: 20_000 }]);
-  expect(all.orders).toEqual([{ id: 1, title: 'Two files', endedAt: 744_000, worked: 50_000, tries: 3, tasks: 2, end: 'lost', accepted: true }]);
+  expect(all.orders).toEqual([{ id: 1, title: 'Two files', endedAt: 744_000, worked: 50_000, tries: 3, tasks: 2, end: 'lost', accepted: false }]);
   expect([median([]), median([3, 1, 2]), median([1, 2, 3, 4])]).toEqual([null, 2, 2.5]);
 });
 
@@ -85,7 +86,15 @@ it('shows an order again, and comes back to the present', () => {
   vi.stubGlobal('window', globalThis);
   const heard: string[] = [];
   let cuts = 0;
-  const stops = [onNews((news) => heard.push(...news.map((n) => n.event.kind))), onCut(() => cuts++)];
+  let code: string[] = [];
+  const stops = [
+    onNews((news) => heard.push(...news.map((n) => n.event.kind))),
+    onCut(() => {
+      cuts++;
+      code = [];
+    }),
+    onWritten((w, old) => code.push(`${w.file} ${old}`)),
+  ];
   takeAll(order);
   const states = () => current().tasks.map((t) => t.state);
   expect(states()).toEqual(['accomplished', 'failed']);
@@ -98,7 +107,7 @@ it('shows an order again, and comes back to the present', () => {
   expect(heard).toEqual(['model_call_started']);
 
   // what happens meanwhile is for later
-  takeAll([{ seq: 24, at_ms: 9_001_000, event: { kind: 'task_created', mission: 1, title: 'c', prompt: 'c' } }]);
+  takeAll([{ seq: 25, at_ms: 9_001_000, event: { kind: 'task_created', mission: 1, title: 'c', prompt: 'c' } }]);
   expect(heard).toEqual(['model_call_started']);
   expect(states()).toEqual(['queued', 'queued']);
 
@@ -107,8 +116,11 @@ it('shows an order again, and comes back to the present', () => {
   vi.advanceTimersByTime(5000);
   expect(states()).toEqual(['accomplished', 'failed']);
   expect(current().tasks[0].landed).toBe('');
+  expect(code).toEqual(['a.rs true']);
   const before = cuts;
   stopWatching();
   expect([current().replaying, states(), cuts]).toEqual([false, ['accomplished', 'failed', 'queued'], before + 1]);
+  // the wall is empty after the cut, so the code comes once more
+  expect(code).toEqual(['a.rs true']);
   stops.forEach((stop) => stop());
 });

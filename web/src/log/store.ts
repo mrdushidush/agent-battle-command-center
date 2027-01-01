@@ -75,7 +75,9 @@ const replay = store<Replay | null>(null);
 let past: { run: Run; campaign: Campaign; come: number; timer: number } | null = null;
 /** Apart from the page: words come ten times a second, and only the feed shows them */
 const voice = store<Voice>(SILENT);
-const writers = new Set<(w: Written) => void>();
+const writers = new Set<(w: Written, old: boolean) => void>();
+/** The last code of each task as things are, for the way back from a replay */
+const codes = new Map<number, Written>();
 const reporters = new Set<(news: readonly Logged[]) => void>();
 const cutters = new Set<() => void>();
 /** The calls of this turn as the model wrote them, how many of them have begun, and the tool that runs */
@@ -102,9 +104,10 @@ function fold(into: Campaign, events: readonly Logged[]) {
   return [...code.values()];
 }
 
-const report = (events: readonly Logged[], code: readonly Written[]) => {
-  for (const written of code) for (const tell of writers) tell(written);
-  for (const tell of reporters) tell(events);
+/** old: this was there before the page looked, so it is no news and nobody fires it */
+const report = (events: readonly Logged[], code: readonly Written[], old = false) => {
+  for (const written of code) for (const tell of writers) tell(written, old);
+  if (!old) for (const tell of reporters) tell(events);
 };
 
 export function takeAll(events: readonly Logged[]) {
@@ -112,6 +115,7 @@ export function takeAll(events: readonly Logged[]) {
   const fresh = events.filter((e) => e.seq > campaign.seq);
   log.push(...fresh);
   const code = fold(campaign, fresh);
+  for (const written of code) codes.set(written.task, written);
   for (const event of fresh) {
     const { kind } = event.event;
     if (kind === 'model_call_ended') begun = 0;
@@ -123,7 +127,7 @@ export function takeAll(events: readonly Logged[]) {
   voice.set({ ...voice.get(), doing: doing() });
   publish(board(campaign));
   // who watches the past hears of the present when they come back to it
-  if (!past) report(real.live ? fresh : [], code);
+  if (!past) report(fresh, code, !real.live);
 }
 
 // ---------- watching an order again
@@ -141,7 +145,7 @@ export function seek(at: number) {
   for (const tell of cutters) tell();
   replay.set({ ...now, at, clock: clockAt(log, run, at) });
   publish({});
-  report([], code);
+  report([], code, true);
 }
 
 function step() {
@@ -187,6 +191,7 @@ export function stopWatching() {
   replay.set(null);
   for (const tell of cutters) tell();
   publish({});
+  report([], [...codes.values()], true);
 }
 
 /** Puts pieces after each other; words of one kind become one piece */
@@ -215,6 +220,7 @@ export const hear: Listener['now'] = (news) => {
 export function connect(): () => void {
   stopWatching();
   campaign = newCampaign();
+  codes.clear();
   log = [];
   calls = [];
   begun = 0;
@@ -262,8 +268,8 @@ export function onNews(tell: (news: readonly Logged[]) => void) {
   return () => void reporters.delete(tell);
 }
 
-/** Hears about code the moment it is written */
-export function onWritten(tell: (w: Written) => void) {
+/** Hears about code the moment it is written, and of old code when the page comes to it */
+export function onWritten(tell: (w: Written, old: boolean) => void) {
   writers.add(tell);
   return () => void writers.delete(tell);
 }

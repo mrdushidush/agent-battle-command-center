@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { clock, current, onNews, useCampaign } from '../log/store';
+import { clock, current, onCut, onNews, useCampaign } from '../log/store';
 import { CREW, type WarTask, isActive, warTask } from './board';
 import { SHOT_COLOURS } from './battle';
 import { QUALITY, SQUAD_COLOURS, WarRoomRenderer } from './renderer';
@@ -42,9 +42,15 @@ export function WarRoom({ volume, onSelect }: { volume: number; onSelect: (task:
       await sound.voice(line.file, () => setSpoken(line));
       setSpoken(null);
     });
-    const stop = onNews((news) => radio.hear(news));
+    const stops = [
+      onNews((news) => radio.hear(news)),
+      onCut(() => {
+        radio.forget();
+        sound.hush();
+      }),
+    ];
     return () => {
-      stop();
+      stops.forEach((stop) => stop());
       battle.onEvent = null;
       sound.close();
     };
