@@ -1491,6 +1491,29 @@ fn an_order_can_go_to_the_crew_as_it_is() {
     assert!(!brain.was_told("the planning unit"));
 }
 
+/// Nobody waits beside a model that is being loaded to give the order after it.
+#[test]
+fn an_order_that_comes_while_a_model_is_being_loaded_begins_after_it() {
+    let (brain, base) = Brain::studio(&[], Mood::Idles);
+    let page = Page::with(&base, None);
+    let give = |text: &str| json!({"order": "give", "text": text, "plan": false});
+    page.do_press(&json!({"order": "load", "model": MODEL}));
+    page.do_press(&give("add a line"));
+    assert!(brain.asked().is_empty());
+    wait("the crew", || brain.was_told("add a line").then_some(()));
+    assert_eq!(page.over(), None);
+    assert_eq!(brain.held(), [MODEL]);
+    assert_eq!(brain.most.load(Ordering::SeqCst), 1);
+
+    // It could not be loaded: the order stays, and the reason is what is said.
+    page.do_press(&json!({"order": "load", "model": "too-big"}));
+    page.do_press(&give("add another line"));
+    let trouble = page.loaded().expect("a reason");
+    assert!(trouble.contains("not enough memory"), "{trouble}");
+    thread::sleep(Duration::from_millis(300));
+    assert!(!brain.was_told("add another line"));
+}
+
 /// Planning waits for the task that runs, and not for all of those behind it.
 #[test]
 fn an_order_is_planned_before_the_tasks_that_wait() {

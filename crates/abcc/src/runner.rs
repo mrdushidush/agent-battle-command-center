@@ -69,7 +69,8 @@ enum Doing {
 #[derive(Default)]
 pub(crate) struct Now {
     doing: Doing,
-    /// Start was pressed while a run was coming down, so it goes on after it.
+    /// There is work for after this: Start was pressed while a run was coming
+    /// down, or an order came while a model was being loaded.
     again: bool,
     /// The operator stopped the crew. It starts when they say so and not before.
     pub(crate) rests: bool,
@@ -120,7 +121,7 @@ impl Runner {
     pub(crate) fn start_unless_it_rests(&self) {
         let now = locked(&self.0.now);
         if !now.rests {
-            let _ = self.start_with(now);
+            self.start_after_loading(now);
         }
     }
 
@@ -158,9 +159,19 @@ impl Runner {
 
     /// Start, for something that is on the log by now. If nothing can run at the
     /// moment it waits there, and Start says why: an error here would read as if
-    /// the order had not been taken, and it would be given a second time.
+    /// the order had not been taken, and it would be given a second time. A model
+    /// that is still being loaded is no reason to press it: the crew sets off as
+    /// soon as the model is there.
     pub(crate) fn start_soon(&self) {
-        let _ = self.start();
+        self.start_after_loading(locked(&self.0.now));
+    }
+
+    fn start_after_loading(&self, mut now: MutexGuard<'_, Now>) {
+        if now.doing == Doing::Loading {
+            now.again = true;
+            return;
+        }
+        let _ = self.start_with(now);
     }
 
     /// Loads a model as the only one. It takes a while, so this only begins it,
@@ -173,6 +184,7 @@ impl Runner {
             lock: Some(inner.free(&now)?),
         };
         now.doing = Doing::Loading;
+        now.again = false;
         inner.chosen.store(true, Ordering::Relaxed);
         inner.live.status(Status {
             loading: Some(model.clone()),
@@ -181,7 +193,12 @@ impl Runner {
         thread::spawn(move || {
             let inner = Arc::clone(&over.inner);
             let trouble = models::load(&inner.server(), &model).err();
-            over.end(&mut locked(&inner.now), trouble.map(|e| in_words(&e)));
+            let mut now = locked(&inner.now);
+            let waits = std::mem::take(&mut now.again) && trouble.is_none();
+            over.end(&mut now, trouble.map(|e| in_words(&e)));
+            if waits {
+                let _ = Runner::of(&inner).start_with(now);
+            }
         });
         Ok(())
     }

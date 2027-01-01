@@ -86,6 +86,7 @@ All major changes are written down here, the newest version first.
   - *A stuck task* says in one plain sentence what went wrong and has three buttons: **Try again** (new: it works whatever the number of tries was), **Tell it what to do**, **Remove**.
   - *Steering:* after a redirect QA hears the new words too; before, it held the work against the old task. An attempt that goes on after a pause or a redirect takes the scout's report from before, as long as the tree is still the same, which saves 10 to 20 seconds. The page keeps the task open after Pause and Stop, and does not count an interruption as a new try.
   - *Commands:* a question before a command says in words what the command does. A no counts for the same command and for every part of it, until the operator says something new about the task.
+  - *Loading:* an order that comes while a model is still being loaded begins by itself once the model is there. Before, it waited without a word. Found in the live test.
   - *Plans:* how many tasks there are is the operator's word. If the plan has another number, it says why.
   - Grok read the change and found four things: three were real and are fixed.
 
