@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Battle, SHOT_COLOURS, TANK_SCALE } from '../src/war/battle';
+import { Battle, SHIELD, SHOT_COLOURS, SHOT_STRIDE, TANK_SCALE, meets } from '../src/war/battle';
 import { type WarAgent, type WarTask, assignSlots } from '../src/war/board';
 import { buildContours } from '../src/war/contours';
 import { CORNER_BYTES, MODELS } from '../src/war/models';
 import { Pace } from '../src/war/pace';
 import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from '../src/war/territory';
 import { DEPTH, LAND_EDGE, LAND_STRIDE, PEAK, PLACE_COUNT, ROAD_LENGTH, SLOT_COUNT, TREE_STRIDE, buildLand, buildTrees, fortSize, heightAt, road, slotLevel, spots } from '../src/war/land';
-import { CREWS, baseModel } from '../src/war/units';
+import { CREWS, SHOT, baseModel } from '../src/war/units';
 import { clockText } from '../src/war/wallScreen';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
@@ -206,42 +206,83 @@ describe('the battle', () => {
     expect(Math.abs(battle.squads.get('coder-01')!.s - (spots[slot].s - 0.125 * TANK_SCALE))).toBeLessThan(0.02);
   });
 
-  it('fires every letter of the code, and nothing but the code', () => {
-    attack();
-    run(6);
+  /** What is fired in the next seconds: what it is, whose, and how far from the middle of the base it ends */
+  const fired = (seconds: number) => {
     battle.shots.length = 0;
-    battle.write('a', 'a.py', 'x = [1,\n\t2]');
-    vi.spyOn(Math, 'random').mockReturnValue(0.99); // no dots in between
-    run(3);
-    const letters = [];
-    for (let i = 0; i < battle.shots.length; i += 12) letters.push(String.fromCharCode(32 + battle.shots[i + 8]));
-    vi.restoreAllMocks();
-    expect(letters.join('')).toBe('x=[1,2]');
+    run(seconds);
+    const all = [];
+    for (let i = 0; i < battle.shots.length; i += SHOT_STRIDE) {
+      const s = battle.shots.slice(i, i + SHOT_STRIDE);
+      const spot = spots[battle.slots.get('a')!];
+      all.push({ shot: s[8], colour: s[11], far: Math.hypot(s[4] - spot.x, s[5] - spot.y, s[6] - spot.z), high: s[6] - spot.z });
+    }
     expect(allFinite(battle.shots)).toBe(true);
-  });
+    return all;
+  };
 
-  it('lets QA fire in salvos while it checks, and nobody else', () => {
-    const qa: WarAgent = { id: 'qa', name: 'QA', kind: 'qa' };
+  it('writes every letter of the code on the wall, and also a few of them are worth a shell', () => {
     attack();
     run(6);
-    battle.write('a', 'a.py', 'x');
-    run(2);
-    battle.update([war('a', 5, { phase: 'testing', agentId: 'qa', progress: 0.85 })], [coder, qa]);
+    attack({ phase: 'moving' }); // nobody fires now
+    expect(fired(3)).toHaveLength(0);
+    battle.write('a', 'a.py', 'x = [1,\n\t2]');
+    const shells = fired(1.5);
+    expect(battle.scripts.get('a')).toMatchObject({ text: 'x = [1,\n  2]', fired: 12 });
+    expect(shells.length).toBeGreaterThan(0);
+    expect(shells.every((s) => s.shot === SHOT.shell && s.colour === SHOT_COLOURS.coder)).toBe(true);
+    expect(fired(3)).toHaveLength(0);
+  });
+
+  it('fires faster when more code comes, but never faster than five tanks can', () => {
+    attack();
+    run(6);
+    attack({ phase: 'moving' });
+    battle.write('a', 'a.py', 'x'.repeat(200));
+    const slow = fired(6).length;
+    battle.write('a', 'a.py', 'x'.repeat(9000));
+    const fast = fired(6).length;
+    expect(slow).toBeGreaterThan(5);
+    expect(fast).toBeGreaterThan(slow * 1.5);
+    expect(fast).toBeLessThan(6 * 7);
+  });
+
+  it.each([
+    ['scout', 'fighting', SHOT.round],
+    ['coder', 'fighting', SHOT.shell],
+    ['qa', 'testing', SHOT.rocket],
+    ['cto', 'fighting', SHOT.rocket],
+  ] as const)('gives the %s a weapon that ends on the shield, above the ground', (kind, phase, shot) => {
+    battle.update([war('a', 5, { phase, agentId: kind })], [{ id: kind, name: kind, kind }]);
     run(8);
-    battle.shots.length = 0;
-    run(5);
-    const fired = [];
-    for (let i = 0; i < battle.shots.length; i += 12) fired.push([String.fromCharCode(32 + battle.shots[i + 8]), battle.shots[i + 11]]);
-    expect(fired.length).toBeGreaterThan(5);
-    expect(fired.every(([letter, colour]) => letter === '?' && colour === SHOT_COLOURS.qa)).toBe(true);
+    const all = fired(6);
+    expect(all.length).toBeGreaterThan(3);
+    expect(all.every((s) => s.shot === shot && s.colour === SHOT_COLOURS[kind])).toBe(true);
+    const radius = fortSize(5, battle.slots.get('a')!) * SHIELD;
+    for (const s of all) {
+      expect(s.far).toBeCloseTo(radius, 5);
+      expect(s.high).toBeGreaterThan(0);
+    }
   });
 
-  it('knows how many letters are in the air, and forgets them when the story jumps', () => {
+  it('finds where a shot meets the shield', () => {
+    const near = (dir: readonly number[], want: readonly number[]) => dir.forEach((v, i) => expect(v).toBeCloseTo(want[i], 5));
+    near(meets([-3, 0, 0], [0, 0, 0], [0, 0, 0], 1), [-1, 0, 0]);
+    near(meets([-3, 0.6, 0], [3, 0.6, 0], [0, 0, 0], 1), [-0.8, 0.6, 0]);
+    near(meets([0, 0.5, 0], [3, 0.5, 0], [0, 0, 0], 1), [0, 1, 0]); // under the shield already
+    near(meets([0, 3, 0], [3, 3, 0], [0, 0, 0], 1), [0, 1, 0]); // past it
+    near(meets([0, 3, 0], [0, 6, 0], [0, 0, 0], 1), [0, 1, 0]); // away from it
+  });
+
+  it('knows how many shots are in the air, and forgets them when the story jumps', () => {
     attack();
     run(6);
-    battle.write('a', 'a.py', 'x = [1, 2, 3, 4, 5, 6, 7, 8, 9]');
-    run(0.4);
-    expect(battle.inFlight).toBeGreaterThan(3);
+    battle.write('a', 'a.py', 'x'.repeat(9000));
+    let most = 0;
+    for (let i = 0; i < 90; i++) {
+      battle.step(1 / 60);
+      most = Math.max(most, battle.inFlight);
+    }
+    expect(most).toBeGreaterThan(0);
     const before = battle.cuts;
     battle.cut();
     expect(battle.inFlight).toBe(0);

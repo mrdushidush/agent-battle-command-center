@@ -20,8 +20,8 @@ const SPARE_GAP = 31;
 
 /**
  * The war room: every task is a base on the hologram of a land, every member
- * of the crew a squad of its own machines, and the code that gets written is
- * what the squad fires. `volume` 0 is silent, `quiet`: something else is on top,
+ * of the crew a squad of its own machines, and they fire while code gets
+ * written, faster when more of it comes. `volume` 0 is silent, `quiet`: something else is on top,
  * `loaded`: a local model is on the card, null when nobody can tell.
  */
 export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; quiet: boolean; loaded: boolean | null; onSelect: (task: number | null) => void }) {
@@ -37,7 +37,7 @@ export function WarRoom({ volume, quiet, loaded, onSelect }: { volume: number; q
   const [spoken, setSpoken] = useState<Spoken | null>(null);
   useEffect(() => sound.set(volume), [sound, volume]);
   useEffect(() => {
-    battle.onEvent = (e) => sound.play(e.kind, e.slot === battle.focus);
+    battle.onEvent = (e) => sound.play(e, e.slot === battle.focus);
     const radio = new Radio(async (line) => {
       await sound.voice(line.file, () => setSpoken(line));
       setSpoken(null);

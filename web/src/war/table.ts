@@ -14,7 +14,7 @@ export const battle = new Battle();
 // for the scripts that take pictures of the room while somebody works on it
 if (import.meta.env.DEV) Object.assign(globalThis, { battle });
 
-/** Code from the past is on the wall at once; only new code is fired letter by letter */
+/** Code from the past is on the wall at once; only new code is written there letter by letter, and fired about */
 function write({ task, file, text }: Written, old: boolean) {
   battle.write(String(task), file, text);
   const script = battle.scripts.get(String(task));

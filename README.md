@@ -2,9 +2,9 @@
 
 **Give an order in your own words. A crew of AI agents on your own computer plans it, writes it and tests it, and you watch the battle. Nothing reaches your branch before you have read it and said yes.**
 
-![The war room: a battlefield on a large table, with a base for every task. Tanks fire the code that is being written, and the same code runs across the wall screen](docs/images/war-room.jpg)
+![The war room: a battlefield on a large table, with a base for every task. Tanks fire while the code is being written, and the code runs across the wall screen](docs/images/war-room.jpg)
 
-Every task is a base on the land, from a watchtower for something small to a citadel for the hardest. The machines on the road are your crew: scout cars, the Coder's tanks, QA's rocket launchers, the CTO's helicopters. What the tanks fire is the code that the model is writing at that moment. It is all real: the screen draws what the program's log says and nothing else.
+Every task is a base on the land, from a watchtower for something small to a citadel for the hardest. The machines on the road are your crew: scout cars, the Coder's tanks, QA's rocket launchers, the CTO's helicopters. The tanks fire while the model's code comes in, and faster when it writes more; the code itself runs across the wall screen. It is all real: the screen draws what the program's log says and nothing else.
 
 ABCC is one program. No Docker, no database server, no account. The model runs in [LM Studio](https://lmstudio.ai) on your graphics card.
 

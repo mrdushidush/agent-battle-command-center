@@ -8,7 +8,7 @@ import { Button, useOrder } from './Button';
 export function useModels(status: Status, connected: boolean, open: boolean) {
   const [models, setModels] = useState<Models | string | null>(null);
   const ask = useCallback(async () => setModels(await askModels()), []);
-  const every = open ? 3000 : 15000;
+  const every = open ? 3000 : 5000;
   useEffect(() => {
     if (!connected) return;
     void ask();

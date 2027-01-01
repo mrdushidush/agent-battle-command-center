@@ -76,27 +76,6 @@ export const SCORCH_FRAGMENT = `#version 300 es
 precision highp float;in vec2 q;uniform vec4 AT;out vec4 O;float h(float x){return fract(sin(x*127.1)*43758.5);}
 void main(){float r=length(q),a=atan(q.y,q.x)*2.865+AT.x*900.,i=floor(a),f=fract(a),ray=mix(h(mod(i,18.)),h(mod(i+1.,18.)),f*f*(3.-2.*f));O=vec4(0.,AT.w*(smoothstep(.62,.12,r)+.55*smoothstep(.35+.65*ray,.1,r))*.8,0.,1.);}`;
 
-/** The shots: letters of the code, flying in a bow */
-export const SHOT_VERTEX = `${HOLO_VERTEX}
-layout(location=0)in vec4 a;layout(location=1)in vec4 b;layout(location=2)in vec4 g;uniform float NOW,SZ,ASP,TAIL;out vec2 uv;out float al,flash,hit;flat out vec4 G;out vec3 w;
-// a: from, when; b: to, how long; g: letter, bow, chance, colour. Drawn twice: the letter, and with TAIL the light behind it.
-vec3 path(float e){vec3 l=mix(a.xyz,b.xyz,e);l.z+=4.*e*(1.-e)*g.y;return l;}
-void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);float t=(NOW-a.w)/b.w;G=g;uv=c;w=vec3(0.);al=0.;flash=0.;hit=0.;if(t<0.||t>1.35||(TAIL>.5&&t>1.)){gl_Position=vec4(2.,2.,2.,1.);return;}
-  vec3 l=path(min(t,1.));if(t>1.){float q=t-1.;vec3 o=normalize(a.xyz-b.xyz+vec3(fract(g.z*7.)-.5,fract(g.z*13.)-.5,.25)*.09);l+=o*q*.10;l.z+=q*.05-q*q*.16;hit=smoothstep(1.22,1.,t);}
-  w=world(l);al=smoothstep(0.,.05,t)*(t>1.?smoothstep(1.35,1.,t):1.);float s=SZ*(t>1.?1.:.55+.45*smoothstep(0.,.2,t));vec4 p=place(w);
-  if(TAIL>.5){w=world(path(max(t-.16,0.)));vec4 q=place(w);vec2 d=(p.xy/p.w-q.xy/q.w)*vec2(ASP,1.);d/=max(length(d),1e-5);if(c.y<.5)p=q;p.xy+=(c.x-.5)*vec2(-d.y/ASP,d.x)*s*.22;}
-  else{flash=smoothstep(.10,0.,t);if(flash>0.){al=1.;s*=1.15;}p.xy+=(c-.5)*vec2(s/ASP,-s)*1.25;}
-  gl_Position=p;}`;
-
-export const SHOT_FRAGMENT = `${HOLO_FRAGMENT}
-in vec2 uv;in float al,flash,hit;flat in vec4 G;in vec3 w;uniform sampler2D GL;uniform vec3 SC[5];uniform float TAIL,DIM;
-void main(){float k=cut(w)*behind(.02);vec3 col=SC[int(G.w)];
-  if(TAIL>.5){float x=(uv.x-.5)*2.;O=safe(vec4(col*uv.y*uv.y*exp(-x*x*5.)*(1.-x*x)*.42*al*k,0.));return;}
-  float i=floor(G.x);vec2 c=vec2(mod(i,16.),floor(i/16.));vec4 t=texture(GL,(c+uv)/vec2(16.,6.));float r=length(uv-.5)*2.;
-  vec3 muzzle=mix(col,vec3(1.,.66,.26),flash*.85)*((t.r*2.6+t.g*.40)*(1.-flash)+flash*flash*exp(-r*r*16.)*step(r,1.)*2.6);
-  muzzle+=vec3(1.,.78,.42)*hit*exp(-r*r*7.)*.42*step(r,1.);
-  O=safe(vec4(muzzle*al*k*DIM,0.));}`;
-
 /** The shield over a fortress under attack */
 export const DOME_VERTICES = 30 * 12 * 6;
 export const DOME_VERTEX = `${HOLO_VERTEX}

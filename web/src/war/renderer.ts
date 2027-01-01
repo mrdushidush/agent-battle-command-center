@@ -3,7 +3,7 @@
  * nothing else: what stands where comes from Battle, what the wall screen says
  * comes from a canvas.
  */
-import { type Battle, type Frame, MACHINE, SHOT_COLOURS, SHOT_STRIDE } from './battle';
+import { type Battle, type Frame, MACHINE, SHIELD, SHOT_COLOURS, SHOT_STRIDE } from './battle';
 import { CORNER_BYTES, MODELS, type Model, type ModelName, SKINS, SKIN_SIZE } from './models';
 import { Effects, MAX_SPRITES, SPRITE_STRIDE } from './effects';
 import { type Scatter, THING_STRIDE } from './scatter';
@@ -13,7 +13,8 @@ import { FIELD_HEIGHT, FIELD_WIDTH, Territory } from './territory';
 import { LAND_EDGE, DEPTH, type LandMesh, PLACE_COUNT, type Vec3, clamp, fortSize, heightAt, road, spots } from './land';
 import { ROOMS } from './rooms';
 import * as S from './shaders';
-import { CREWS, baseModel, fortHeight, hasGuns } from './units';
+import * as W from './shots';
+import { CREWS, SHOT, baseModel, fortHeight, hasGuns } from './units';
 import { WALL_HEIGHT, WALL_LOW, WALL_WIDTH } from './wallScreen';
 
 /** d: normal panels, w: very wide ones */
@@ -36,7 +37,8 @@ export interface Room {
 const TOP = 2.6;
 /** How high the beam over a taken base goes */
 const BEAM = 0.95;
-const MAX_SHOTS = 1024;
+/** Shots in the air, and their smoke: a salvo is eight rockets */
+const MAX_SHOTS = 128;
 /** The picture with the tracks of the machines and the burnt places */
 const TRACKS: [number, number] = [2048, 1024];
 
@@ -118,11 +120,10 @@ const SEA = heightAt(0.3, -0.5);
 
 export class WarRoomRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'land' | 'unit' | 'thing' | 'shot' | 'dome' | 'ray' | 'dust' | 'film' | 'spark' | 'trail' | 'rut' | 'scorch' | 'unitShadow' | 'thingShadow' | 'open' | 'shade' | 'room' | 'down' | 'up' | 'post', Program>;
+  private readonly programs: Record<'land' | 'unit' | 'thing' | 'body' | 'burn' | 'wake' | 'dome' | 'ray' | 'dust' | 'film' | 'spark' | 'trail' | 'rut' | 'scorch' | 'unitShadow' | 'thingShadow' | 'open' | 'shade' | 'room' | 'down' | 'up' | 'post', Program>;
   private readonly rooms = new Map<Format, WebGLTexture[]>();
   private readonly none: WebGLVertexArrayObject;
   private readonly shots: Mesh;
-  private readonly glyphs: WebGLTexture;
   private readonly wall: WebGLTexture;
   private landMesh: Mesh | null = null;
   private scatter: Scatter | null = null;
@@ -138,10 +139,9 @@ export class WarRoomRenderer {
   private fading = 0;
   private faded = 0;
   private cuts = 0;
-  /** Letters that have all arrived long ago */
-  private readonly landed = new Float32Array(MAX_SHOTS * SHOT_STRIDE);
+  /** The shots that are in the air, or whose smoke is */
+  private flying: number[][] = [];
   private lightBox: Rect = [0, 0, 1, 1];
-  private nextShot = 0;
   private stat = new Float32Array(PLACE_COUNT * 4);
   private readonly territory = new Territory();
   private readonly ground: WebGLTexture;
@@ -159,7 +159,7 @@ export class WarRoomRenderer {
   /** Where the camera was when the glass was drawn last, and how many pictures ago. A new window size draws it again. */
   private mirrored = { x: 9, y: 9, zoom: 1, age: 9 };
   /** How large the surfaces are, and whether larger ones are on their way */
-  private skins = { here: SKIN_SIZE, coming: false };
+  private skins: { here: number; coming: AbortController | null; failed: boolean } = { here: SKIN_SIZE, coming: null, failed: false };
   private glow = 0.1;
   /** How many lines of the wall screen's picture this panel has room for */
   wallHeight = WALL_HEIGHT;
@@ -177,7 +177,9 @@ export class WarRoomRenderer {
       land: this.program(F.LAND_VERTEX, F.LAND_FRAGMENT),
       unit: this.program(F.UNIT_VERTEX, F.UNIT_FRAGMENT),
       thing: this.program(F.THING_VERTEX, F.UNIT_FRAGMENT),
-      shot: this.program(S.SHOT_VERTEX, S.SHOT_FRAGMENT),
+      body: this.program(W.BODY_VERTEX, W.BODY_FRAGMENT),
+      burn: this.program(W.BURN_VERTEX, W.BURN_FRAGMENT),
+      wake: this.program(W.WAKE_VERTEX, W.WAKE_FRAGMENT),
       dome: this.program(S.DOME_VERTEX, S.DOME_FRAGMENT),
       ray: this.program(S.RAY_VERTEX, S.RAY_FRAGMENT),
       dust: this.program(S.DUST_VERTEX, S.DUST_FRAGMENT),
@@ -196,12 +198,7 @@ export class WarRoomRenderer {
       post: this.program(S.SCREEN_VERTEX, S.POST_FRAGMENT),
     };
     this.none = gl.createVertexArray();
-    for (let i = 0; i < MAX_SHOTS; i++) {
-      this.landed[i * SHOT_STRIDE + 3] = -99;
-      this.landed[i * SHOT_STRIDE + 7] = 1;
-    }
-    this.shots = this.mesh(this.landed, [4, 4, 4], undefined, true);
-    this.glyphs = this.canvasTexture(drawGlyphs());
+    this.shots = this.mesh(new Float32Array(MAX_SHOTS * SHOT_STRIDE), [4, 4, 4], undefined, true);
     this.ground = this.texture();
     this.sprites = this.mesh(new Float32Array(MAX_SPRITES * SPRITE_STRIDE), [4, 4, 4], undefined, true);
     const tracks = this.texture();
@@ -275,22 +272,31 @@ export class WarRoomRenderer {
   }
 
   /** Several pictures of the same size in one texture. They come in one by one, as soon as each is read */
-  private async pictures(urls: string[], size: number, format: number, repeat: boolean) {
+  private async pictures(urls: string[], size: number, format: number, repeat: boolean, stop?: AbortSignal) {
     const gl = this.gl;
     const t = this.stack(size, urls.length, format, repeat);
     const bind = () => this.bindArray(15, t);
-    await Promise.all(
-      urls.map(async (url, layer) => {
-        const answer = await fetch(url);
-        if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
-        const picture = await createImageBitmap(await answer.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-        if (!this.gone) {
-          bind();
-          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, picture);
-        }
-        picture.close();
-      }),
-    );
+    let over = false;
+    try {
+      await Promise.all(
+        urls.map(async (url, layer) => {
+          const answer = await fetch(url, { signal: stop });
+          if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
+          const picture = await createImageBitmap(await answer.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+          if (!this.gone && !over) {
+            bind();
+            gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+          }
+          picture.close();
+        }),
+      );
+      stop?.throwIfAborted();
+    } catch (error) {
+      // its place on the card was taken before the first picture came
+      over = true;
+      gl.deleteTexture(t);
+      throw error;
+    }
     if (!this.gone) {
       bind();
       gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
@@ -301,15 +307,6 @@ export class WarRoomRenderer {
   private bindArray(unit: number, texture: WebGLTexture) {
     this.gl.activeTexture(this.gl.TEXTURE0 + unit);
     this.gl.bindTexture(this.gl.TEXTURE_2D_ARRAY, texture);
-  }
-
-  private canvasTexture(canvas: HTMLCanvasElement) {
-    const gl = this.gl;
-    const t = this.texture();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    return t;
   }
 
   private mesh(data: Float32Array, parts: number[], indices?: Uint32Array, instanced = false): Mesh {
@@ -418,32 +415,44 @@ export class WarRoomRenderer {
     return array;
   }
 
-  private fetchSkins() {
+  private fetchSkins(stop?: AbortSignal) {
     const names = (kind: string) => list(SKINS, (i) => `skin-${String(i).padStart(2, '0')}-${kind}`);
-    return [this.pictures(names('c'), SKIN_SIZE, this.gl.SRGB8_ALPHA8, false), this.pictures(names('n'), SKIN_SIZE, this.gl.RGBA8, false)];
+    return [this.pictures(names('c'), SKIN_SIZE, this.gl.SRGB8_ALPHA8, false, stop), this.pictures(names('n'), SKIN_SIZE, this.gl.RGBA8, false, stop)];
   }
 
   /** Makes room for a model at once, and takes it back when the model is gone */
   private useSkins(size: number) {
     const { skins, units, gl } = this;
-    if (!units || skins.coming || skins.here === size) return;
+    if (!units) return;
+    if (size < SKIN_SIZE) {
+      // large ones that are still on their way would take the place of the model
+      skins.coming?.abort();
+      skins.failed = false;
+    }
     if (size < skins.here) {
       // the small ones are in the large ones already
       units.skins = units.skins.map((large, i) => this.half(large, i ? gl.RGBA8 : gl.SRGB8_ALPHA8, skins.here / 2));
       skins.here /= 2;
-      return;
     }
-    skins.coming = true;
-    Promise.all(this.fetchSkins()).then(
+    if (skins.here === size || skins.coming || skins.failed) return;
+    const stop = new AbortController();
+    skins.coming = stop;
+    const both = this.fetchSkins(stop.signal);
+    Promise.all(both).then(
       (large) => {
-        skins.coming = false;
+        skins.coming = null;
         if (this.gone) return;
         units.skins.forEach((t) => gl.deleteTexture(t));
         units.skins = large;
         skins.here = SKIN_SIZE;
       },
-      // without them everything still works, only less sharp; it is not tried again for every picture
-      () => undefined,
+      () => {
+        skins.coming = null;
+        // without them everything still works, only less sharp. The next try is when a model has gone again.
+        skins.failed = !stop.signal.aborted;
+        stop.abort();
+        for (const one of both) one.then((t) => gl.deleteTexture(t), () => undefined);
+      },
     );
   }
 
@@ -682,19 +691,14 @@ export class WarRoomRenderer {
     if (this.gone || !this.ready || !this.holo || gl.isContextLost()) return;
     this.effects.update(battle, dt);
     this.corner = clamp(this.corner + (this.rich ? 2 : -2) * dt);
-    if (this.cuts !== battle.cuts) {
-      // another moment: the letters in the air belong to the old one
+    // another moment: the shots in the air belong to the old one
+    if (this.cuts !== battle.cuts) this.flying = [];
+    for (let i = 0; i < battle.shots.length; i += SHOT_STRIDE) this.flying.push(battle.shots.slice(i, i + SHOT_STRIDE));
+    battle.shots.length = 0;
+    this.flying = this.flying.filter((f) => battle.clock - f[3] < f[7] + (f[8] === SHOT.rocket ? W.SMOKE_STAYS : 0.4)).slice(-MAX_SHOTS);
+    if (this.flying.length) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.shots.buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.landed);
-    }
-    if (battle.shots.length) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.shots.buffer);
-      const fresh = new Float32Array(battle.shots.slice(-MAX_SHOTS * SHOT_STRIDE));
-      for (let i = 0; i < fresh.length; i += SHOT_STRIDE) {
-        gl.bufferSubData(gl.ARRAY_BUFFER, this.nextShot * SHOT_STRIDE * 4, fresh, i, SHOT_STRIDE);
-        this.nextShot = (this.nextShot + 1) % MAX_SHOTS;
-      }
-      battle.shots.length = 0;
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(this.flying.flat()));
     }
     battle.places.forEach((p, i) => this.stat.set([p.taken, p.lost, p.hit + (i === battle.hovered ? 0.5 : 0), p.up], i * 4));
     if (this.territory.paint(this.stat)) {
@@ -756,7 +760,7 @@ export class WarRoomRenderer {
       const size = this.machine(battle) * crew.size;
       const colour = SQUAD_COLOURS[SHOT_COLOURS[squad.kind]];
       squad.tanks.forEach((q, i) => {
-        const back = q.kick * 0.0016;
+        const back = q.kick * crew.recoil;
         const part = crew.part === 'aim' ? q.aim : clock * 22 * Math.min(1, squad.air * 1.5) + i;
         const lean = squad.air * (0.05 + Math.min(0.2, Math.abs(squad.v) * 0.09));
         all.push({ model: MODELS[crew.model], at: [q.x - Math.cos(q.heading) * back, q.y - Math.sin(q.heading) * back, q.z], size, turn: q.heading, part, lean, slot: -1, colour });
@@ -950,10 +954,20 @@ export class WarRoomRenderer {
     return p;
   }
 
+  /** What the three drawings of a shot need to know */
+  private shotUniforms(p: Program, battle: Battle, t: Target) {
+    const gl = this.gl;
+    gl.uniform1f(p.u('NOW'), battle.clock);
+    gl.uniform1f(p.u('SZ'), this.machine(battle));
+    gl.uniform1f(p.u('ASP'), t.w / t.h);
+    gl.uniform3fv(p.u('SC'), SQUAD_COLOURS.flat());
+    gl.bindVertexArray(this.shots.array);
+  }
+
   /** Everything solid: the land, what stands on it, and who drives there */
   private solid(battle: Battle, placed: Placed[], t: Target, mirror: 0 | 1) {
     const gl = this.gl;
-    const { land, unit, thing } = this.programs;
+    const { land, unit, thing, body } = this.programs;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.frame);
     gl.viewport(0, 0, t.w, t.h);
     gl.clearColor(0, 0, 0, 0);
@@ -989,6 +1003,12 @@ export class WarRoomRenderer {
     gl.uniform4f(p.u('TC'), 0, 0, 0, 2);
     // the image in the glass is blurred; while the model needs the card it shows the bases and machines only
     if (!mirror || this.rich) this.drawThings(p, battle, mirror === 1, (name) => mirror === 1 && !name.startsWith('pine') && !name.startsWith('crystal'));
+
+    if (this.flying.length && !mirror) {
+      p = this.useLit(body, battle, t, mirror);
+      this.shotUniforms(p, battle, t);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, W.BODY_VERTICES, this.flying.length);
+    }
 
     p = this.useLit(land, battle, t, mirror);
     gl.uniform1i(p.u('TRK'), 2);
@@ -1038,10 +1058,10 @@ export class WarRoomRenderer {
     this.triangle();
   }
 
-  /** Shields, fire, smoke, sparks and letters. Light adds up (its alpha is 0), smoke covers what is behind it */
+  /** Shields, fire, smoke, sparks and shots. Light adds up (its alpha is 0), smoke covers what is behind it */
   private shine(battle: Battle, t: Target, mirror: 0 | 1) {
     const gl = this.gl;
-    const { shot, dome, ray, dust, film, spark, trail } = this.programs;
+    const { burn, wake, dome, ray, dust, film, spark, trail } = this.programs;
     const { camera: cam, clock } = battle;
     const aspect = t.w / t.h;
     const use = (p: Program) => this.use(p, battle, t, mirror);
@@ -1063,7 +1083,7 @@ export class WarRoomRenderer {
       if (s.k < 0.01) continue;
       const at = spots[slot];
       const u = fortSize(battle.tasks.get(slot)?.level ?? at.level, slot);
-      gl.uniform4f(p.u('AT'), at.x, at.y, at.z, u * (1.95 + s.burst * (1 - s.k) * 1.2));
+      gl.uniform4f(p.u('AT'), at.x, at.y, at.z, u * (SHIELD + s.burst * (1 - s.k) * 1.2));
       gl.uniform3f(p.u('SH'), s.k, s.bad, s.burst * s.k * 0.8);
       gl.uniform4fv(p.u('HT'), Array.from({ length: 8 }, (_, i) => {
         const h = s.hits[i];
@@ -1102,6 +1122,13 @@ export class WarRoomRenderer {
         }
       }
     }
+    // the smoke of what flies lies behind the fire where it arrives
+    if (this.flying.length) {
+      p = use(wake);
+      this.shotUniforms(p, battle, t);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, W.WAKE_VERTICES, this.flying.length);
+      gl.bindVertexArray(this.none);
+    }
     const { sprites, count, bursts } = this.effects;
     if (count) {
       p = use(film);
@@ -1121,19 +1148,10 @@ export class WarRoomRenderer {
       gl.uniform1f(p.u('ASP'), aspect);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, S.SPARKS);
     }
-    p = use(shot);
-    gl.uniform1f(p.u('NOW'), clock);
-    // light adds up: many letters at once are drawn darker, or they would melt into one white spot
-    gl.uniform1f(p.u('DIM'), Math.max(0.2, Math.min(0.85, 12 / Math.max(1, battle.inFlight))));
-    gl.uniform1f(p.u('SZ'), 0.5 * Math.min(1.2, cam.zoom / 2.1));
-    gl.uniform1f(p.u('ASP'), aspect);
-    gl.uniform3fv(p.u('SC'), SQUAD_COLOURS.flat());
-    this.bind(0, this.glyphs);
-    gl.uniform1i(p.u('GL'), 0);
-    gl.bindVertexArray(this.shots.array);
-    for (const tail of [1, 0]) {
-      gl.uniform1f(p.u('TAIL'), tail);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, MAX_SHOTS);
+    if (this.flying.length) {
+      p = use(burn);
+      this.shotUniforms(p, battle, t);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, W.BURN_VERTICES, this.flying.length);
     }
     gl.bindVertexArray(null);
     gl.disable(gl.BLEND);
@@ -1262,35 +1280,4 @@ export class WarRoomRenderer {
     this.gone = true;
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
-}
-
-/** The letters that fly: 95 signs, 16 in a row. Red: the letter, green: its glow */
-function drawGlyphs() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 576;
-  const c = canvas.getContext('2d')!;
-  c.fillStyle = '#000';
-  c.fillRect(0, 0, 1024, 576);
-  c.textAlign = 'center';
-  c.textBaseline = 'middle';
-  c.font = '600 58px "JetBrains Mono", monospace';
-  for (let i = 0; i < 95; i++) {
-    const x = (i % 16) * 64 + 32;
-    const y = Math.floor(i / 16) * 96 + 50;
-    const letter = String.fromCharCode(32 + i);
-    c.save();
-    c.beginPath();
-    c.rect(x - 32, y - 50, 64, 96);
-    c.clip();
-    c.shadowColor = '#0f0';
-    c.shadowBlur = 14;
-    c.fillStyle = '#0f0';
-    c.fillText(letter, x, y);
-    c.shadowBlur = 0;
-    c.fillStyle = '#ff0';
-    c.fillText(letter, x, y);
-    c.restore();
-  }
-  return canvas;
 }

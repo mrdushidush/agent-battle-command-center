@@ -3,9 +3,10 @@
  * reports: a shot that leaves, a shot that arrives, a base that falls, one that is lost, a shield
  * that wears down. Nothing burns for show. No WebGL here, so it can be tested.
  */
-import { type Battle, SHOT_STRIDE } from './battle';
+import { type Battle, SHIELD, SHOT_STRIDE } from './battle';
 import { type Vec3, clamp, fortSize, spots } from './land';
 import { LIGHTS } from './surface';
+import { SHOT } from './units';
 
 /** 12 numbers per sprite: place (3), size, age (0 to 1), film, chance, heat, colour of the smoke (3), how thick */
 export const SPRITE_STRIDE = 12;
@@ -13,7 +14,7 @@ export const MAX_SPRITES = 160;
 /** The films: a blast, and a fire with its column of smoke */
 export const FILM = { blast: 0, plume: 1 } as const;
 
-interface Puff { x: number; y: number; z: number; size: number; at: number; long: number; chance: number; heat: number; thick: number; light: number }
+interface Puff { x: number; y: number; z: number; size: number; at: number; long: number; chance: number; heat: number; thick: number; light: number; smoke: Vec3 }
 /** Sparks that fly out of a blast */
 export interface Burst { x: number; y: number; z: number; size: number; at: number; long: number; chance: number }
 /** A burnt place on the ground */
@@ -22,9 +23,16 @@ interface Flash { x: number; y: number; z: number; k: number; colour: Vec3 }
 
 const SMOKE: Vec3 = [0.13, 0.118, 0.108];
 const SOOT: Vec3 = [0.13, 0.115, 0.105];
+/** What a gun and a rocket leave where they were fired: powder and dust, not oil */
+const POWDER: Vec3 = [0.3, 0.275, 0.24];
 const FIRE: Vec3 = [1, 0.46, 0.13];
-/** Blasts at a shield in one second, and how many at a time: a fast writer fires 400 letters a second */
-const PER_SECOND = 13;
+/** What a shot does where it arrives, in the order of SHOT: the smallest blast, how much larger it can be, and its light */
+const BLASTS = [
+  [0.013, 0.008, 0.9],
+  [0.0035, 0.002, 0.35],
+  [0.017, 0.01, 1.2],
+] as const;
+/** More than this many clouds at a time hide the base */
 const AT_ONCE = 30;
 
 export class Effects {
@@ -40,7 +48,6 @@ export class Effects {
   private flashes: Flash[] = [];
   private seen = 0;
   private cuts = -1;
-  private next = 0;
   /** Bases whose fall has been shown up to this moment of it */
   private readonly falls = new Map<number, number>();
   private seed = 9;
@@ -52,7 +59,7 @@ export class Effects {
 
   private blast(at: number, x: number, y: number, z: number, size: number, light: number, sparks = true) {
     const long = 1.1 + size * 26 + this.chance() * 0.35;
-    this.puffs.push({ x, y, z, size, at, long, chance: this.chance(), heat: 1, thick: 0.95, light });
+    this.puffs.push({ x, y, z, size, at, long, chance: this.chance(), heat: 1, thick: 0.95, light, smoke: SMOKE });
     if (sparks) this.bursts.push({ x, y, z, size, at, long: 0.75 + this.chance() * 0.35, chance: this.chance() });
   }
 
@@ -76,9 +83,14 @@ export class Effects {
     if (!battle.calm) {
       for (let i = Math.max(0, battle.shots.length - SHOT_STRIDE * 6); i < battle.shots.length; i += SHOT_STRIDE) {
         const [x, y, z] = battle.shots.slice(i, i + 3);
+        const shot = battle.shots[i + 8];
+        const k = shot === SHOT.round ? 0.5 : 1;
         const near = this.flashes.find((f) => Math.hypot(f.x - x, f.y - y) < 0.02);
-        if (near) Object.assign(near, { x, y, z, k: 1 });
-        else this.flashes.push({ x, y, z, k: 1, colour: FIRE });
+        if (near) Object.assign(near, { x, y, z, k: Math.max(k, near.k) });
+        else this.flashes.push({ x, y, z, k, colour: FIRE });
+        // a gun leaves a little cloud at its mouth, a rocket a larger one behind the launcher
+        if (shot !== SHOT.round && this.puffs.length < AT_ONCE)
+          this.puffs.push({ x, y, z: z - 0.002, size: shot === SHOT.rocket ? 0.0115 : 0.0066, at: now, long: shot === SHOT.rocket ? 1.9 : 1.1, chance: this.chance(), heat: 0, thick: 0.75, light: 0, smoke: POWDER });
       }
     }
 
@@ -86,18 +98,16 @@ export class Effects {
     let latest = this.seen;
     for (const [slot, shield] of battle.shields) {
       const spot = spots[slot];
-      const u = fortSize(battle.tasks.get(slot)?.level ?? spot.level, slot);
+      const r = fortSize(battle.tasks.get(slot)?.level ?? spot.level, slot) * SHIELD * 0.96;
       for (const hit of shield.hits) {
         if (hit.at <= this.seen) continue;
         latest = Math.max(latest, hit.at);
-        if (battle.calm || now < this.next || this.puffs.length >= AT_ONCE) continue;
-        this.next = now + (0.5 + this.chance()) / PER_SECOND;
-        const r = u * 1.78;
-        const high = Math.max(0.12, hit.dir[2] * (0.3 + this.chance() * 0.9));
-        const [x, y, z] = [spot.x + hit.dir[0] * r, spot.y + hit.dir[1] * r, spot.z + high * u];
-        const size = u * (0.34 + 0.34 * this.chance() ** 2);
-        this.blast(now, x, y, z, size, 0.7, this.chance() < 0.55);
-        if (high < 0.45) this.scorches.push({ x, y, size: size * 0.8, k: 0.35 + 0.3 * this.chance() });
+        if (battle.calm || this.puffs.length >= AT_ONCE) continue;
+        const [least, more, light] = BLASTS[hit.shot];
+        const size = least + more * this.chance() ** 2;
+        const [x, y, z] = [spot.x + hit.dir[0] * r, spot.y + hit.dir[1] * r, spot.z + hit.dir[2] * r];
+        this.blast(now, x, y, z, size, light);
+        if (hit.shot !== SHOT.round && hit.dir[2] < 0.45) this.scorches.push({ x, y, size: size * 0.8, k: 0.35 + 0.3 * this.chance() });
       }
     }
     this.seen = latest;
@@ -136,7 +146,7 @@ export class Effects {
     const lamps: { x: number; y: number; z: number; r: number; k: number; colour: Vec3 }[] = [];
     for (const p of this.puffs) {
       const age = (now - p.at) / p.long;
-      list.push([p.x, p.y, p.z, p.size, age, FILM.blast, p.chance, p.heat, ...SMOKE, p.thick * clamp((1 - age) * 2.2)]);
+      list.push([p.x, p.y, p.z, p.size, age, FILM.blast, p.chance, p.heat, ...p.smoke, p.thick * clamp((1 - age) * 2.2)]);
       const glow = clamp(1 - age * 3.4) * clamp((now - p.at) * 40);
       if (glow > 0.02) lamps.push({ x: p.x, y: p.y, z: p.z + p.size * 0.6, r: 0.05 + p.size * 4.2, k: p.light * glow * 4.2, colour: FIRE });
     }
@@ -161,7 +171,7 @@ export class Effects {
         plume(slot, u * 0.85, gone * 0.9, gone * 0.85, u * 0.45, -u * 0.35, SOOT);
       } else if (worn > 0.02) plume(slot, u * (0.32 + 0.34 * worn), worn * 0.7, 0, u * 0.3, -u * 0.1, SOOT);
     }
-    for (const f of this.flashes) lamps.push({ x: f.x, y: f.y, z: f.z, r: 0.085, k: f.k * 3.2, colour: f.colour });
+    for (const f of this.flashes) lamps.push({ x: f.x, y: f.y, z: f.z, r: 0.06, k: f.k * 2.6, colour: f.colour });
 
     // from the back to the front: smoke hides what is behind it
     list.sort((a, b) => b[1] - a[1]);

@@ -1,4 +1,5 @@
 import type { BattleEvent } from './battle';
+import { SHOT } from './units';
 
 /**
  * Shots, hits, a fortress that falls, an attack that fails: made from tones and
@@ -9,7 +10,8 @@ export class WarSound {
   private out: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private volume = 0;
-  private last = { fire: 0, hit: 0 };
+  /** When the last shot of each kind left, and the last one arrived. In the order of SHOT. */
+  private last = { fire: [0, 0, 0], hit: [0, 0, 0] };
   private readonly voices = new Map<string, AudioBuffer>();
   private speaking: AudioBufferSourceNode | null = null;
   /** Counts the silences, for a voice that is still on its way */
@@ -39,21 +41,31 @@ export class WarSound {
   }
 
   /** near: the camera is on it. Fights elsewhere on the land are quieter. */
-  play(kind: BattleEvent['kind'], near: boolean) {
+  play(event: BattleEvent, near: boolean) {
+    const { kind } = event;
     const a = this.wake();
     if (!a) return;
     const k = near ? 1 : 0.35;
     const between = (x: number, y: number) => x + Math.random() * (y - x);
-    if (kind === 'fire') {
-      if (a.currentTime - this.last.fire < 0.055) return;
-      this.last.fire = a.currentTime;
-      this.tone(between(760, 980), between(200, 260), 0.075, 0.02 * k, 'square', 0, 2600);
-      this.puff(0.05, 0.03 * k, 3200);
-    } else if (kind === 'hit') {
-      if (a.currentTime - this.last.hit < 0.085) return;
-      this.last.hit = a.currentTime;
-      this.tone(between(110, 150), 48, 0.13, 0.055 * k, 'triangle', 0, 900);
-      this.puff(0.12, 0.04 * k, between(700, 1300));
+    if (kind === 'fire' || kind === 'hit') {
+      const { shot } = event;
+      if (a.currentTime - this.last[kind][shot] < (shot === SHOT.round ? 0.055 : 0.085)) return;
+      this.last[kind][shot] = a.currentTime;
+      if (kind === 'hit') {
+        const heavy = [1, 0.35, 1.3][shot];
+        this.tone(between(110, 150) / heavy ** 0.3, 46, 0.13 * heavy + 0.04, 0.055 * heavy * k, 'triangle', 0, 900);
+        this.puff(0.12 + 0.1 * heavy, 0.04 * heavy * k, between(700, 1300));
+      } else if (shot === SHOT.shell) {
+        this.tone(between(150, 175), 44, 0.2, 0.075 * k, 'sine', 0, 900);
+        this.puff(0.03, 0.05 * k, 3400);
+        this.puff(0.2, 0.055 * k, between(520, 700));
+      } else if (shot === SHOT.round) {
+        this.tone(between(230, 270), 90, 0.045, 0.028 * k, 'triangle', 0, 1500);
+        this.puff(0.04, 0.032 * k, between(1700, 2300));
+      } else {
+        this.puff(0.1, 0.045 * k, 900);
+        this.puff(0.6, 0.035 * k, between(2400, 3200));
+      }
     } else if (kind === 'taken') {
       this.tone(150, 42, 0.5, 0.2 * k, 'sine', 0, 700);
       this.puff(0.35, 0.07 * k, 500);

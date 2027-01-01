@@ -156,7 +156,7 @@ describe('fire and smoke', () => {
 
 describe('the shaders', () => {
   it('ask whether a point is cut off before anything else: Direct3D fails otherwise, and the picture is gone', async () => {
-    const all = { ...(await import('../src/war/shaders')), ...(await import('../src/war/surface')) };
+    const all = { ...(await import('../src/war/shaders')), ...(await import('../src/war/surface')), ...(await import('../src/war/shots')) };
     const users = Object.entries(all).filter(([, s]) => typeof s === 'string' && /void main\(\)\{[^]*cut\(w\)/.test(s)) as [string, string][];
     expect(users.length).toBeGreaterThan(4);
     for (const [name, source] of users) expect(source.slice(source.indexOf('void main(){') + 12), name).toMatch(/^float \w+=cut\(w\)/);

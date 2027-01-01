@@ -4,7 +4,7 @@ import { Button } from './Button';
 /** What somebody new has to know, each at the moment when it helps */
 const HINTS = {
   order: ['Start here', 'Write what you want, like you would tell a colleague. "Make a plan" shows you the tasks before anybody starts. "Do it right away" is for something small. Your own files stay as they are until you say yes at the end.'],
-  battle: ['Your crew is at work', 'The tanks fire the code that is being written, and the base falls when your tests pass. This box tells each step in words. With Redirect you say what should be different, and the crew goes on from there.'],
+  battle: ['Your crew is at work', 'The tanks fire while code is being written, and the base falls when your tests pass. This box tells each step in words. With Redirect you say what should be different, and the crew goes on from there.'],
   question: ['Only if you would run it yourself', 'The crew works in a copy of your project, but a command runs on your computer. If you are not sure, press Refuse: the crew looks for another way.'],
   result: ['You have the last word', 'Green lines are new, red lines are gone. Accept makes one commit in your project, and nothing is sent anywhere. Send back tells the crew what to do better.'],
 } as const;

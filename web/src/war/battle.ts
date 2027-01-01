@@ -6,13 +6,13 @@ import {
   DEPTH, LAND_EDGE, PEAK, type Vec3, PLACE_COUNT, ROAD_LENGTH, clamp, fortSize, road, spots,
 } from './land';
 import { type SquadKind, type WarAgent, type WarTask, assignSlots, isActive } from './board';
-import { CREWS } from './units';
+import { CREWS, type Shot } from './units';
 import { STAY } from '../log/moment';
 
 /** As long as the page stays with a base that falls, in seconds */
 const FALL = STAY / 1000;
 
-/** Numbers per shot: from (3), when, to (3), how long, letter, bow, chance, colour */
+/** Numbers per shot: from (3), when, to (3), how long, what it is, bow, chance, colour */
 export const SHOT_STRIDE = 12;
 export const SHOT_COLOURS: Record<SquadKind | 'bad', number> = { coder: 0, qa: 1, cto: 2, bad: 3, scout: 4 };
 
@@ -28,11 +28,16 @@ export interface Squad {
   home: number;
   slot: number;
   idle: number;
+  /** Seconds until the next shot, how many are left of this burst, and whose turn it is */
+  wait: number;
+  burst: number;
+  gun: number;
   /** 0 on the ground, 1 in the air */
   air: number;
   tanks: Tank[];
 }
-export interface Hit { at: number; dir: Vec3 }
+/** dir: from the middle of the base to where it meets the shield */
+export interface Hit { at: number; dir: Vec3; shot: Shot }
 export interface Shield { k: number; to: number; bad: number; burst: number; hits: Hit[] }
 export interface Ray { slot: number; t: number; colour: Vec3 }
 export interface Wave { x: number; y: number; r: number; k: number; v: number }
@@ -45,15 +50,32 @@ export const MACHINE = 0.0165;
 /** How far the land is lifted, so that the sea and the rivers lie on the glass and not under it */
 const GROUND = -0.01;
 export interface Camera { turn: number; x: number; y: number; z: number; zoom: number }
-/** The code of one task: how much of it has been fired so far */
+/** The code of one task: how much of it is on the wall so far. While it is written, the crew fires. */
 export interface Script { file: string; text: string; fired: number; rate: number }
-export type BattleEvent = { kind: 'taken' | 'lost' | 'fire' | 'hit'; slot: number };
+export type BattleEvent = { kind: 'taken' | 'lost'; slot: number } | { kind: 'fire' | 'hit'; slot: number; shot: Shot };
+/** How large the shield over a base is, against the base */
+export const SHIELD = 1.95;
 
 interface Place { taken: number; lost: number; hit: number; up: number; toTaken: number; toLost: number }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const follow = (now: number, to: number, speed: number, dt: number) => now + (to - now) * (1 - Math.exp(-dt * speed));
 const between = (a: number, b: number) => a + Math.random() * (b - a);
+
+/** Where a straight shot at `target` meets the shield, as a direction from its middle */
+export function meets(from: Vec3, target: Vec3, middle: Vec3, radius: number): Vec3 {
+  const o = from.map((v, i) => v - middle[i]);
+  const way = target.map((v, i) => v - from[i]);
+  const long = Math.hypot(...way);
+  const b = (o[0] * way[0] + o[1] * way[1] + o[2] * way[2]) / long;
+  const out = Math.hypot(...o);
+  const root = b * b - out * out + radius * radius;
+  // a gun under the shield, or a shot past it: the side that looks at the gun
+  const t = out > radius && root > 0 ? -b - Math.sqrt(root) : 0;
+  const at = t > 0 ? o.map((v, i) => v + (way[i] / long) * t) : o;
+  const k = Math.hypot(...at) || 1;
+  return [at[0] / k, at[1] / k, at[2] / k];
+}
 
 const HOLD_AFTER_HAND = 20;
 const MINT: Vec3 = [0.03, 1.1, 0.6];
@@ -92,7 +114,7 @@ export class Battle {
   private hand = 0;
   private held = 0;
   private started = false;
-  private coming: { at: number; slot: number; dir: Vec3 }[] = [];
+  private coming: (Hit & { slot: number })[] = [];
   /** How often the story jumped to another moment */
   cuts = 0;
   /** How many shots are in the air */
@@ -110,7 +132,7 @@ export class Battle {
     this.shots.length = 0;
     Object.assign(this.light, { alarm: 0, hit: 0 });
     this.ripple = { slot: -1, t: 9 };
-    for (const squad of this.squads.values()) Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99 });
+    for (const squad of this.squads.values()) Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99, burst: 0 });
   }
 
   /** Takes over the newest state of the app */
@@ -161,7 +183,7 @@ export class Battle {
       let squad = this.squads.get(agent.id);
       if (!squad) {
         const home = 0.12 + i * 0.17;
-        squad = { id: agent.id, kind: agent.kind, s: home, to: home, v: 0, home, slot: -1, idle: 99, air: 0, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0 })) };
+        squad = { id: agent.id, kind: agent.kind, s: home, to: home, v: 0, home, slot: -1, idle: 99, wait: 0, burst: 0, gun: 0, air: 0, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0 })) };
         this.squads.set(agent.id, squad);
         this.drive(squad, 9);
       }
@@ -200,11 +222,13 @@ export class Battle {
     this.onEvent?.({ kind: taken ? 'taken' : 'lost', slot });
   }
 
-  /** An agent wrote code: every letter of it becomes a shot */
+  /** An agent wrote code: it runs across the wall, and the faster it comes, the faster the crew fires */
   write(taskId: string, file: string, text: string) {
     const clean = text.replace(/\t/g, '  ').replace(/\r/g, '');
     // long files go faster, so that the screen never falls far behind the agent
     this.scripts.set(taskId, { file, text: clean, fired: 0, rate: clamp(clean.length / 9, 24, 420) });
+    // also a few letters are worth a shot
+    for (const q of this.squads.values()) if (this.tasks.get(q.slot)?.id === taskId) q.wait = Math.min(q.wait, 0.05);
   }
 
   scriptOf(slot: number) {
@@ -332,42 +356,45 @@ export class Battle {
     const task = this.tasks.get(q.slot);
     if (!task || Math.abs(q.to - q.s) > 0.12) return;
     const script = this.scripts.get(task.id);
-    if (script && script.fired < script.text.length) {
-      const from = Math.floor(script.fired);
-      script.fired = Math.min(script.text.length, script.fired + script.rate * dt);
-      let n = 0;
-      for (let i = from; i < Math.floor(script.fired) && n < 9; i++) {
-        if (script.text[i] <= ' ') continue;
-        this.shoot(q, script.text.charCodeAt(i));
-        n++;
+    const writes = !!script && script.fired < script.text.length;
+    if (writes) script.fired = Math.min(script.text.length, script.fired + script.rate * dt);
+    // code that is written, a model that is still thinking, work that is being checked: how it ends nobody knows yet
+    if (!writes && task.phase !== 'fighting' && task.phase !== 'testing') return;
+    const { arms } = CREWS[q.kind];
+    for (q.wait -= dt; q.wait <= 0; ) {
+      if (q.burst <= 0) {
+        q.burst = arms.burst;
+        q.gun++;
       }
-    } else if (task.phase === 'fighting' && Math.random() < dt * 2.6) {
-      this.shoot(q, 46); // the model is still thinking: a dot now and then
-    } else if (task.phase === 'testing' && this.clock % 1.7 < 0.55 && Math.random() < dt * 15) {
-      this.shoot(q, 63); // the work is being checked, in salvos: how it ends nobody knows yet
+      this.shoot(q);
+      const [fast, slow] = arms.rest;
+      const rest = writes ? fast + (slow - fast) * 0.5 * (1 - script.rate / 420) : slow;
+      q.wait += --q.burst > 0 ? arms.gap : rest * between(0.75, 1.25);
     }
   }
 
-  private barrel = 0;
-  private shoot(q: Squad, letter: number) {
-    const tank = q.tanks[this.barrel++ % q.tanks.length];
-    const { muzzle, size, part } = CREWS[q.kind];
+  private shoot(q: Squad) {
+    const { muzzle, size, part, arms } = CREWS[q.kind];
+    const tank = q.tanks[(q.gun + (arms.salvo ? q.burst : 0)) % q.tanks.length];
     const gun = part === 'aim' ? tank.heading + tank.aim : tank.heading;
     const unit = MACHINE * size;
+    const side = between(-muzzle[2], muzzle[2]) * unit;
+    const from: Vec3 = [tank.x + Math.cos(gun) * muzzle[0] * unit - Math.sin(gun) * side, tank.y + Math.sin(gun) * muzzle[0] * unit + Math.cos(gun) * side, tank.z + muzzle[1] * unit];
     const p = spots[q.slot];
     const u = fortSize(this.tasks.get(q.slot)?.level ?? p.level, q.slot);
-    const a = Math.atan2(tank.y - p.y, tank.x - p.x) + between(-0.5, 0.5);
-    const r = u * 1.75 * 0.86;
-    const rocket = q.kind === 'qa';
-    const flight = rocket ? between(0.75, 0.95) : between(0.48, 0.62);
-    this.shots.push(
-      tank.x + Math.cos(gun) * muzzle[0] * unit, tank.y + Math.sin(gun) * muzzle[0] * unit, tank.z + muzzle[1] * unit, this.clock,
-      p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.z + between(0.25, 1.5) * u, flight,
-      letter > 32 && letter < 127 ? letter - 32 : 14, rocket ? between(0.08, 0.12) : between(0.035, 0.075), Math.random(), SHOT_COLOURS[q.kind],
-    );
-    this.coming.push({ at: this.clock + flight, slot: q.slot, dir: [Math.cos(a) * 0.86, Math.sin(a) * 0.86, 0.5] });
+    const r = u * SHIELD;
+    let dir: Vec3;
+    if (arms.steep) {
+      const a = Math.atan2(tank.y - p.y, tank.x - p.x) + between(-0.5, 0.5);
+      const up = between(...arms.steep);
+      dir = [Math.cos(a) * Math.cos(up), Math.sin(a) * Math.cos(up), Math.sin(up)];
+    } else dir = meets(from, [p.x + between(-0.6, 0.6) * u, p.y + between(-0.6, 0.6) * u, p.z + between(0.15, 0.95) * u], [p.x, p.y, p.z], r);
+    const to: Vec3 = [p.x + dir[0] * r, p.y + dir[1] * r, p.z + dir[2] * r];
+    const flight = between(...arms.flight) * clamp(Math.hypot(to[0] - from[0], to[1] - from[1]) / 0.1, 0.4, 1.3);
+    this.shots.push(...from, this.clock, ...to, flight, arms.shot, between(...arms.bow), Math.random(), SHOT_COLOURS[q.kind]);
+    this.coming.push({ at: this.clock + flight, slot: q.slot, dir, shot: arms.shot });
     tank.kick = 1;
-    this.onEvent?.({ kind: 'fire', slot: q.slot });
+    this.onEvent?.({ kind: 'fire', slot: q.slot, shot: arms.shot });
   }
 
   /** Shots that have arrived */
@@ -376,13 +403,13 @@ export class Battle {
       if (h.at > this.clock) return true;
       const shield = this.shields.get(h.slot);
       if (shield) {
-        shield.hits.unshift({ at: h.at, dir: h.dir });
+        shield.hits.unshift(h);
         shield.hits.length = Math.min(8, shield.hits.length);
       }
       const place = this.places[h.slot];
       place.hit = Math.min(1, place.hit + 0.1);
       this.light.hit = Math.min(1, this.light.hit + 0.12);
-      this.onEvent?.({ kind: 'hit', slot: h.slot });
+      this.onEvent?.({ kind: 'hit', slot: h.slot, shot: h.shot });
       return false;
     });
   }

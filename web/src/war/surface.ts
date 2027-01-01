@@ -11,7 +11,7 @@ export const LIGHTS = 12;
 export const GROUNDS = ['soil', 'grass', 'rock', 'road', 'concrete', 'ash'] as const;
 const LAND_SIZE = `vec2(${(2 * LAND_EDGE).toFixed(3)},${(2 * DEPTH * LAND_EDGE).toFixed(4)})`;
 
-const LIT = `${LIGHT}uniform highp sampler2DShadow SDW;uniform vec2 RO;uniform vec4 PL[${LIGHTS}];uniform vec3 PC[${LIGHTS}];uniform int PN;
+export const LIT = `${LIGHT}uniform highp sampler2DShadow SDW;uniform vec2 RO;uniform vec4 PL[${LIGHTS}];uniform vec3 PC[${LIGHTS}];uniform int PN;
 vec3 toLand(vec3 q){return vec3(RO.x*q.x+RO.y*q.y,-RO.y*q.x+RO.x*q.y,q.z);}
 // noise and its slope
 vec3 rough(vec2 p){vec2 i=floor(p),f=p-i,u=f*f*f*(f*(f*6.-15.)+10.),du=30.*f*f*(f*(f-2.)+1.);float a=hash(i),b=hash(i+vec2(1.,0.)),c=hash(i+vec2(0.,1.)),d=hash(i+vec2(1.,1.)),e=a-b-c+d;return vec3(a+(b-a)*u.x+(c-a)*u.y+e*u.x*u.y-.5,du*(vec2(b-a,c-a)+e*u.yx));}
