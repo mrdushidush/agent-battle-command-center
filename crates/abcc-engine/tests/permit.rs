@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use abcc_engine::control::{ControlPoint, Watch};
-use abcc_engine::permit::{Answer, Permit, goes_nowhere, is_known};
+use abcc_engine::permit::{Answer, Permit, goes_nowhere, is_known, takes_lent_apart};
 use abcc_engine::provider::ToolCall;
 use abcc_engine::tools::TOOLS;
 use abcc_engine::{ToolResult, Tools, Workspace};
@@ -312,6 +312,7 @@ fn borrowed_packages_are_read_without_a_question_and_never_written() {
     for command in [
         "cat node_modules/zod/index.d.ts | head -40",
         "ls node_modules/zod",
+        "cd node_modules/zod && ls && cat index.d.ts",
         "npx tsc --noEmit",
         "npx --no-install tsc -p .",
         "npm run type-check",
@@ -321,6 +322,9 @@ fn borrowed_packages_are_read_without_a_question_and_never_written() {
     for command in [
         "touch node_modules/zod/new",
         "mkdir node_modules/zod/new",
+        // these would work in the operator's folder, without naming it
+        "cd node_modules/zod && tsc",
+        "cd node_modules/zod && ls && vitest run",
         // not installed, so it would come from the network
         "npx vitest run",
         "npx cowsay hi",
@@ -340,6 +344,19 @@ fn borrowed_packages_are_read_without_a_question_and_never_written() {
     let write = r#"{"path":"node_modules/zod/index.d.ts","content":"x"}"#;
     let write = run(&root, &no, "write_file", write);
     assert!(write.text.contains("outside"), "{}", write.text);
+    // A slash behind the link, and `rm` goes through it. Nobody is even asked.
+    for command in [
+        "rm -rf node_modules/zod/",
+        "rm -rf node_modules/*/",
+        "cd node_modules && rm -rf */",
+        "mv node_modules/zod/index.d.ts x",
+    ] {
+        let line = serde_json::json!({ "command": command }).to_string();
+        let gone = run(&root, &no, "bash", &line);
+        assert!(gone.text.contains("borrowed"), "{command}: {}", gone.text);
+    }
+    assert!(no.1.lock().expect("lock").is_empty());
+    assert!(!takes_lent_apart("rm -rf node_modules dist"));
     let kept = std::fs::read_to_string(own.join("zod/index.d.ts")).expect("read");
     assert_eq!(kept, "types");
 }

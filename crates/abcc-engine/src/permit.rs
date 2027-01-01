@@ -38,12 +38,13 @@ pub fn is_known(command: &str, root: &Path) -> bool {
     // Every folder a `cd` may have led to by now: after `cd a || cd b` nobody
     // here knows which of them worked.
     let mut stands = vec![root.to_path_buf()];
+    // `cd node_modules/zod && ls` looks around in the operator's own packages.
+    // With `tsc` in the place of `ls` it works there.
+    let only_looks = parts.iter().all(|words| !writes(&words[0]));
     for words in &parts {
+        let makes = writes(&words[0]) || (words[0] == "cd" && !only_looks);
         let inside = |w: &String| {
-            stays_inside(w, root)
-                && stands
-                    .iter()
-                    .all(|at| no_link_out(w, at, root, writes(&words[0])))
+            stays_inside(w, root) && stands.iter().all(|at| no_link_out(w, at, root, makes))
         };
         let known = knows(words) || runs_installed(words, root);
         if !paths(words).all(inside) || !known || stands.len() > 16 {
@@ -82,6 +83,30 @@ pub fn goes_nowhere(command: &str) -> Option<String> {
         && !Path::new(&path).exists()
         && !Path::new(folder).exists())
     .then(|| folder.clone())
+}
+
+/// Whether `command` removes or moves something inside a `node_modules`.
+///
+/// The packages in there are links to the operator's own. `rm -rf zod` takes the
+/// link away, but `rm -rf zod/` and `rm -rf */` empty the folder behind it, and
+/// that is the operator's. Nobody who is asked about such a line sees that in it.
+/// The whole folder can go, and npm puts its own copy in the place of a link:
+/// both were tried on Windows on 2027-01-01.
+#[must_use]
+pub fn takes_lent_apart(command: &str) -> bool {
+    let inside = |word: &String| {
+        let word = word.replace('\\', "/");
+        let mut parts = word.split('/').skip_while(|part| *part != "node_modules");
+        parts.next().is_some() && parts.any(|part| !part.is_empty())
+    };
+    let mut there = false;
+    split(command).unwrap_or_default().iter().any(|words| {
+        let takes = ["rm", "rmdir", "mv", "cp", "rimraf", "truncate", "chmod"];
+        if words[0] == "cd" {
+            there |= words.iter().any(|w| w.contains("node_modules"));
+        }
+        takes.contains(&words[0].as_str()) && (there || words[1..].iter().any(inside))
+    })
 }
 
 /// The simple commands of a shell line, each as its words, or `None` for

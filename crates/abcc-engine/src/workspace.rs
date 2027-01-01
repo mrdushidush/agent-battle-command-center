@@ -353,6 +353,14 @@ impl Workspace {
 
     /// Whether `command` may run, or the sentence the model gets instead.
     fn permitted(&self, command: &str) -> Result<(), String> {
+        if permit::takes_lent_apart(command) {
+            return Err(
+                "the packages in node_modules are borrowed from the operator's own folder, so \
+                 nothing in there is removed or moved by hand, and this did not run. Delete the \
+                 whole node_modules folder, or use the package manager."
+                    .to_owned(),
+            );
+        }
         let Some(permit) = &self.permit else {
             return Ok(());
         };
