@@ -136,7 +136,7 @@ void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);float t=(NOW-a.w)/b.w;G=g;
   vec3 l=path(min(t,1.));if(t>1.){float q=t-1.;vec3 o=normalize(a.xyz-b.xyz+vec3(fract(g.z*7.)-.5,fract(g.z*13.)-.5,.25)*.09);l+=o*q*.10;l.z+=q*.05-q*q*.16;hit=smoothstep(1.22,1.,t);}
   w=world(l);al=smoothstep(0.,.05,t)*(t>1.?smoothstep(1.35,1.,t):1.);float s=SZ*(t>1.?1.:.55+.45*smoothstep(0.,.2,t));vec4 p=place(w);
   if(TAIL>.5){w=world(path(max(t-.16,0.)));vec4 q=place(w);vec2 d=(p.xy/p.w-q.xy/q.w)*vec2(ASP,1.);d/=max(length(d),1e-5);if(c.y<.5)p=q;p.xy+=(c.x-.5)*vec2(-d.y/ASP,d.x)*s*.22;}
-  else{flash=smoothstep(.10,0.,t);if(flash>0.){al=1.;s*=1.55;}p.xy+=(c-.5)*vec2(s/ASP,-s)*1.25;}
+  else{flash=smoothstep(.10,0.,t);if(flash>0.){al=1.;s*=1.15;}p.xy+=(c-.5)*vec2(s/ASP,-s)*1.25;}
   gl_Position=p;}`;
 
 export const SHOT_FRAGMENT = `${HOLO_FRAGMENT}
@@ -144,8 +144,8 @@ in vec2 uv;in float al,flash,hit;flat in vec4 G;in vec3 w;uniform sampler2D GL;u
 void main(){float k=cut(w);vec3 col=SC[int(G.w)];
   if(TAIL>.5){float x=(uv.x-.5)*2.;O=safe(vec4(col*uv.y*uv.y*exp(-x*x*5.)*(1.-x*x)*.42*al*k,0.));return;}
   float i=floor(G.x);vec2 c=vec2(mod(i,16.),floor(i/16.));vec4 t=texture(GL,(c+uv)/vec2(16.,6.));float r=length(uv-.5)*2.;
-  vec3 muzzle=mix(col,vec3(1.,.92,.72),flash)*((t.r*2.6+t.g*.55)*(1.-flash)+flash*(exp(-r*r*5.)-.001)*step(r,1.)*5.2);
-  muzzle+=vec3(1.,.78,.42)*hit*(exp(-r*r*6.)*2.4)*step(r,1.);
+  vec3 muzzle=mix(col,vec3(1.,.80,.50),flash*.6)*((t.r*2.6+t.g*.55)*(1.-flash)+flash*flash*(exp(-r*r*8.)-.001)*step(r,1.)*1.9);
+  muzzle+=vec3(1.,.78,.42)*hit*exp(-r*r*7.)*.42*step(r,1.);
   O=safe(vec4(muzzle*al*k,0.));}`;
 
 /** The shield over a fortress under attack */
@@ -157,8 +157,8 @@ void main(){int q=gl_VertexID/6,k=gl_VertexID%6;ivec2 c=ivec2(q%30,q/30)+ivec2(k
 export const DOME_FRAGMENT = `${HOLO_FRAGMENT}
 in vec3 w,D;in vec2 h;uniform vec4 HT[8];uniform vec3 SH;
 float hex(vec2 p){p.x*=1.1547;p.y+=mod(floor(p.x),2.)*.5;p=abs(fract(p)-.5);return abs(max(p.x*1.5+p.y,p.y*2.)-1.);}
-void main(){float k=cut(w);vec3 d=normalize(D),v=normalize(EYE-w);float fr=pow(max(0.,1.-abs(dot(d,v))),2.4),x=hex(vec2(h.x*3.4,h.y*4.6)),ln=smoothstep(.16,.02,x),f=0.;for(int i=0;i<8;i++){float t=HT[i].w;if(t<1.){float q=acos(clamp(dot(d,HT[i].xyz),-1.,1.));f+=(1.-t)*(smoothstep(.22,.0,abs(q-t*1.1))*1.15+smoothstep(.38,.0,q)*(1.-t)*1.8);}}
-  vec3 col=mix(vec3(1.,.55,.16),PINK,SH.y);float e=SH.x*(.012+fr*.06+ln*.02)+f*(.55+ln*1.6)*min(1.,SH.x*3.);e+=SH.z*(ln*1.4+.4);O=safe(vec4(col*e*k*beam(w)+vec3(1.,.86,.55)*f*.35*k,0.));}`;
+void main(){float k=cut(w);vec3 d=normalize(D),v=normalize(EYE-w);float fr=pow(max(0.,1.-abs(dot(d,v))),2.4),x=hex(vec2(h.x*3.4,h.y*4.6)),ln=smoothstep(.16,.02,x),f=0.;for(int i=0;i<8;i++){float t=HT[i].w;if(t<1.){float q=acos(clamp(dot(d,HT[i].xyz),-1.,1.));f+=(1.-t)*(smoothstep(.18,.0,abs(q-t*1.1))*.85+smoothstep(.32,.0,q)*(1.-t)*.9);}}
+  vec3 col=mix(vec3(1.,.55,.16),PINK,SH.y);float e=SH.x*(.012+fr*.06+ln*.02)+f*(.22+ln*1.3)*min(1.,SH.x*3.);e+=SH.z*(ln*1.4+.4);O=safe(vec4(col*e*k*beam(w)+vec3(1.,.86,.55)*f*.07*k,0.));}`;
 
 /** The beam of light over a fortress that has just fallen */
 export const RAY_VERTEX = `${HOLO_VERTEX}
@@ -175,14 +175,14 @@ in float k;in vec3 w;void main(){vec2 d=gl_PointCoord-.5;O=safe(vec4(AMBER*max(0
 
 // ---------- the room: two pictures of light, the wall screen, the hologram and its image in the glass
 export const SMOKE_FRAGMENT = `${HOLO_FRAGMENT}
-in float k;in vec3 w;uniform vec3 SC;void main(){if(oval(w)>1.06||w.z<TB.y)discard;vec2 d=gl_PointCoord-.5;O=safe(vec4(SC*max(0.,k)*smoothstep(.5,.05,length(d))*.45,0.));}`;
+in float k,up;in vec3 w;uniform vec3 SC;void main(){if(oval(w)>1.06||w.z<TB.y)discard;vec2 d=gl_PointCoord-.5;O=safe(vec4(SC*mix(vec3(1.),vec3(.8,.38,.25),up)*max(0.,k)*(up>0.?max(0.,exp(-dot(d,d)*16.)-.0183)*.6:smoothstep(.5,.05,length(d))*.45),0.));}`;
 
 export const SMOKE_VERTEX = `${HOLO_VERTEX}
-uniform vec4 AT;uniform float PX,SF;out float k;out vec3 w;
-// SF: 1 = smoke, soft and wide; 0 = sparks
-void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247));float z=fract(r.z+T*(.08+.05*r.x));
-  w=world(AT.xyz+vec3((r.x-.5)*AT.w, (r.y-.5)*AT.w, z*AT.w*2.4));k=AT.w>0.?smoothstep(0.,.15,z)*smoothstep(1.,.45,z)*(.35+.65*r.x):0.;
-  gl_Position=place(w);gl_PointSize=PX*mix(1.4+2.2*z,(4.+16.*z)*AT.w*FO.w*3.2,SF);k*=mix(1.,.16,SF);}`;
+uniform vec4 AT;uniform float PX;uniform vec2 SF;out float k,up;out vec3 w;
+// SF.x: 1 = puffs, soft and as wide as the base; 0 = sparks. SF.y: how fast they rise
+void main(){float i=float(gl_VertexID);vec3 r=fract(vec3(i*.7549,i*.5698,i*.3247));float z=fract(r.z+T*SF.y*(.08+.05*r.x));up=z*SF.x;
+  w=world(AT.xyz+vec3((r.x-.5)*AT.w*mix(1.,1.-.5*z,SF.x), (r.y-.5)*AT.w, z*AT.w*mix(2.4,1.,SF.x*step(2.,SF.y))));k=AT.w>0.?smoothstep(0.,.15,z)*smoothstep(1.,.45,z)*(.35+.65*r.x):0.;
+  gl_Position=place(w);gl_PointSize=PX*mix(1.4+2.2*z,(330.+420.*z)*AT.w*FO.w*TB.x/max(.1,gl_Position.w),SF.x);k*=mix(1.,.16,SF.x);}`;
 
 export const SMOKE_COUNT = 36;
 

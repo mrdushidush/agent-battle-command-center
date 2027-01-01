@@ -622,12 +622,12 @@ export class WarRoomRenderer {
     // smoke over a lost base and over one whose shield wears down, and the fire in which one falls
     p = use(smoke);
     gl.uniform1f(p.u('PX'), Math.max(1.5, t.h / 380));
-    const cloud = (slot: number, level: number, wide: number, colour: Vec3, soft: 0 | 1) => {
+    const cloud = (slot: number, level: number, wide: number, colour: Vec3, soft: 0 | 1, speed = 1) => {
       const at = spots[slot];
       const u = fortSize(level, slot);
-      gl.uniform4f(p.u('AT'), at.x, at.y, at.z + u * 0.3, u * wide);
+      gl.uniform4f(p.u('AT'), at.x, at.y, at.z + u * (speed > 1 ? 0.1 : 0.3), u * wide);
       gl.uniform3fv(p.u('SC'), colour);
-      gl.uniform1f(p.u('SF'), soft);
+      gl.uniform2f(p.u('SF'), soft, speed);
       gl.drawArrays(gl.POINTS, 0, S.SMOKE_COUNT);
     };
     for (const [slot, task] of battle.tasks) {
@@ -640,8 +640,8 @@ export class WarRoomRenderer {
       const level = battle.tasks.get(r.slot)?.level;
       const heat = clamp((2.6 - r.t) / 2.2) * clamp(r.t * 9);
       if (level === undefined || heat <= 0) continue;
-      cloud(r.slot, level, 1.5, [3.4 * heat, 1.25 * heat, 0.3 * heat], 1);
-      cloud(r.slot, level, 2.3, [5 * heat, 2.6 * heat, 0.9 * heat], 0);
+      cloud(r.slot, level, 1.5, [7 * heat, 3.4 * heat, 1.1 * heat], 1, 6);
+      cloud(r.slot, level, 2.3, [5 * heat, 2.6 * heat, 0.9 * heat], 0, 5);
     }
     p = use(shot);
     gl.uniform1f(p.u('NOW'), clock);
