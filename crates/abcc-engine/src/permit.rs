@@ -2,7 +2,8 @@
 //!
 //! ⚠ This is not a sandbox, and nothing here should be read as one: a test suite
 //! runs whatever the model wrote into it. It is a question at the right moment.
-//! Reading, building and testing go ahead; a command that installs something,
+//! Reading, building, testing and starting the project's own program with
+//! `cargo run` go ahead; a command that installs something,
 //! reaches the network, touches a path outside the workspace, or that this
 //! module cannot read with certainty waits for the operator.
 //!
@@ -320,10 +321,11 @@ fn knows(words: &[String]) -> bool {
                     .all(|c| c.is_ascii_digit() || ",$p".contains(c))
                 && !args[2..].iter().any(|a| a.starts_with('-'))
         }
+        // `run` starts the same code that `test` runs.
         "cargo" => {
             [
                 "build", "b", "check", "c", "test", "t", "clippy", "fmt", "doc", "tree",
-                "metadata", "bench",
+                "metadata", "bench", "run", "r",
             ]
             .contains(&first)
                 && !has(&["--config", "-Z", "--target-dir", "--open"])

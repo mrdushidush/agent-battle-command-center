@@ -241,8 +241,8 @@ so it is not for sharing. Another program that runs as you can read the key: tha
 
 **Commands.** In a run from the page, a command that is not on the list in
 `crates/abcc-engine/src/permit.rs` waits for your click. The list holds what a crew needs all day:
-building, testing, looking. ⚠ **It is no sandbox.** `cargo test` and `npm test` run whatever the
-tests say, and the model writes the tests. The list stops a model that wanders off. It does not stop
+building, testing, looking, and starting a Rust project's own program with `cargo run`. ⚠ **It is no
+sandbox.** `cargo test`, `cargo run` and `npm test` run what the model has written. The list stops a model that wanders off. It does not stop
 code that means harm.
 
 **Reviewers.** Nobody reads your work but you, until you pick a reviewer. From then on each finished
