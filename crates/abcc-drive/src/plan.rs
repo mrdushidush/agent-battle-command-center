@@ -382,9 +382,16 @@ fn looking(order: &Order) -> String {
         "\n## What is wanted from you now\n\n\
          Look around in the repository: how it is laid out, where this order belongs, what is \
          there already that it touches, and where and how its tests are written. Read no more \
-         than you need for that. Then stop asking for tools and write down what you found, in \
-         30 lines at most: the files and the functions with their names as they are, and \
-         whatever the order leaves open. Do not plan yet, and write no code.\n",
+         than you need for that. Then stop asking for tools and write two things down.\n\n\
+         First what you found, in 20 lines at most: the files and the functions with their \
+         names as they are.\n\n\
+         Then what you decide. Go through the order word by word. Say what each thing in it \
+         means, what goes in and what comes out, and what happens in the odd cases. Where the \
+         order leaves something open, decide it the way the operator would most likely want it. \
+         Work out one small example by hand for everything that calculates or changes something, \
+         with real values, and check it against the words of the order. This is the place to \
+         think and to change your mind: afterwards you only write down what is decided here. \
+         What only the operator can know, keep as a question. Write no code.\n",
     );
     text
 }
@@ -395,11 +402,14 @@ fn planning(order: &Order, found: &str) -> String {
         "" => "(You did not get to the end of looking around.)",
         found => found,
     };
-    let _ = write!(text, "\n## What you found in the repository\n\n{found}\n");
+    let _ = write!(
+        text,
+        "\n## What you found in the repository, and what you decided\n\n{found}\n"
+    );
     text.push_str(
         "\n## What is wanted from you now\n\n\
-         `notes` is yours, and nobody reads it. Settle there, in a few lines, what the order \
-         leaves open.\n\n\
+         `notes` is yours, and nobody reads it. If something is still open, settle it there, in \
+         a few lines.\n\n\
          Then split the order into tasks, in the order in which they are done. Use as few as it \
          takes, and one is fine. Each task:\n\n\
          - `title`: one short line that says what will be there afterwards.\n\
