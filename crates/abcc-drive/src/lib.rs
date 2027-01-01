@@ -70,7 +70,7 @@ use abcc_core::task::{AbortReason, Command, Refused, RequeueReason, TaskState};
 use abcc_engine::control::{ControlPoint, Keep, Watch};
 use abcc_engine::head::Head;
 use abcc_engine::permit::Permit;
-use abcc_engine::provider::{Body, Provider, Schema};
+use abcc_engine::provider::{Body, Provider, Schema, Thinking};
 use abcc_engine::tools::Tier;
 use abcc_engine::turn::{Limits, NoTools, PhaseEnded, PhaseReport, Tools, TurnLoop};
 use abcc_engine::workspace::{Toolchain, Workspace};
@@ -846,7 +846,10 @@ impl<'a> Driver<'a> {
 
         let provider = self.provider;
         let model = self.model.clone();
-        let limits = self.limits;
+        let limits = match head {
+            Head::Builders => self.limits,
+            _ => reads(self.limits),
+        };
         let ceiling = self.ceiling;
         let secrets = self.secrets.clone();
 
@@ -1317,6 +1320,19 @@ struct Call<'a> {
     /// `None` for an artifact that is prose, [`judge::REVIEW`] for one with a
     /// declared shape. See [`Driver::phase`].
     schema: Option<Schema>,
+}
+
+/// The settings of a unit that reads and reports: it doesn't think first, unless
+/// the operator asked for that.
+///
+/// Measured on the champion, 2027-01-01, on twelve small changes, eight of them
+/// with a planted fault. Without thinking the review found seven and accused no
+/// good change, in four seconds each. With it a review of 180 lines thought for
+/// 143 seconds, ran into the ceiling and said nothing at all, and a scout thought
+/// for 144 seconds about three files.
+fn reads(mut limits: Limits) -> Limits {
+    limits.sampling.thinking = limits.sampling.thinking.or(Some(Thinking::Off));
+    limits
 }
 
 /// Where an attempt forks from, and whose work is under it.

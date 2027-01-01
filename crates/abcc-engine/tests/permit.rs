@@ -291,3 +291,55 @@ fn a_known_command_is_not_asked_about_and_every_tool_that_starts_one_can_ask() {
         ]
     );
 }
+
+/// The packages of a JavaScript project are borrowed from the operator's checkout,
+/// so they lie outside. Looking into them is half of the work on such a project.
+#[test]
+fn borrowed_packages_are_read_without_a_question_and_never_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (root, own) = (
+        dir.path().join("work"),
+        dir.path().join("own").join("node_modules"),
+    );
+    for folder in [&root.join("node_modules/.bin"), &own.join("zod")] {
+        std::fs::create_dir_all(folder).expect("folder");
+    }
+    std::fs::write(own.join("zod/index.d.ts"), "types").expect("write");
+    std::fs::write(root.join("node_modules/.bin/tsc"), "").expect("write");
+    link(&own.join("zod"), &root.join("node_modules").join("zod"));
+
+    let ask = |command: &str| !is_known(command, &root);
+    for command in [
+        "cat node_modules/zod/index.d.ts | head -40",
+        "ls node_modules/zod",
+        "npx tsc --noEmit",
+        "npx --no-install tsc -p .",
+        "npm run type-check",
+    ] {
+        assert!(!ask(command), "asked about: {command}");
+    }
+    for command in [
+        "touch node_modules/zod/new",
+        "mkdir node_modules/zod/new",
+        // not installed, so it would come from the network
+        "npx vitest run",
+        "npx cowsay hi",
+        "npm install zod",
+    ] {
+        assert!(ask(command), "ran without a question: {command}");
+    }
+
+    let no = Arc::new(Says(Answer::Refused, Mutex::default()));
+    let read = run(
+        &root,
+        &no,
+        "read_file",
+        r#"{"path":"node_modules/zod/index.d.ts"}"#,
+    );
+    assert!(read.text.contains("types"), "{}", read.text);
+    let write = r#"{"path":"node_modules/zod/index.d.ts","content":"x"}"#;
+    let write = run(&root, &no, "write_file", write);
+    assert!(write.text.contains("outside"), "{}", write.text);
+    let kept = std::fs::read_to_string(own.join("zod/index.d.ts")).expect("read");
+    assert_eq!(kept, "types");
+}

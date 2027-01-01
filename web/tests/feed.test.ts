@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { latest, newCampaign, results, take } from '../src/log/campaign';
+import { latest, newCampaign, results, take, toCome } from '../src/log/campaign';
 import type { Event, Logged } from '../src/log/events';
 import { currentVoice, hear, join, takeAll } from '../src/log/store';
 import { answersText } from '../src/ui/Order';
@@ -192,6 +192,8 @@ describe('the words of the model', () => {
     expect(sentences(`${text} all the tests.`).at(-1)).toBe('Then I run all the tests.');
     expect(sentences('Now I read the state of src/lib.rs and')).toEqual([]);
     expect(sentences('')).toEqual([]);
+    const plan = 'I know enough now to plan it.\n{"summary": "A timer with a dark page. It counts down.", "tasks": [{"title": "Write the timer and test it", "what": "Create the file src/timer.js first.\\n\\nThen test that it says \\"done\\" at the end.", "level": 3}, {"title": "Put it on';
+    expect(sentences(plan)).toEqual(['I know enough now to plan it.', 'A timer with a dark page.', 'Write the timer and test it', 'Create the file src/timer.js first.', "Then test that it says ''done'' at the end."]);
   });
 
   it('are left out when the model is far ahead', () => {
@@ -258,6 +260,8 @@ it('shows the work of an order when the last of it is done', () => {
   const [created3, edge] = third;
   const campaign = fold(log(task, task, created3, after, edge, won(1), { kind: 'task_transitioned', task: 2, to: { state: 'aborted', reason: { reason: 'operator' } } }));
   expect(results([...campaign.tasks.values()])).toEqual([]);
+  const waits = (n: number) => toCome([...fold(log(task, task, created3, after, edge)).tasks.values()], n).map((t) => t.id);
+  expect([waits(1), waits(2), waits(3)]).toEqual([[2, 3], [3], []]);
   // went on without the second one
   expect(ready(won(1), { kind: 'task_transitioned', task: 2, to: { state: 'aborted', reason: { reason: 'operator' } } })).toEqual([1]);
 });

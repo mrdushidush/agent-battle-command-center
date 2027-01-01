@@ -8,10 +8,10 @@ use std::io::{ErrorKind, Write};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use abcc_web::{Config, Live, bind, key, link};
+use abcc_web::{Config, bind, key, link};
 
-use crate::runner::Runner;
-use crate::{AppError, Invocation, VERSION, cli, ops};
+use crate::projects::Projects;
+use crate::{AppError, Invocation, VERSION, cli};
 
 /// Serve until the process is stopped.
 ///
@@ -25,10 +25,9 @@ pub fn serve(
     run: &cli::Run,
     out: &mut impl Write,
 ) -> Result<(), AppError> {
-    let ground = ops::ground(invocation)?;
-    // Opened once before the port is taken: a log that will not open is an
-    // answer for the terminal and not for a page.
-    ops::open_log(&ground.home)?;
+    // Before the port is taken: a log that will not open is an answer for the
+    // terminal and not for a page.
+    let (projects, place, ground) = Projects::open(invocation, run)?;
     let key = key::load_or_create(&ground.home.root().join("web.key"))?;
     let listener = bind(port).map_err(|e| match e.kind() {
         ErrorKind::AddrInUse => AppError::Refused(format!(
@@ -54,15 +53,9 @@ pub fn serve(
         )?;
         out.flush()?;
     }
-    let live = Arc::new(Live::default());
     let config = Config {
-        crew: Arc::new(Runner::new(invocation, run, Arc::clone(&live))?),
-        live,
-        log: ground.home.log(),
-        repo: repo.file_name().map_or_else(
-            || repo.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        ),
+        place,
+        projects: Arc::new(projects),
         version: VERSION.to_owned(),
         key,
     };

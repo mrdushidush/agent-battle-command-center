@@ -52,6 +52,7 @@ export type Event =
   | { kind: 'tool_call_started'; attempt: number; tool: string }
   | { kind: 'tool_call_ended'; attempt: number; tool: string; exit: number | null; unmeasured?: object | null; output?: string }
   | { kind: 'claim_recorded'; attempt: number; claim: { by: string; text: string } }
+  | { kind: 'phase_ended'; attempt: number; by: string }
   | { kind: 'rung_recorded'; attempt: number; outcome: Rung }
   | { kind: 'operator_prompted'; task: number; question: string }
   | { kind: 'permission_asked'; task: number; command: string }
@@ -100,6 +101,7 @@ export interface Settings {
 /** The buttons. The Rust side is `Order` in `crates/abcc-web/src/lib.rs`. */
 export type Order =
   | { order: 'start' }
+  | { order: 'checks'; line: string }
   | { order: 'pause' | 'continue' | 'stop'; task: number }
   | { order: 'redirect'; task: number; prompt: string }
   | { order: 'answer'; asked: number; allowed: boolean }

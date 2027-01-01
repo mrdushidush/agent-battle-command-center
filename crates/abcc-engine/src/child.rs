@@ -259,17 +259,15 @@ impl Killer {
     /// [`Why::Cancelled`], which is neither a pass nor a failure. The first
     /// killer wins; a second call does not overwrite the reason.
     ///
-    /// ⚠ It ends *this* child. A grandchild the tool started is not reached by
-    /// it, and this platform offers no reliable way to reach one without Win32
-    /// job-object code — the same fact that makes the posture blast radius rather
-    /// than a boundary.
+    /// It ends the programs that the child started too. ⚠ One that was detached
+    /// on purpose can get away, so this is no boundary.
     ///
     /// # Errors
     ///
     /// Whatever the OS says. A child that has already exited is not an error.
     pub fn kill(&self, by: impl Into<String>) -> std::io::Result<()> {
         let _ = self.killed_by.set(by.into());
-        self.child.kill()
+        end(&self.child)
     }
 
     /// The process id, for the console and for an operator with a task manager.
@@ -311,15 +309,8 @@ impl ToolChild {
     /// only honest probe is to execute.
     pub fn spawn(spec: &Spawn) -> Result<ToolChild, Why> {
         let mut command = Command::new(&spec.program);
-        command
-            .args(&spec.args)
-            .current_dir(&spec.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        scrub_env(&mut command);
-
-        let child = SharedChild::spawn(&mut command).map_err(|e| {
+        prepare(&mut command, spec);
+        let child = start(&mut command, spec).map_err(|e| {
             let binary = spec.program.to_string_lossy().into_owned();
             if e.kind() == std::io::ErrorKind::NotFound {
                 Why::CheckerNotOnHost { binary }
@@ -406,14 +397,14 @@ impl ToolChild {
             Ok(None) => {
                 // The budget is spent. Kill first, then reap, so the pipes close
                 // and the drainers can finish.
-                let _ = self.child.kill();
+                let _ = end(&self.child);
                 let _ = self.child.wait();
                 self.await_drainers();
                 let after_ms = elapsed_ms(self.started);
                 (None, Some(Why::Timeout { after_ms }))
             }
             Err(e) => {
-                let _ = self.child.kill();
+                let _ = end(&self.child);
                 self.await_drainers();
                 (
                     None,
@@ -485,6 +476,59 @@ impl ToolChild {
 #[must_use]
 pub const fn confinement() -> Confinement {
     Confinement::Cwd
+}
+
+/// On Windows `npm` is a file called `npm.cmd`, which only a shell finds by its
+/// short name.
+fn start(command: &mut Command, spec: &Spawn) -> std::io::Result<SharedChild> {
+    let named = Path::new(&spec.program);
+    let short = named.extension().is_none() && named.components().count() == 1;
+    match SharedChild::spawn(command) {
+        Err(e) if cfg!(windows) && short && e.kind() == std::io::ErrorKind::NotFound => {
+            let mut script = spec.program.clone();
+            script.push(".cmd");
+            let mut command = Command::new(script);
+            prepare(&mut command, spec);
+            SharedChild::spawn(&mut command)
+        }
+        started => started,
+    }
+}
+
+fn prepare(command: &mut Command, spec: &Spawn) {
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own group, so that all it starts can be ended with it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    scrub_env(command);
+}
+
+/// End a child and everything it started. `npm test` is a shell that starts Node,
+/// which starts a shell, which starts the tests: ending the first one alone
+/// leaves the others at work, in a folder that is about to be removed.
+fn end(child: &SharedChild) -> std::io::Result<()> {
+    let id = child.id().to_string();
+    let mut all = if cfg!(windows) {
+        let mut command = Command::new("taskkill");
+        command.args(["/PID", &id, "/T", "/F"]);
+        command
+    } else {
+        let mut command = Command::new("kill");
+        command.args(["-KILL", "--", &format!("-{id}")]);
+        command
+    };
+    // Where this does not work, the child itself is still ended below.
+    let _ = all
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    child.kill()
 }
 
 /// `env_clear()` plus the allowlist, applied in that order so a variable can only

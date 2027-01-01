@@ -45,6 +45,7 @@ pub mod control;
 pub mod edit;
 pub mod evict;
 pub mod head;
+mod node;
 pub mod openai;
 pub mod patch;
 pub mod permit;

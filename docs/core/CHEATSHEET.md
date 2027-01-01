@@ -100,6 +100,23 @@ ask for another plan, or drop the order. They run one after the other, each on
 the work of the one before it, and you accept all of it as one commit. For
 something small, **Do it right away** puts one task on the board without a plan.
 
+## How the work is checked, and other projects
+
+```powershell
+abcc checks                      # what decides here whether a task is done
+abcc checks "npm run verify"     # this command from now on
+abcc checks --default            # again what the repository says itself
+abcc new my-app --kind page      # a new project: rust, python, js, ts or page
+```
+
+Without a word from you it is `cargo test`, `pytest`, or the test, typecheck and
+lint scripts of `package.json`. A command of your own counts as passed when it
+ends with 0.
+
+On the page of `abcc serve`, press the name of the repository: there you change
+the check, open another project, or make a new one. Started outside of a
+repository, `abcc serve` opens the last one.
+
 ## Three commands for looking
 
 * `abcc replay t42` — one task, after the fact. Start here, always.

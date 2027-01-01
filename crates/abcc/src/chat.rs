@@ -46,7 +46,7 @@ use crossterm::event::{self as keys, KeyCode, KeyEventKind, KeyModifiers};
 use crate::line_editor::{LineEditor, ReadOutcome};
 use crate::lock::FleetLock;
 use crate::run::{Confirmed, confirm_model, limits_for, report_boot, report_chat};
-use crate::{AppError, Invocation, cli, land, models, ops};
+use crate::{AppError, Invocation, checks, cli, land, models, ops};
 
 const HELP: &str = concat!(
     "  /diff   what this chat has changed so far\n",
@@ -144,6 +144,9 @@ pub fn chat(
         .limits(limits)
         .ceiling(ceiling)
         .secrets(ops::secrets());
+        if let Some(toolchain) = checks::typed(&ground.home)? {
+            driver = driver.toolchain(toolchain);
+        }
         let landed = driver.chat(task, UnitId(0), cause, &mut body, &mut terminal, &deltas)?;
         report_chat(&landed, out)?;
         // A refused tree comes back to the operator, and the operator is here.

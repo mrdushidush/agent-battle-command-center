@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use abcc::cli::{Command, Invocation, Run};
+use abcc::cli::{Command, Invocation, Run, TaskRef};
 use abcc_core::attempt::{AttemptOutcome, Cause};
 use abcc_core::event::{Control, Event};
 use abcc_core::outcome::{Measurement, Outcome};
@@ -449,9 +449,13 @@ impl Page {
     }
 
     fn models(&self) -> Value {
+        self.ask("models")
+    }
+
+    fn ask(&self, what: &str) -> Value {
         let answer = self
             .client
-            .get(format!("{}/api/models", self.at.0))
+            .get(format!("{}/api/{what}", self.at.0))
             .header("Authorization", format!("Bearer {}", self.at.1))
             .send()
             .expect("answer");
@@ -1596,10 +1600,109 @@ fn an_order_is_done_again_or_thrown_away_as_a_whole() {
     // What was to come after the old second comes after the new one.
     assert_eq!(page.state(third), TaskState::Queued);
     assert_eq!(page.log().base(third).expect("base"), Base::Waits(two));
+    // Nor does a run in the terminal begin with it.
+    let alone = Invocation {
+        repo: Some(page.root()),
+        home: Some(page.home.clone()),
+        command: Command::Run(Box::new(Run {
+            task: Some(TaskRef(third.born().get())),
+            model: Some(MODEL.to_owned()),
+            base_url: Some(base),
+            ..Run::default()
+        })),
+    };
+    let refused = abcc::dispatch(&alone, &mut Vec::new()).expect_err("too early");
+    assert!(refused.to_string().contains("goes on from"), "{refused}");
 
     page.do_press(&json!({"order": "discard", "task": one.born().get()}));
-    for task in [one, two] {
+    for task in [one, two, third] {
         let state = page.state(task);
         assert!(matches!(state, TaskState::Aborted { .. }), "{state:?}");
     }
+}
+
+/// What decides is the operator's own line, when there is one.
+#[test]
+fn a_typed_in_check_decides_about_the_work() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Runs("echo two >> notes.txt"));
+    let page = Page::open(&base);
+    assert_eq!(page.ask("checks"), json!({"commands": [], "typed": null}));
+    let line = "echo '1 passed' && grep -q two notes.txt";
+    page.do_press(&json!({"order": "checks", "line": line}));
+    assert_eq!(
+        page.ask("checks"),
+        json!({"commands": [line], "typed": line})
+    );
+
+    let works = |title: &str| {
+        let task = page.task(title);
+        page.do_press(&json!({"order": "start"}));
+        let asked = wait("a question", || {
+            page.events()
+                .into_iter()
+                .rev()
+                .find_map(|(seq, e)| match e {
+                    Event::PermissionAsked { task: of, .. } if of == task => Some(seq),
+                    _ => None,
+                })
+        });
+        page.do_press(&json!({"order": "answer", "asked": asked.get(), "allowed": true}));
+        assert_eq!(page.over(), None);
+        page.state(task)
+    };
+    let won = works("add a line");
+    assert!(matches!(won, TaskState::Accomplished { .. }), "{won:?}");
+
+    page.do_press(&json!({"order": "checks", "line": "echo no; exit 1"}));
+    let lost = works("add another line");
+    assert!(!matches!(lost, TaskState::Accomplished { .. }), "{lost:?}");
+
+    page.do_press(&json!({"order": "checks", "line": " "}));
+    assert_eq!(page.ask("checks"), json!({"commands": [], "typed": null}));
+}
+
+/// A new project from the page: made, opened, with its own log, and remembered.
+#[test]
+fn the_page_makes_a_project_and_turns_to_it() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    page.task("in the first one");
+    let beside = page.root().parent().expect("folder").to_path_buf();
+    let projects = page.ask("projects");
+    assert_eq!(projects["at"], json!(page.root().display().to_string()));
+    assert_eq!(projects["folder"], json!(beside.display().to_string()));
+
+    let turn = |body: &Value| {
+        let answer = page
+            .client
+            .post(format!("{}/api/projects", page.at.0))
+            .header("Authorization", format!("Bearer {}", page.at.1))
+            .body(body.to_string())
+            .send()
+            .expect("answer");
+        (answer.status().as_u16(), answer.text().expect("text"))
+    };
+    let new = |name: &str| json!({"new": {"folder": beside, "name": name, "kind": "js"}});
+    let (status, why) = turn(&new("subject"));
+    assert_eq!(status, 409);
+    assert!(why.contains("there already"), "{why}");
+    let (status, why) = turn(&new("fresh"));
+    if why.starts_with("This needs") {
+        return;
+    }
+    assert_eq!((status, why.as_str()), (204, ""));
+    let about = page.ask("about");
+    assert_eq!(
+        (&about["repo"], &about["head"]),
+        (&json!("fresh"), &json!(0))
+    );
+    assert_eq!(page.ask("checks")["commands"], json!(["npm test"]));
+    let first = page.root().display().to_string();
+    assert_eq!(page.ask("projects")["known"], json!([first]));
+
+    let (status, why) = turn(&json!({"open": {"path": beside}}));
+    assert_eq!(status, 409);
+    assert!(why.contains("no git repository"), "{why}");
+    assert_eq!(turn(&json!({"open": {"path": page.root()}})).0, 204);
+    assert!(page.ask("about")["head"].as_i64() > Some(0), "its own log");
 }

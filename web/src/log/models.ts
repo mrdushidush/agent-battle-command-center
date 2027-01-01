@@ -53,7 +53,7 @@ export const FIELDS: readonly Field[] = [
     loading: true,
   },
   { name: 'longest_answer', label: 'Longest answer', help: 'One answer is cut off here, thinking included. Counted in tokens.', kind: 'number' },
-  { name: 'thinking', label: 'Thinking', help: 'Without it the model is much faster, and worse at hard tasks.', kind: 'thinking' },
+  { name: 'thinking', label: 'Thinking', help: 'Without it the model is much faster, and worse at hard tasks. Left empty, only the Coder thinks: Scout, QA and CTO read and answer right away.', kind: 'thinking' },
   { name: 'temperature', label: 'Temperature', help: 'At 0 it takes the most likely word each time, which is best for code. Higher is more varied.', kind: 'number', step: 0.1 },
   { name: 'longest_thinking', label: 'Longest thinking', help: 'ABCC ends an answer that has thought for this many letters.', kind: 'number', rare: true },
   { name: 'top_p', label: 'Top P', help: 'Choose only from the likeliest words that together make up this share. 1 is all words.', kind: 'number', step: 0.05, rare: true },

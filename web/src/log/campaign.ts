@@ -87,6 +87,16 @@ export const isOver = (t: TaskView) => OVER.includes(t.state);
 export const isRunning = (t: TaskView) => t.state === 'deployed' || t.state === 'engaged';
 /** The work is good and nobody has put it on the branch yet */
 export const isReady = (t: TaskView) => t.state === 'accomplished' && !t.landed;
+/** The tasks of the same order that wait for this one, straight or through others */
+export function toCome(tasks: readonly TaskView[], task: number): TaskView[] {
+  const waits = new Set([task]);
+  // a task is always newer than the one it comes after, except one that was ordered again
+  for (let found = 0; found !== waits.size; ) {
+    found = waits.size;
+    for (const t of tasks) if (t.after !== null && waits.has(t.after)) waits.add(t.id);
+  }
+  return tasks.filter((t) => t.id !== task && waits.has(t.id) && t.state === 'queued');
+}
 /**
  * The work that waits for the operator: good, and nothing else of its order is
  * still to come. Accepting the last task of an order takes all of them.

@@ -507,6 +507,9 @@ pub enum Reading {
     /// recoverable" for a linter is mildly wrong, while a type that distinguishes
     /// them costs every consumer a branch that changes no decision.
     ExitOnly,
+    /// A runner that is only known by its words: whatever `npm test` starts, or
+    /// a line that the operator typed in. See [`classify_any_tests`].
+    Any,
 }
 
 impl Reading {
@@ -516,6 +519,7 @@ impl Reading {
         match self {
             Reading::Cargo => classify_cargo_tests(rung, sha, exit, out),
             Reading::Python => classify_python_tests(rung, sha, exit, out),
+            Reading::Any => classify_any_tests(rung, sha, exit, out),
             Reading::ExitOnly => Outcome::Measured(Measurement {
                 rung: rung.to_owned(),
                 sha: sha.to_owned(),
@@ -616,6 +620,101 @@ pub fn classify_cargo_tests(rung: &str, sha: &str, exit: i32, out: &str) -> Outc
     })
 }
 
+/// A test run of a runner nobody named beforehand: vitest, jest, mocha, Node's
+/// own, or several of them behind each other.
+///
+/// The exit decides. What the text adds is whether there was anything to run:
+/// `npm test` also fails when there is no test script, and Node's runner is
+/// happy with no tests at all.
+#[must_use]
+pub fn classify_any_tests(rung: &str, sha: &str, exit: i32, out: &str) -> Outcome {
+    let out = without_colour(out);
+    let counts = summaries(&out);
+    let empty = [
+        "No test files found",
+        "No tests found",
+        "no test specified",
+        "Missing script: \"test\"",
+        "no tests ran",
+    ]
+    .iter()
+    .find_map(|says| out.lines().find(|l| l.contains(says)));
+    let nothing = counts.as_ref().is_some_and(|c| c.run == 0);
+    if nothing || (counts.is_none() && empty.is_some()) {
+        return Outcome::Unmeasured {
+            rung: rung.to_owned(),
+            why: Why::NothingToRun {
+                detail: empty.map_or_else(|| "0 tests".to_owned(), |l| l.trim().to_owned()),
+            },
+        };
+    }
+    Outcome::Measured(Measurement {
+        rung: rung.to_owned(),
+        sha: sha.to_owned(),
+        exit,
+        // pytest and a few others, whose words could also be a linter's
+        counts: counts.or_else(|| counts_from(&out).filter(|c| c.run > 0)),
+        detail: evidence(&out),
+    })
+}
+
+/// What the runners that are known by their last lines counted, added up.
+fn summaries(out: &str) -> Option<Counts> {
+    let (mut passed, mut failed, mut found) = (0, 0, false);
+    for line in out.lines() {
+        // `packages/api test:       Tests  5 passed (5)`
+        let (words, whole) = match line
+            .split_once("Tests ")
+            .or_else(|| line.split_once("Tests:"))
+        {
+            Some((_, rest)) => (rest, true),
+            None => match line.split_once("test result:") {
+                Some((_, rest)) => (rest, true),
+                None => (line.trim_start_matches(['ℹ', '#', ' ', '\t']), false),
+            },
+        };
+        let words: Vec<&str> = words
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        for pair in words.windows(2) {
+            let (n, word) = match (pair[0].parse::<u32>(), pair[1].parse::<u32>()) {
+                (Ok(n), Err(_)) => (n, pair[1]),
+                // Node: `pass 5`
+                (Err(_), Ok(n)) if !whole && words.len() == 2 => (n, pair[0]),
+                _ => continue,
+            };
+            match word {
+                "passed" if whole => passed += n,
+                "failed" if whole => failed += n,
+                // mocha, bun and Node, each with a line of its own for it
+                "passing" | "pass" if !whole && pair[0] == words[0] => passed += n,
+                "failing" | "fail" if !whole && pair[0] == words[0] => failed += n,
+                _ => continue,
+            }
+            found = true;
+        }
+    }
+    found.then_some(Counts {
+        run: passed + failed,
+        passed,
+        failed,
+    })
+}
+
+/// Without the signs that colour a terminal.
+fn without_colour(out: &str) -> String {
+    let mut plain = String::with_capacity(out.len());
+    let mut rest = out;
+    while let Some((before, after)) = rest.split_once("\u{1b}[") {
+        plain.push_str(before);
+        rest = after
+            .find(|c: char| c.is_ascii_alphabetic())
+            .map_or("", |end| &after[end + 1..]);
+    }
+    plain + rest
+}
+
 /// The most evidence lines kept, and the most characters. Both are caps on a
 /// durable record rather than on what an operator may read: the whole output is
 /// in the worktree, and this is the part that travels.
@@ -656,7 +755,9 @@ pub fn evidence(out: &str) -> String {
             break;
         }
         // `error`, `error:` and rustc's `error[E0004]` all start this way.
-        if line.starts_with("error") {
+        // So do the others that put the fault above a long tail: vitest, jest, tsc.
+        let fault = ["error", "FAIL ", "AssertionError", "not ok", "✖", "×"];
+        if fault.iter().any(|f| line.starts_with(f)) || line.contains(": error TS") {
             kept.push(line);
         }
     }

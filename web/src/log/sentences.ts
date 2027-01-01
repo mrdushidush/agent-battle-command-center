@@ -22,10 +22,25 @@ export interface Sentence {
   end: number;
 }
 
+/** A plan is written as JSON. Its words are for people, its keys and quotes are not. Every place stays where it was. */
+function withoutForm(text: string): string {
+  const from = text.search(/^\s*\{\s*"\w+"\s*:/m);
+  if (from < 0) return text;
+  const blank = (form: string) => `\n${' '.repeat(form.length - 1)}`;
+  const words = text
+    .slice(from)
+    .replace(/\\n/g, ' \n')
+    .replace(/\\"/g, "''")
+    .replace(/"\w+"\s*:\s*(?:"|[[{\d]*)/g, blank)
+    .replace(/"\s*[,\]}]+/g, blank)
+    .replace(/^[\s{}[\],"]*[{}[\],"]/gm, blank);
+  return text.slice(0, from) + words;
+}
+
 /** The finished sentences in a text that is still being written, without the code in it */
 function finished(text: string): Sentence[] {
   // blanked and not cut out, so that every place stays where it was
-  const seen = text.replace(/```[^]*?(?:```|$)/g, (code) => code.replace(/[^\n]/g, ' '));
+  const seen = withoutForm(text).replace(/```[^]*?(?:```|$)/g, (code) => code.replace(/[^\n]/g, ' '));
   const found: Sentence[] = [];
   let at = 0;
   for (const line of seen.split('\n')) {

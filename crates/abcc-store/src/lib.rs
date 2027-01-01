@@ -134,6 +134,66 @@ pub struct Store {
     conn: Connection,
 }
 
+/// Writes that are kept together. See [`Store::together`].
+pub struct Together<'a> {
+    at_ms: i64,
+    tx: Transaction<'a>,
+}
+
+impl Together<'_> {
+    /// As [`Store::append`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the write fails or the event cannot be projected.
+    pub fn append(&self, event: Event) -> Result<Logged> {
+        let logged = write_event(&self.tx, self.at_ms, event)?;
+        project(&self.tx, &logged)?;
+        Ok(logged)
+    }
+
+    /// As [`Store::apply`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the task is unknown or the write fails.
+    pub fn apply(&self, task: TaskId, command: Command) -> Result<Applied> {
+        let (tx, at_ms) = (&self.tx, self.at_ms);
+        let from = read_state(tx, task)?.ok_or(StoreError::NoSuchTask(task))?;
+
+        // The seq is reserved before the decision, because the resulting state
+        // carries it: `since` is a position in this log, which is what makes
+        // *when* and *where in the replay* the same fact. Reserving means one
+        // extra UPDATE inside a transaction that is already fsync-bound.
+        let seq = reserve(tx)?;
+
+        let applied = match from.apply(&command, seq) {
+            Ok(to) => {
+                let event = Event::TaskTransitioned {
+                    task,
+                    command,
+                    from,
+                    to,
+                };
+                let logged = fill(tx, seq, at_ms, event)?;
+                project(tx, &logged)?;
+                Applied::Moved(logged)
+            }
+            Err(refusal) => {
+                let event = Event::CommandRefused {
+                    task,
+                    command,
+                    state: from,
+                    refusal: refusal.to_string(),
+                };
+                let logged = fill(tx, seq, at_ms, event)?;
+                Applied::Refused { logged, refusal }
+            }
+        };
+        Ok(applied)
+    }
+}
+
 impl Store {
     /// Open or create the log, apply the pragmas, and rebuild the projection.
     ///
@@ -256,28 +316,26 @@ impl Store {
     ///
     /// Fails if the write fails or the event cannot be projected.
     pub fn append(&mut self, event: Event) -> Result<Logged> {
-        let at_ms = now_ms();
-        let tx = self.writing()?;
-        let logged = write_event(&tx, at_ms, event)?;
-        project(&tx, &logged)?;
-        tx.commit()?;
-        Ok(logged)
+        self.together(|log| log.append(event))
     }
 
-    /// Several events that are only true together: all of them, or none.
+    /// Several writes that are only true together: all of them, or none when one
+    /// fails or the program ends in between.
     ///
     /// # Errors
     ///
-    /// Fails if a write fails or an event cannot be projected.
-    pub fn append_all(&mut self, events: impl IntoIterator<Item = Event>) -> Result<()> {
-        let at_ms = now_ms();
-        let tx = self.writing()?;
-        for event in events {
-            let logged = write_event(&tx, at_ms, event)?;
-            project(&tx, &logged)?;
-        }
-        tx.commit()?;
-        Ok(())
+    /// What `write` fails with, or a write that fails.
+    pub fn together<T, E: From<StoreError>>(
+        &mut self,
+        write: impl FnOnce(&Together<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let log = Together {
+            at_ms: now_ms(),
+            tx: self.writing()?,
+        };
+        let done = write(&log)?;
+        log.tx.commit().map_err(StoreError::from)?;
+        Ok(done)
     }
 
     /// 🚨 **The one write path.** Every lifecycle transition goes through here:
@@ -290,43 +348,7 @@ impl Store {
     /// machine rejects is **not** an error — it comes back as
     /// [`Applied::Refused`], with the refusal recorded on the log.
     pub fn apply(&mut self, task: TaskId, command: Command) -> Result<Applied> {
-        let at_ms = now_ms();
-        let tx = self.writing()?;
-
-        let from = read_state(&tx, task)?.ok_or(StoreError::NoSuchTask(task))?;
-
-        // The seq is reserved before the decision, because the resulting state
-        // carries it: `since` is a position in this log, which is what makes
-        // *when* and *where in the replay* the same fact. Reserving means one
-        // extra UPDATE inside a transaction that is already fsync-bound.
-        let seq = reserve(&tx)?;
-
-        let applied = match from.apply(&command, seq) {
-            Ok(to) => {
-                let event = Event::TaskTransitioned {
-                    task,
-                    command,
-                    from,
-                    to,
-                };
-                let logged = fill(&tx, seq, at_ms, event)?;
-                project(&tx, &logged)?;
-                Applied::Moved(logged)
-            }
-            Err(refusal) => {
-                let event = Event::CommandRefused {
-                    task,
-                    command,
-                    state: from,
-                    refusal: refusal.to_string(),
-                };
-                let logged = fill(&tx, seq, at_ms, event)?;
-                Applied::Refused { logged, refusal }
-            }
-        };
-
-        tx.commit()?;
-        Ok(applied)
+        self.together(|log| log.apply(task, command))
     }
 
     // -- reading -----------------------------------------------------------
@@ -442,6 +464,30 @@ impl Store {
             )
             .optional()?
             .map(|seq| TaskId::at(Seq::new(seq))))
+    }
+
+    /// The tasks that this one comes after, the nearest one first. One that was
+    /// ordered again is not among them, and the new one is.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a query fails or a stored value will not deserialize.
+    pub fn follows(&self, task: TaskId) -> Result<Vec<TaskId>> {
+        let mut all = Vec::new();
+        let mut next = self.before(task)?;
+        while let Some(before) = next {
+            next = if let Some(TaskState::Aborted {
+                reason: AbortReason::Superseded { by },
+                ..
+            }) = self.task(before)?.map(|row| row.state)
+            {
+                Some(by)
+            } else {
+                all.push(before);
+                self.before(before)?
+            };
+        }
+        Ok(all)
     }
 
     /// What a task that has not run yet starts from.

@@ -34,13 +34,13 @@ use abcc_engine::openai::OpenAiCompat;
 use abcc_engine::tools::Tier;
 use abcc_engine::turn::{Limits, PhaseEnded, PhaseReport};
 use abcc_gate::Measured;
-use abcc_store::{Reconciled, Store};
+use abcc_store::{Base, Reconciled, Store};
 use abcc_tui::Theme;
 
 use crate::confirm::Listing;
 use crate::desk::{Desk, VERBS};
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, confirm, home, models, ops, pulse, weights};
+use crate::{AppError, Invocation, checks, cli, confirm, home, models, ops, pulse, weights};
 
 /// Run one attempt and report where it landed.
 ///
@@ -104,7 +104,7 @@ pub fn attempt(
     // does not end. `main` returning is what stops it.
     thread::spawn(move || desk.serve(std::io::stderr()));
 
-    let landed = Driver::new(
+    let mut driver = Driver::new(
         &mut store,
         &ground.repo,
         &provider,
@@ -113,8 +113,11 @@ pub fn attempt(
     )
     .limits(limits)
     .ceiling(run.ceiling.unwrap_or(Tier::Exec))
-    .secrets(ops::secrets())
-    .run(task, unit, Cause::Fresh, &mut control)?;
+    .secrets(ops::secrets());
+    if let Some(toolchain) = checks::typed(&ground.home)? {
+        driver = driver.toolchain(toolchain);
+    }
+    let landed = driver.run(task, unit, Cause::Fresh, &mut control)?;
 
     report(&landed, out)
 }
@@ -190,17 +193,26 @@ fn choose(
                 route.replace("{id}", &id.to_string())
             )));
         }
+        if let Base::Waits(before) = store.base(id)? {
+            return Err(AppError::Refused(format!(
+                "{id} goes on from the work of {before}, which is not done yet. `abcc board` says \
+                 what that one is waiting for."
+            )));
+        }
         return Ok(id);
     }
-    let queued = store
-        .tasks()?
-        .into_iter()
-        .find(|row| row.state == TaskState::Queued)
-        .ok_or_else(|| {
-            AppError::Refused(
-                "nothing is queued. `abcc task \"<what to do>\"` puts one on the board.".to_owned(),
-            )
-        })?;
+    let mut ready = None;
+    for row in store.tasks()? {
+        if row.state == TaskState::Queued && !matches!(store.base(row.id)?, Base::Waits(_)) {
+            ready = Some(row);
+            break;
+        }
+    }
+    let queued = ready.ok_or_else(|| {
+        AppError::Refused(
+            "nothing is queued. `abcc task \"<what to do>\"` puts one on the board.".to_owned(),
+        )
+    })?;
     writeln!(out, "task  {} {}", queued.id, queued.title)?;
     Ok(queued.id)
 }

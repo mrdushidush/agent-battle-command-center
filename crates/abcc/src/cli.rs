@@ -11,6 +11,8 @@ use std::time::Duration;
 use abcc_engine::{Sampling, Temperature, Tier};
 use abcc_tui::Theme;
 
+use crate::starter::Kind;
+
 /// What to do, and the two things every subcommand shares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
@@ -32,6 +34,11 @@ pub enum Command {
         /// How hard it looks, 1 to 10. For the map only.
         level: Option<u8>,
     },
+    /// How the work is checked. With a line: this one from now on, and with an
+    /// empty line what the repository says itself.
+    Checks { line: Option<String> },
+    /// A new project in a folder of its own.
+    New { folder: PathBuf, kind: Kind },
     /// The board, from the projection.
     ///
     /// ⚠ Shows what is waiting on the operator. `--all` adds every
@@ -262,6 +269,11 @@ pub const USAGE: &str = "\
 abcc — the command center. One attempt at a time, over one repository.
 
   abcc where                          where this repository's log and worktrees are
+  abcc new <folder> --kind <K>        a new project with its first commit and a test
+                                      that passes; K is rust, python, js, ts or page
+  abcc checks [<command>]             how the work here is checked; with a command, in
+                                      quotes, that one from now on, and with --default
+                                      again what the repository says itself
   abcc task <prompt> [--title T] [--level N]
                                       put a task on the board; the level, 1 to 10, is
                                       how large its fortress is on the web screen
@@ -398,6 +410,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, CliE
         "replay" => Command::Replay {
             task: replay_task(&args)?,
         },
+        "checks" => checks_args(&mut args)?,
+        "new" => new_args(&mut args)?,
         "fun" => {
             no_positionals(&args, "fun")?;
             Command::Fun
@@ -608,6 +622,28 @@ fn serve_args(args: &mut Vec<String>) -> Result<Command, CliError> {
     };
     no_positionals(args, "serve")?;
     Ok(Command::Serve { port, open, run })
+}
+
+fn checks_args(args: &mut Vec<String>) -> Result<Command, CliError> {
+    let back = take_switch(args, "--default");
+    let line = match &args[..] {
+        [] => back.then(String::new),
+        _ if back => {
+            return Err(CliError::Usage(
+                "checks takes a command, or --default".to_owned(),
+            ));
+        }
+        _ => Some(one_positional(args, "checks", "one command, in quotes")?),
+    };
+    Ok(Command::Checks { line })
+}
+
+fn new_args(args: &mut Vec<String>) -> Result<Command, CliError> {
+    let kind = take_flag(args, "--kind")?.unwrap_or_default();
+    let kind = Kind::parse(&kind)
+        .ok_or_else(|| CliError::Usage(format!("new needs --kind {}", Kind::WORDS)))?;
+    let folder = one_positional(args, "new", "a folder")?.into();
+    Ok(Command::New { folder, kind })
 }
 
 /// Remove `--flag value` wherever it appears and return the value.

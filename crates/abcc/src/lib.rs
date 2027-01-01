@@ -38,6 +38,7 @@ use std::io::Write;
 mod ask;
 pub mod breaker;
 pub mod chat;
+mod checks;
 pub mod cli;
 pub mod confirm;
 pub mod desk;
@@ -53,11 +54,13 @@ mod lock;
 mod models;
 pub mod ops;
 mod paint;
+mod projects;
 pub mod pulse;
 pub mod replay;
 pub mod run;
 mod runner;
 pub mod serve;
+pub mod starter;
 pub mod takeover;
 pub mod weights;
 
@@ -146,6 +149,19 @@ pub fn main_with<I: IntoIterator<Item = String>>(
 pub fn dispatch(invocation: &Invocation, out: &mut impl Write) -> Result<(), AppError> {
     match &invocation.command {
         Command::Where => ops::show_where(invocation, out),
+        Command::Checks { line } => checks::run(invocation, line.as_deref(), out),
+        Command::New { folder, kind } => {
+            let whole = std::path::absolute(folder)?;
+            let name = whole.file_name().unwrap_or_default().to_string_lossy();
+            let parent = whole.parent().unwrap_or(&whole);
+            let root = starter::create(parent, &name, *kind)?;
+            writeln!(
+                out,
+                "{}\n\nIt has one commit and a test that passes. Next: `abcc serve` in that folder.",
+                root.display()
+            )?;
+            Ok(())
+        }
         Command::Task {
             prompt,
             title,

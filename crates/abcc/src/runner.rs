@@ -15,7 +15,7 @@ use abcc_core::seq::{CheckpointId, MissionId, Seq, TaskId};
 use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_engine::control::{ControlHandle, ControlPoint, InFlight};
 use abcc_fleet::StandDown;
-use abcc_store::{Base, Store};
+use abcc_store::{Applied, Base, Store, Together};
 use abcc_vcs::VcsError;
 use abcc_web::{Crew, Live, Order, Status};
 
@@ -26,7 +26,7 @@ use crate::fleet::{self, Edge};
 use crate::fun::read_all;
 use crate::lmstudio::Server;
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, land, models, operator, ops};
+use crate::{AppError, Invocation, checks, cli, land, models, operator, ops};
 
 /// As many bytes as an order may have: about ten pages.
 const LONGEST_ORDER: usize = 30_000;
@@ -126,6 +126,13 @@ impl Runner {
         Ok(())
     }
 
+    /// Start, for something that is on the log by now. If nothing can run at the
+    /// moment it waits there, and Start says why: an error here would read as if
+    /// the order had not been taken, and it would be given a second time.
+    fn start_soon(&self) {
+        let _ = self.start();
+    }
+
     /// Loads a model as the only one. It takes a while, so this only begins it,
     /// and the page hears about the rest in the status.
     fn load(&self, model: String) -> Result<(), AppError> {
@@ -200,7 +207,8 @@ impl Runner {
             ));
         }
         locked(&self.0.desk).request(id, Control::Resume)?;
-        self.start()
+        self.start_soon();
+        Ok(())
     }
 
     fn redirect(&self, task: i64, prompt: &str) -> Result<(), AppError> {
@@ -248,7 +256,8 @@ impl Runner {
         if let Some(command) = onto_hold {
             ops::command(&mut store, id, command)?;
         }
-        self.start()
+        self.start_soon();
+        Ok(())
     }
 
     /// The same order once more, for work that does not fit on the branch any
@@ -281,32 +290,31 @@ impl Runner {
                 level,
             });
         }
-        let new = ops::new_tasks(&mut store, mission, &tasks, "abcc")?;
-        for (id, by) in old.into_iter().zip(new) {
-            end(&mut store, id, AbortReason::Superseded { by })?;
-        }
-        self.start()
+        let ends = ends(&store, old)?;
+        store.together(|log| {
+            let new = ops::new_tasks(log, mission, &tasks, "abcc")?;
+            ends.into_iter()
+                .zip(new)
+                .try_for_each(|(old, by)| old.end(log, AbortReason::Superseded { by }))
+        })?;
+        self.start_soon();
+        Ok(())
     }
 
     fn discard(&self, task: i64) -> Result<(), AppError> {
         let id = TaskId::at(Seq::new(task));
         let mut store = ops::open_log(&ops::ground(&self.0.at)?.home)?;
-        // Those to come first, so that none of them starts in between.
-        let mut all: Vec<TaskId> = Vec::new();
-        for row in store.tasks()?.into_iter().rev() {
-            let mut at = row.id;
-            while let Some(before) = store.before(at)? {
-                if before == id && row.state == TaskState::Queued {
-                    all.push(row.id);
-                }
-                at = before;
+        let mut all = undecided(&store, id)?;
+        for row in store.tasks()? {
+            if row.state == TaskState::Queued && store.follows(row.id)?.contains(&id) {
+                all.push(row.id);
             }
         }
-        all.extend(undecided(&store, id)?.into_iter().rev());
-        for id in all {
-            end(&mut store, id, AbortReason::Operator { by: operator() })?;
-        }
-        Ok(())
+        let ends = ends(&store, all)?;
+        store.together(|log| {
+            ends.into_iter()
+                .try_for_each(|task| task.end(log, AbortReason::Operator { by: operator() }))
+        })
     }
 
     fn give(&self, text: &str, plan: bool) -> Result<(), AppError> {
@@ -326,7 +334,8 @@ impl Runner {
         if !plan {
             return self.whole(mission.born().get());
         }
-        self.plan_next()
+        self.plan_next();
+        Ok(())
     }
 
     fn reply(&self, mission: i64, text: &str) -> Result<(), AppError> {
@@ -345,13 +354,14 @@ impl Runner {
         }
         let mission = order.mission;
         store.append(Event::PlanReplied { mission, text })?;
-        self.plan_next()
+        self.plan_next();
+        Ok(())
     }
 
     /// The CTO goes before the tasks that wait, but not into the middle of one.
-    fn plan_next(&self) -> Result<(), AppError> {
+    fn plan_next(&self) {
         locked(&self.0.stand_down).order();
-        self.start()
+        self.start_soon();
     }
 
     fn begin(&self, mission: i64, without: &[usize]) -> Result<(), AppError> {
@@ -402,14 +412,15 @@ impl Runner {
         tasks: &[Planned],
         by: &str,
     ) -> Result<(), AppError> {
-        // Closed first. A second click then finds it closed, and not a plan that
-        // is put on the board twice.
-        store.append(Event::OrderClosed {
-            mission,
-            begun: true,
+        store.together(|log| {
+            log.append(Event::OrderClosed {
+                mission,
+                begun: true,
+            })?;
+            ops::new_tasks(log, mission, tasks, by)
         })?;
-        ops::new_tasks(store, mission, tasks, by)?;
-        self.start()
+        self.start_soon();
+        Ok(())
     }
 
     fn drop_order(&self, mission: i64) -> Result<(), AppError> {
@@ -485,6 +496,9 @@ impl Crew for Runner {
             Order::Begin { mission, without } => self.begin(mission, &without),
             Order::Whole { mission } => self.whole(mission),
             Order::Drop { mission } => self.drop_order(mission),
+            Order::Checks { line } => {
+                ops::ground(&self.0.at).and_then(|ground| checks::keep(&ground.home, &line))
+            }
             Order::Load { model } => self.load(model),
             Order::Unload => self.unload(),
             Order::Settings { model, settings } => serde_json::from_value(settings)
@@ -496,6 +510,17 @@ impl Crew for Runner {
 
     fn result(&self, task: i64) -> Result<serde_json::Value, String> {
         land::result(&self.0.at, task).map_err(|e| in_words(&e))
+    }
+
+    fn checks(&self) -> Result<serde_json::Value, String> {
+        ops::ground(&self.0.at)
+            .and_then(|ground| checks::overview(&ground))
+            .map_err(|e| in_words(&e))
+    }
+
+    fn is_busy(&self) -> bool {
+        let now = locked(&self.0.now);
+        now.running || now.loading
     }
 
     fn models(&self) -> Result<serde_json::Value, String> {
@@ -685,17 +710,36 @@ fn nothing_on_top(store: &Store, task: TaskId) -> Result<(), AppError> {
     Ok(())
 }
 
-fn end(store: &mut Store, task: TaskId, reason: AbortReason) -> Result<(), AppError> {
-    let over = matches!(
-        ops::row(store, task)?.state,
-        TaskState::Accomplished { .. } | TaskState::Failed { .. }
-    );
-    let command = if over {
-        Command::Overrule { reason }
-    } else {
-        Command::Abort { reason }
+/// A task that is about to be ended, and whether it was over before.
+struct End {
+    task: TaskId,
+    over: bool,
+}
+
+fn ends(store: &Store, tasks: Vec<TaskId>) -> Result<Vec<End>, AppError> {
+    let end = |task| {
+        let state = ops::row(store, task)?.state;
+        let over = matches!(
+            state,
+            TaskState::Accomplished { .. } | TaskState::Failed { .. }
+        );
+        Ok(End { task, over })
     };
-    ops::command(store, task, command).map(drop)
+    tasks.into_iter().map(end).collect()
+}
+
+impl End {
+    fn end(self, log: &Together<'_>, reason: AbortReason) -> Result<(), AppError> {
+        let command = if self.over {
+            Command::Overrule { reason }
+        } else {
+            Command::Abort { reason }
+        };
+        match log.apply(self.task, command)? {
+            Applied::Moved(_) => Ok(()),
+            Applied::Refused { refusal, .. } => Err(AppError::Refused(refusal.to_string())),
+        }
+    }
 }
 
 /// The work a task left, which is what it goes on from.

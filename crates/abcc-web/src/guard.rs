@@ -73,7 +73,7 @@ pub(crate) async fn key(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
-    if !given.is_some_and(|given| same(given, shared.config.key.as_bytes())) {
+    if !given.is_some_and(|given| same(given, shared.key.as_bytes())) {
         return (
             StatusCode::UNAUTHORIZED,
             "open the link that `abcc serve` printed",

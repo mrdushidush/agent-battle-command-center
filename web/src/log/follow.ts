@@ -7,6 +7,7 @@
  */
 import type { Logged, Order, Piece, Status } from './events';
 import type { Models } from './models';
+import type { Checks, Projects, Turn } from './projects';
 import type { Result } from './result';
 
 export interface Listener {
@@ -21,7 +22,10 @@ export interface Listener {
 }
 
 export interface About {
+  /** The server's name for the repository */
+  place: string;
   repo: string;
+  path: string;
   version: string;
 }
 
@@ -61,17 +65,34 @@ export function reader(): { push: (piece: string) => Block[] } {
 
 class NoEntry extends Error {}
 
+/** The repository this page is about. Every request names it, so that a click in an old tab never reaches another one. */
+let place = '';
+export const currentPlace = () => place;
+
+/** The server turned to another repository: what this page shows is over. */
+const GONE = 410;
+
+function request(path: string, more?: RequestInit, key = readKey()): Promise<Response> {
+  return fetch(path, { ...more, headers: { Authorization: `Bearer ${key}`, ...(place && { 'X-Abcc-Place': place }) } }).then((answer) => {
+    if (answer.status === GONE) location.reload();
+    return answer;
+  });
+}
+
 export function follow(key: string, listener: Listener, onAbout: (about: About) => void): () => void {
   const stop = new AbortController();
   const ask = async (path: string) => {
-    const answer = await fetch(path, { headers: { Authorization: `Bearer ${key}` }, signal: stop.signal });
+    const answer = await request(path, { signal: stop.signal }, key);
     if (answer.status === 401) throw new NoEntry('Open the link that "abcc serve" printed: it holds the key to this page.');
     if (!answer.ok) throw new Error(await answer.text());
     return answer;
   };
   let seen = 0;
   const once = async () => {
-    onAbout((await (await ask('/api/about')).json()) as About);
+    const about = (await (await ask('/api/about')).json()) as About;
+    if (place && about.place !== place) return location.reload();
+    place = about.place;
+    onAbout(about);
     const body = (await ask(`/api/events/${seen}`)).body;
     if (!body) return;
     listener.trouble(null);
@@ -114,7 +135,7 @@ export function follow(key: string, listener: Listener, onAbout: (about: About) 
 /** The answer, or the reason why there is none */
 async function ask<T>(path: string): Promise<T | string> {
   try {
-    const answer = await fetch(path, { headers: { Authorization: `Bearer ${readKey()}` } });
+    const answer = await request(path);
     return answer.ok ? ((await answer.json()) as T) : await answer.text();
   } catch {
     return 'abcc serve is not running.';
@@ -125,11 +146,24 @@ async function ask<T>(path: string): Promise<T | string> {
 export const askModels = () => ask<Models>('/api/models');
 /** What a task's last try changed */
 export const askResult = (task: number) => ask<Result>(`/api/result/${task}`);
+/** How the work here is checked */
+export const askChecks = () => ask<Checks>('/api/checks');
+/** The repositories that can be opened */
+export const askProjects = () => ask<Projects>('/api/projects');
 
 /** Presses a button. The answer is why it did not work, or null. */
-export async function send(order: Order): Promise<string | null> {
+export const send = (order: Order) => post('/api/order', order);
+
+/** Opens another repository, or makes one. When it worked the page begins anew. */
+export async function turn(to: Turn): Promise<string | null> {
+  const why = await post('/api/projects', to);
+  if (!why) location.reload();
+  return why;
+}
+
+async function post(path: string, body: Order | Turn): Promise<string | null> {
   try {
-    const answer = await fetch('/api/order', { method: 'POST', headers: { Authorization: `Bearer ${readKey()}` }, body: JSON.stringify(order) });
+    const answer = await request(path, { method: 'POST', body: JSON.stringify(body) });
     return answer.ok ? null : (await answer.text()) || `That did not work (${answer.status}).`;
   } catch {
     return 'abcc serve is not running, so nothing was changed.';

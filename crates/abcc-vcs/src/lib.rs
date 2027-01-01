@@ -33,6 +33,8 @@
 //! files without noticing. 2.0 must never claim a byte-exactness it does not
 //! have, and the honest claim is the one git itself makes.
 
+mod packages;
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -647,6 +649,7 @@ impl Repo {
                 OsStr::new(sha.as_str()),
             ],
         )?;
+        packages::lend(&self.root, path);
         Ok(Worktree {
             repo_root: self.root.clone(),
             path: path.to_path_buf(),
@@ -734,6 +737,7 @@ impl Worktree {
     /// Fails if git will not remove the worktree. The prune is attempted either
     /// way and its own failure is not reported over the first one.
     pub fn close(self) -> Result<()> {
+        packages::take_back(&self.path);
         let removed = run(
             &self.repo_root,
             [

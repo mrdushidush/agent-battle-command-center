@@ -5,6 +5,7 @@ import { Button, useOrder } from './ui/Button';
 import { Feed, Question } from './ui/Feed';
 import { ModelLine, ModelPanel, useModels } from './ui/Models';
 import { OrderBox, OrderPanel } from './ui/Order';
+import { ProjectPanel, useChecks } from './ui/Project';
 import { ResultPanel } from './ui/Result';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
@@ -24,11 +25,13 @@ export function App() {
   const { tasks, orders, about, live, trouble, status } = useCampaign();
   const start = useOrder();
   const [list, setList] = useState(false);
-  const [choosing, setChoosing] = useState(false);
+  /** What takes the place of the feed */
+  const [side, setSide] = useState<'model' | 'project' | null>(null);
+  const toggleSide = (which: 'model' | 'project') => setSide((open) => (open === which ? null : which));
   /** The task whose work is open to read */
   const [reading, setReading] = useState<number | null>(null);
-  /** Writing an order, or the order that is open. `newest`: the one that was just given, which has no number yet. */
-  const [ordering, setOrdering] = useState<'new' | 'newest' | number | null>(null);
+  /** Writing an order, or the order that is open. `after`: the one that was just given has no number yet, only a higher one than this. */
+  const [ordering, setOrdering] = useState<'new' | number | { after: number } | null>(null);
   const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
@@ -36,7 +39,8 @@ export function App() {
 
   useEffect(() => connect(), []);
   const connected = live && !trouble;
-  const { models, ask } = useModels(status, connected, choosing);
+  const { models, ask } = useModels(status, connected, side === 'model');
+  const { checks, askAgain } = useChecks(status, connected);
   const ready = results(tasks);
   const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks).length + ready.length + orders.filter((o) => o.state === 'asks' || o.state === 'planned' || o.state === 'failed').length;
   const running = tasks.find(isRunning);
@@ -51,13 +55,13 @@ export function App() {
     document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
   }, [running, needsYou]);
 
-  const order = ordering === 'newest' ? orders.at(-1) : orders.find((o) => o.id === ordering);
+  const order = orders.find((o) => (typeof ordering === 'object' && ordering ? o.id > ordering.after : o.id === ordering));
   const planning = status.running ? orders.find((o) => o.state === 'planning') : undefined;
   const unplanned = orders.filter((o) => o !== planning && (o.state === 'waiting' || o.state === 'planning')).length;
   // its tasks are on the board, or it was dropped
   useEffect(() => {
     if (typeof ordering === 'number' && !order) setOrdering(null);
-    if (ordering === 'newest' && order) setOrdering(order.id);
+    if (typeof ordering === 'object' && order) setOrdering(order.id);
   }, [ordering, order]);
   const read = tasks.find((t) => t.id === reading && !isRunning(t) && t.state !== 'queued');
   // sent back, or taken up again: there is nothing to read until it is done
@@ -88,14 +92,21 @@ export function App() {
       {/* the left column ends above the crew, which the war room draws itself */}
       <div className="pointer-events-none absolute bottom-56 left-3 top-3 flex w-88 flex-col gap-2 *:pointer-events-auto 2xl:w-96">
         <header className="flex gap-2">
-          <h1 className="glass flex min-w-0 flex-1 items-baseline gap-3 px-3 py-1.5">
-            <span className="font-display text-sm text-amber-200" title="Agent Battle Command Center">
+          <div className="glass flex min-w-0 flex-1 items-baseline">
+            <h1 className="px-3 py-1.5 font-display text-sm text-amber-200" title="Agent Battle Command Center">
               ABCC
-            </span>
-            <span className="truncate" title={about?.repo}>
-              {about?.repo}
-            </span>
-          </h1>
+            </h1>
+            <button
+              type="button"
+              aria-expanded={side === 'project'}
+              title={`${about?.path ?? ''}: its checks, and other projects`}
+              onClick={() => toggleSide('project')}
+              className="flex min-w-0 flex-1 cursor-pointer gap-2 py-1.5 pr-3 text-left hover:text-gray-100 aria-expanded:text-amber-200"
+            >
+              <span className="truncate">{about?.repo}</span>
+              <span aria-hidden="true">{side === 'project' ? '▴' : '▾'}</span>
+            </button>
+          </div>
           <Switch on={list} onClick={() => setList((o) => !o)}>
             Tasks{needsYou > 0 && <span className="ml-1.5 text-amber-300">{needsYou}</span>}
           </Switch>
@@ -108,9 +119,15 @@ export function App() {
             Give an order
           </button>
         )}
-        {connected && <ModelLine models={models} status={status} open={choosing} onOpen={() => setChoosing((o) => !o)} />}
+        {connected && <ModelLine models={models} status={status} open={side === 'model'} onOpen={() => toggleSide('model')} />}
         {connected && (
           <div className="glass space-y-1 px-3 py-2 empty:hidden">
+            {typeof checks === 'object' && checks?.commands.length === 0 && side !== 'project' && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-amber-200">No checks for the work here</span>
+                <Button onClick={() => setSide('project')}>Set one</Button>
+              </div>
+            )}
             {status.running
               ? !running && !planning && !status.loading && <p className="text-amber-200">Getting the model ready…</p>
               : (waiting > 0 || running || unplanned > 0) && (
@@ -156,12 +173,13 @@ export function App() {
             {start.trouble && <p className="text-rose-300">{start.trouble}</p>}
           </div>
         )}
-        {choosing && connected && <ModelPanel models={models} status={status} onDone={ask} />}
-        {list && !choosing && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
+        {side === 'model' && connected && <ModelPanel models={models} status={status} onDone={ask} />}
+        {side === 'project' && connected && about && <ProjectPanel path={about.path} checks={checks} status={status} onChecks={askAgain} />}
+        {list && !side && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
         {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
-        {feed && shown && !choosing && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
+        {feed && shown && !side && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} onResult={() => open(shown.id)} />}
       </div>
-      {ordering === 'new' && connected && <OrderBox onGiven={(plan) => setOrdering(plan ? 'newest' : null)} onClose={() => setOrdering(null)} />}
+      {ordering === 'new' && connected && <OrderBox onGiven={(last) => setOrdering(last === null ? null : { after: last })} onClose={() => setOrdering(null)} />}
       {order && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
       {read && <ResultPanel key={read.id} task={read} onClose={() => setReading(null)} onNext={nextReady && (() => open(nextReady.id))} />}
       <div hidden={!!large} className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto [&[hidden]]:hidden">

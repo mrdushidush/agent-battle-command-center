@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { OrderView } from '../log/campaign';
 import type { Question } from '../log/events';
+import { currentPlace } from '../log/follow';
 import { feedOf, useCampaign } from '../log/store';
 import { Button, useOrder } from './Button';
 import { Prose } from './Prose';
@@ -46,21 +47,23 @@ function Trouble({ children }: { children: string }) {
   ) : null;
 }
 
-const DRAFT = 'abcc-order';
+const DRAFT = () => `abcc-order-${currentPlace()}`;
 
-/** Where the operator writes what they want */
-export function OrderBox({ onGiven, onClose }: { onGiven: (plan: boolean) => void; onClose: () => void }) {
+/** Where the operator writes what they want. `onGiven` hears the last mission there was before, or null when there is no plan to wait for. */
+export function OrderBox({ onGiven, onClose }: { onGiven: (last: number | null) => void; onClose: () => void }) {
   const { busy, trouble, press } = useOrder();
+  const { missions } = useCampaign();
   // closed by mistake, it is still there
-  const [text, setText] = useState(() => sessionStorage.getItem(DRAFT) ?? '');
+  const [text, setText] = useState(() => sessionStorage.getItem(DRAFT()) ?? '');
   const write = (words: string) => {
     setText(words);
-    sessionStorage.setItem(DRAFT, words);
+    sessionStorage.setItem(DRAFT(), words);
   };
   const give = async (plan: boolean) => {
+    const last = Math.max(0, ...missions.keys());
     if (busy || !text.trim() || !(await press({ order: 'give', text, plan }))) return;
-    sessionStorage.removeItem(DRAFT);
-    onGiven(plan);
+    sessionStorage.removeItem(DRAFT());
+    onGiven(plan ? last : null);
   };
   return (
     <Panel label="New order" title="What do you want done?" onClose={onClose}>

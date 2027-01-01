@@ -82,7 +82,7 @@ use abcc_core::outcome::{Headline, Outcome, Report};
 use abcc_core::replay::{AttemptTrace, Replay, TaskTrace};
 use abcc_core::seq::{AttemptId, Seq, TaskId};
 use abcc_core::task::{AbortReason, Command, TaskState};
-use abcc_store::{Base, Store};
+use abcc_store::{Base, Store, StoreError};
 use abcc_vcs::{Repo, Sha};
 
 use crate::ops::{self, open_log};
@@ -569,17 +569,7 @@ pub(crate) fn accept(
     };
     let before = ground.repo.head()?;
     let change = bring_in(&ground.repo, &words, &landing)?;
-    let recorded = store.append_all(parts.into_iter().map(|(task, Work { landing, despite })| {
-        Event::ChangeLanded {
-            task,
-            attempt: landing.attempt,
-            change: change.as_str().to_owned(),
-            from: landing.from,
-            to: landing.to,
-            rungs: landing.rungs,
-            despite,
-        }
-    }));
+    let recorded = record(&mut store, parts, change.as_str());
     if let Err(e) = recorded {
         // A commit that the log does not know would be made a second time.
         ground.repo.take_back(&change, &before)?;
@@ -599,6 +589,24 @@ pub(crate) fn accept(
             &mut std::io::sink(),
         ),
     }
+}
+
+/// All the tasks of a commit at once, or none of them.
+fn record(store: &mut Store, parts: Vec<(TaskId, Work)>, change: &str) -> Result<(), StoreError> {
+    store.together(|log| {
+        for (task, Work { landing, despite }) in parts {
+            log.append(Event::ChangeLanded {
+                task,
+                attempt: landing.attempt,
+                change: change.to_owned(),
+                from: landing.from,
+                to: landing.to,
+                rungs: landing.rungs,
+                despite,
+            })?;
+        }
+        Ok(())
+    })
 }
 
 /// The operator said something about this work after it was done, and the crew

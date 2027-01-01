@@ -166,6 +166,9 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
         add('say', text, more);
       }
       break;
+    case 'phase_ended':
+      if (event.by === 'Commandos' && feed.at(-1)?.kind === 'part') add('say', 'Gave no answer, so nobody has reviewed this.');
+      break;
     case 'rung_recorded': {
       const { outcome } = event;
       const [good, bad, name] = CHECK[outcome.rung] ?? [outcome.rung, outcome.rung, outcome.rung];

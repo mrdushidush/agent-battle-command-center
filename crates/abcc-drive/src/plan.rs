@@ -156,9 +156,9 @@ impl Planner<'_> {
         let Some(found) = self.look(order, control)? else {
             return Ok(());
         };
-        // It thought while it looked around. Thinking again before it writes the
-        // plan down took the champion more than a minute for an order of three
-        // small functions, so that is the second try and not the first.
+        // Thinking before it writes the plan down took the champion more than a
+        // minute for an order of three small functions, so that is the second try
+        // and not the first.
         let usual = self.limits.sampling.thinking;
         let mut event = None;
         for thinking in [Some(Thinking::Off), usual] {
@@ -213,7 +213,7 @@ impl Planner<'_> {
                 let workspace = workspace.watching(control.watch());
                 let limits = Limits {
                     rounds: self.limits.rounds.min(ROUNDS),
-                    ..self.limits
+                    ..crate::reads(self.limits)
                 };
                 let text = looking(order);
                 self.call(order, text, &workspace, Tier::Read, None, limits, control)

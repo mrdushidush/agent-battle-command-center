@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { type TaskView, isReady } from '../log/campaign';
+import { type TaskView, isReady, toCome } from '../log/campaign';
 import { CHECK, testCount } from '../log/feed';
 import { askResult } from '../log/follow';
 import { useCampaign } from '../log/store';
@@ -80,6 +80,7 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
   const { busy, trouble, press } = useOrder();
   const [asking, setAsking] = useState<'back' | 'away' | 'anyway' | null>(null);
   const nothing = !result.patch.trim();
+  const later = toCome(useCampaign().tasks, task.id).length;
   const over = task.state === 'aborted' || task.state === 'commandeered';
   const accept = async (unchecked: boolean) => {
     await press({ order: 'accept', task: task.id, attempt: result.attempt, ...(unchecked && { unchecked }) });
@@ -118,7 +119,7 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
     return (
       <div className="space-y-2">
         <p className="text-gray-100">
-          {away ? `Throw this work away? ${result.parts.length > 1 ? `All ${result.parts.length} tasks end` : 'The task ends'}, and nothing of it gets into your repository.` : `Not every check passed: ${result.despite}. Take it all the same? The commit will say so.`}
+          {away ? `Throw this work away? ${result.parts.length > 1 ? `All ${result.parts.length} tasks end` : 'The task ends'}, and nothing of it gets into your repository.${later ? ' The tasks that wait for it end too.' : ''}` : `Not every check passed: ${result.despite}. Take it all the same? The commit will say so.`}
         </p>
         <div className="flex gap-2">
           <Button strong disabled={busy} onClick={() => void (away ? press({ order: 'discard', task: task.id }).then(onDone) : accept(true))}>
@@ -138,12 +139,12 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
   const blocked = moved
     ? `It does not fit ${result.branch ? `on ${result.branch}` : ''} any more: ${result.in_the_way.join(', ')} was changed in the same place since the crew began. They can do it again, on what is there now.`
     : !result.branch
-    ? 'Your repository is on no branch, so a commit would get lost. Check out a branch first.'
-    : result.untracked.length > 0
-      ? `The work adds ${result.untracked.join(', ')}, and a file with that name is there already, which git does not know. Move it away first.`
-    : !result.clean
-      ? 'Your repository has changes that are not committed. Commit them or put them aside first, so that nothing gets mixed.'
-      : null;
+      ? 'Your repository is on no branch, so a commit would get lost. Check out a branch first.'
+      : result.untracked.length > 0
+        ? `The work adds ${result.untracked.join(', ')}, and a file with that name is there already, which git does not know. Move it away first.`
+        : !result.clean
+          ? 'Your repository has changes that are not committed. Commit them or put them aside first, so that nothing gets mixed.'
+          : null;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -171,6 +172,7 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
           </span>
         )}
       </div>
+      {later > 0 && <p className="text-gray-200">{later === 1 ? 'One more task of this order is' : `${later} more tasks of this order are`} still to come. You can wait and read all of it at once.</p>}
       {blocked && !nothing && <p className="text-amber-200">{blocked}</p>}
       {trouble && (
         <p role="alert" className="whitespace-pre-wrap text-rose-300">

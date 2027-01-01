@@ -39,9 +39,14 @@ pub fn is_known(command: &str, root: &Path) -> bool {
     // here knows which of them worked.
     let mut stands = vec![root.to_path_buf()];
     for words in &parts {
-        let inside =
-            |w: &String| stays_inside(w, root) && stands.iter().all(|at| no_link_out(w, at, root));
-        if !paths(words).all(inside) || !knows(words) || stands.len() > 16 {
+        let inside = |w: &String| {
+            stays_inside(w, root)
+                && stands
+                    .iter()
+                    .all(|at| no_link_out(w, at, root, writes(&words[0])))
+        };
+        let known = knows(words) || runs_installed(words, root);
+        if !paths(words).all(inside) || !known || stands.len() > 16 {
             return false;
         }
         if words[0] == "cd" {
@@ -188,7 +193,7 @@ fn stays_inside(word: &str, root: &Path) -> bool {
 /// Whether the place this word names, seen from `at`, is really in the
 /// workspace: a link in it can lead anywhere. What is not there yet counts as
 /// the folder it would be made in.
-fn no_link_out(word: &str, at: &Path, root: &Path) -> bool {
+fn no_link_out(word: &str, at: &Path, root: &Path, writes: bool) -> bool {
     let Ok(root) = root.canonicalize() else {
         return true;
     };
@@ -199,10 +204,42 @@ fn no_link_out(word: &str, at: &Path, root: &Path) -> bool {
     } else {
         path.to_owned()
     };
-    at.join(path)
+    let named = at.join(path);
+    named
         .ancestors()
         .find_map(|p| p.canonicalize().ok())
-        .is_none_or(|real| real.starts_with(&root))
+        .is_none_or(|real| real.starts_with(&root) || (!writes && is_lent(&named, &real)))
+}
+
+/// Whether this is a package that a worktree borrows from the operator's
+/// checkout. The tests run its code, so reading it is no secret.
+pub(crate) fn is_lent(named: &Path, real: &Path) -> bool {
+    let modules = |path: &Path| path.iter().any(|part| part == "node_modules");
+    modules(named) && modules(real)
+}
+
+/// The programs on the list that make something.
+fn writes(program: &str) -> bool {
+    ![
+        "cat", "ls", "head", "tail", "wc", "grep", "rg", "find", "sed", "stat", "file", "diff",
+        "nl", "cut", "tree", "cd",
+    ]
+    .contains(&program)
+}
+
+/// `npx tsc`: a checker that the project has installed. One that it has not would
+/// be fetched from the network first.
+fn runs_installed(words: &[String], root: &Path) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (tool, args) = match &words[..] {
+        ["npx", "--no-install" | "--no", tool, args @ ..]
+        | ["npx", tool, args @ ..]
+        | ["pnpm" | "yarn", "exec", tool, args @ ..] => (*tool, args),
+        _ => return false,
+    };
+    ["tsc", "vitest", "jest", "eslint", "mocha"].contains(&tool)
+        && root.join("node_modules/.bin").join(tool).exists()
+        && !args.iter().any(|a| a.starts_with("--config") || *a == "-c")
 }
 
 /// One spelling for a path that Windows, git's bash and Rust each write in their
@@ -281,7 +318,17 @@ fn knows(words: &[String]) -> bool {
             } else {
                 first
             };
-            ["test", "build", "lint", "typecheck", "check"].contains(&script)
+            [
+                "test",
+                "build",
+                "lint",
+                "typecheck",
+                "type-check",
+                "check-types",
+                "tsc",
+                "check",
+            ]
+            .contains(&script)
         }
         // Too many of its flags start a program, so these are the ones that don't.
         "go" => {

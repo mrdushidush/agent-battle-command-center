@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use abcc_core::event::{Event, Logged};
 use abcc_store::Store;
-use abcc_web::{Config, Crew, Live, Order, Piece, Status, bind, key, link, serve};
+use abcc_web::{Config, Crew, Live, Order, Piece, Place, Projects, Status, bind, key, link, serve};
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use tempfile::TempDir;
 
@@ -38,6 +38,51 @@ impl Crew for Clerk {
     fn models(&self) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!({ "managed": false }))
     }
+
+    fn checks(&self) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "commands": [], "typed": null }))
+    }
+
+    fn is_busy(&self) -> bool {
+        let orders = self.0.lock().expect("lock");
+        orders.last() == Some(&Order::Start)
+    }
+}
+
+/// Knows one more repository, `b`, where the same clerk works.
+struct Two {
+    clerk: Arc<Clerk>,
+    home: std::path::PathBuf,
+}
+
+impl Two {
+    fn place(&self, id: &str) -> Place {
+        Place {
+            id: id.to_owned(),
+            repo: id.to_owned(),
+            path: format!("/{id}"),
+            log: self.home.join(format!("{id}.sqlite")),
+            live: Arc::default(),
+            crew: Arc::clone(&self.clerk) as Arc<dyn Crew>,
+        }
+    }
+}
+
+impl Projects for Two {
+    fn list(&self, at: &str) -> serde_json::Value {
+        serde_json::json!({ "at": at })
+    }
+
+    fn open(&self, path: &str) -> Result<Place, String> {
+        match path {
+            "/b" => Ok(self.place("b")),
+            _ => Err("There is no such folder.".to_owned()),
+        }
+    }
+
+    fn create(&self, _folder: &str, name: &str, _kind: &str) -> Result<Place, String> {
+        Ok(self.place(name))
+    }
 }
 
 struct Server {
@@ -55,13 +100,22 @@ impl Server {
         let listener = bind(0).expect("a free port");
         let port = listener.local_addr().expect("address").port();
         let (live, clerk) = (Arc::<Live>::default(), Arc::<Clerk>::default());
+        let projects = Two {
+            clerk: Arc::clone(&clerk),
+            home: home.path().to_owned(),
+        };
         let config = Config {
-            log,
-            repo: "demo".to_owned(),
+            place: Place {
+                id: "a".to_owned(),
+                repo: "demo".to_owned(),
+                path: "/a".to_owned(),
+                log,
+                live: Arc::clone(&live),
+                crew: Arc::clone(&clerk) as Arc<dyn Crew>,
+            },
+            projects: Arc::new(projects),
             version: "0.0.0".to_owned(),
             key: KEY.to_owned(),
-            live: Arc::clone(&live),
-            crew: Arc::clone(&clerk) as Arc<dyn Crew>,
         };
         thread::spawn(move || serve(listener, config));
         Server {
@@ -208,7 +262,7 @@ fn data_needs_the_key() {
     let about = server.with_key("/api/about").send().expect("answer");
     assert_eq!(
         about.text().expect("text"),
-        r#"{"head":1,"repo":"demo","version":"0.0.0"}"#
+        r#"{"head":1,"path":"/a","place":"a","repo":"demo","version":"0.0.0"}"#
     );
 }
 
@@ -354,4 +408,69 @@ fn a_button_reaches_the_crew_and_its_refusal_reaches_the_page() {
             Order::Stop { task: 3 },
         ]
     );
+}
+
+/// The page turns to another repository. A tab that still shows the one before
+/// must not send its clicks there.
+#[test]
+fn a_page_turns_to_another_repository_and_an_old_tab_reaches_nothing() {
+    let server = Server::start();
+    server.note("in a");
+    let post = |path: &str, place: &str, body: &str| {
+        let answer = server
+            .client
+            .post(format!("http://127.0.0.1:{}{path}", server.port))
+            .header("Authorization", format!("Bearer {KEY}"))
+            .header("X-Abcc-Place", place)
+            .body(body.to_owned())
+            .send()
+            .expect("answer");
+        (answer.status().as_u16(), answer.text().expect("text"))
+    };
+    let about = || {
+        server
+            .with_key("/api/about")
+            .send()
+            .expect("about")
+            .text()
+            .expect("text")
+    };
+    let turn = r#"{"open": {"path": "/b"}}"#;
+
+    assert_eq!(
+        post("/api/projects", "a", r#"{"open": {"path": "/c"}}"#).0,
+        409
+    );
+    assert!(about().contains(r#""place":"a""#));
+    // Not away from a run.
+    assert_eq!(post("/api/order", "a", r#"{"order": "start"}"#).0, 204);
+    let (status, why) = post("/api/projects", "a", turn);
+    assert_eq!(status, 409);
+    assert!(why.contains("at work"), "{why}");
+    assert_eq!(post("/api/order", "a", r#"{"order": "unload"}"#).0, 204);
+
+    assert_eq!(post("/api/projects", "a", turn).0, 204);
+    assert!(about().contains(r#""place":"b""#), "{}", about());
+    assert!(about().contains(r#""head":0"#), "{}", about());
+    let listed = server.with_key("/api/projects").send().expect("list");
+    assert_eq!(listed.text().expect("text"), r#"{"at":"/b"}"#);
+
+    let count = || server.clerk.0.lock().expect("lock").len();
+    let before = count();
+    assert_eq!(post("/api/order", "a", r#"{"order": "start"}"#).0, 410);
+    assert_eq!(count(), before);
+    for path in [
+        "/api/result/7",
+        "/api/events/0",
+        "/api/checks",
+        "/api/models",
+    ] {
+        let asked = server.with_key(path).header("X-Abcc-Place", "a").send();
+        assert_eq!(asked.expect("answer").status(), 410, "{path}");
+    }
+    assert_eq!(post("/api/order", "b", r#"{"order": "unload"}"#).0, 204);
+
+    let new = r#"{"new": {"folder": "/", "name": "fresh", "kind": "js"}}"#;
+    assert_eq!(post("/api/projects", "b", new).0, 204);
+    assert!(about().contains(r#""place":"fresh""#));
 }

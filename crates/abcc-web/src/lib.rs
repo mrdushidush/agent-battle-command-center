@@ -32,12 +32,13 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
+use tokio::sync::{Mutex, RwLock};
 
 use abcc_core::seq::Seq;
 use abcc_store::Store;
@@ -117,6 +118,10 @@ pub enum Order {
     Drop {
         mission: i64,
     },
+    /// How the work is checked from now on. Empty: what the repository says.
+    Checks {
+        line: String,
+    },
     /// Load this model as the only one.
     Load {
         model: String,
@@ -150,26 +155,78 @@ pub trait Crew: Send + Sync {
     ///
     /// Why they can't be listed, as a sentence for the page.
     fn models(&self) -> Result<serde_json::Value, String>;
+
+    /// How the work is checked.
+    ///
+    /// # Errors
+    ///
+    /// Why that is not known, as a sentence for the page.
+    fn checks(&self) -> Result<serde_json::Value, String>;
+
+    /// Whether something runs that would be lost from sight if the page turned to
+    /// another repository.
+    fn is_busy(&self) -> bool;
 }
 
-/// What a server needs to know.
-#[derive(Clone)]
-pub struct Config {
-    /// The event log of the repository this server shows.
-    pub log: PathBuf,
+/// One repository: what the page shows, and who works there.
+pub struct Place {
+    /// What a page names its requests with. Two tabs can be about two
+    /// repositories for a moment, and a click must not reach the wrong one.
+    pub id: String,
     /// The repository, as the page's header names it.
     pub repo: String,
-    pub version: String,
-    /// What a request has to carry. See [`key::load_or_create`].
-    pub key: String,
+    pub path: String,
+    pub log: PathBuf,
     pub live: Arc<Live>,
     pub crew: Arc<dyn Crew>,
 }
 
+/// The repositories that there are. The page is about one of them at a time.
+pub trait Projects: Send + Sync {
+    /// `at` is the one that is open.
+    fn list(&self, at: &str) -> serde_json::Value;
+
+    /// # Errors
+    ///
+    /// Why it can't be opened, as a sentence for the page.
+    fn open(&self, path: &str) -> Result<Place, String>;
+
+    /// # Errors
+    ///
+    /// Why it can't be made, as a sentence for the page.
+    fn create(&self, folder: &str, name: &str, kind: &str) -> Result<Place, String>;
+}
+
+/// What a server needs to know.
+pub struct Config {
+    /// The repository to begin with.
+    pub place: Place,
+    pub projects: Arc<dyn Projects>,
+    pub version: String,
+    /// What a request has to carry. See [`key::load_or_create`].
+    pub key: String,
+}
+
 pub(crate) struct Shared {
-    pub(crate) config: Config,
+    /// An order is carried out while this is held for reading, so that the page
+    /// never turns away from a run that is about to start.
+    place: Arc<RwLock<Arc<Place>>>,
+    /// Held by whoever opens another one. That can take a while.
+    turning: Mutex<()>,
+    projects: Arc<dyn Projects>,
+    version: String,
+    pub(crate) key: String,
     pub(crate) port: u16,
 }
+
+impl Shared {
+    async fn place(&self) -> Arc<Place> {
+        Arc::clone(&*self.place.read().await)
+    }
+}
+
+/// The header in which a page names the repository it is about.
+const PLACE: &str = "x-abcc-place";
 
 /// Take a port on the loopback address. `0` takes any free one.
 ///
@@ -197,7 +254,14 @@ pub fn link(port: u16, key: &str) -> String {
 pub fn serve(listener: TcpListener, config: Config) -> io::Result<()> {
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
-    let app = router(Arc::new(Shared { config, port }));
+    let app = router(Arc::new(Shared {
+        place: Arc::new(RwLock::new(Arc::new(config.place))),
+        turning: Mutex::new(()),
+        projects: config.projects,
+        version: config.version,
+        key: config.key,
+        port,
+    }));
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -209,11 +273,17 @@ pub fn serve(listener: TcpListener, config: Config) -> io::Result<()> {
 
 fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
-        .route("/api/about", get(about))
         .route("/api/events/{since}", get(events))
         .route("/api/order", post(order))
         .route("/api/models", get(models))
+        .route("/api/checks", get(checks))
         .route("/api/result/{task}", get(result))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            same_place,
+        ))
+        .route("/api/about", get(about))
+        .route("/api/projects", get(projects).post(turn))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             guard::key,
@@ -228,15 +298,84 @@ fn router(shared: Arc<Shared>) -> Router {
         .with_state(shared)
 }
 
+/// A page that is about another repository than the one that is open now.
+async fn same_place(
+    State(shared): State<Arc<Shared>>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
+    let named = request.headers().get(PLACE).map(HeaderValue::as_bytes);
+    let place = shared.place().await;
+    if named.is_some_and(|named| named != place.id.as_bytes()) {
+        return (StatusCode::GONE, "Another project is open now.").into_response();
+    }
+    next.run(request).await
+}
+
+async fn projects(State(shared): State<Arc<Shared>>) -> Response {
+    let projects = Arc::clone(&shared.projects);
+    let at = shared.place().await.path.clone();
+    match tokio::task::spawn_blocking(move || projects.list(&at)).await {
+        Ok(list) => json(&list),
+        Err(e) => trouble(&e.to_string()),
+    }
+}
+
+/// Turn the page to another repository.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Turn {
+    Open {
+        path: String,
+    },
+    New {
+        folder: String,
+        name: String,
+        kind: String,
+    },
+}
+
+const BUSY: &str = "The crew is at work here. Pause or stop it first.";
+
+async fn turn(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let turn: Turn = match serde_json::from_slice(&body) {
+        Ok(turn) => turn,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("not a project: {e}")).into_response(),
+    };
+    let _one = shared.turning.lock().await;
+    if shared.place().await.crew.is_busy() {
+        return (StatusCode::CONFLICT, BUSY).into_response();
+    }
+    let projects = Arc::clone(&shared.projects);
+    let opened = tokio::task::spawn_blocking(move || match turn {
+        Turn::Open { path } => projects.open(&path),
+        Turn::New { folder, name, kind } => projects.create(&folder, &name, &kind),
+    });
+    let next = match opened.await {
+        Ok(Ok(next)) => next,
+        Ok(Err(why)) => return (StatusCode::CONFLICT, why).into_response(),
+        Err(e) => return trouble(&e.to_string()),
+    };
+    let mut place = shared.place.write().await;
+    // Started in the meantime.
+    if place.crew.is_busy() {
+        return (StatusCode::CONFLICT, BUSY).into_response();
+    }
+    *place = Arc::new(next);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn about(State(shared): State<Arc<Shared>>) -> Response {
-    let config = &shared.config;
-    let head = match Store::open(&config.log).and_then(|store| store.head()) {
+    let place = shared.place().await;
+    let head = match Store::open(&place.log).and_then(|store| store.head()) {
         Ok(head) => head.get(),
         Err(e) => return trouble(&e.to_string()),
     };
     json(&serde_json::json!({
-        "repo": config.repo,
-        "version": config.version,
+        "place": place.id,
+        "repo": place.repo,
+        "path": place.path,
+        "version": shared.version,
         "head": head,
     }))
 }
@@ -252,12 +391,9 @@ fn json(body: &serde_json::Value) -> Response {
 async fn events(State(shared): State<Arc<Shared>>, Path(since): Path<i64>) -> Response {
     // Opened here, so that a log that cannot be read is an error the page gets
     // as a status, and not a stream that ends for no visible reason.
-    match Store::open(&shared.config.log) {
-        Ok(store) => stream::follow(
-            store,
-            Seq::new(since.max(0)),
-            Arc::clone(&shared.config.live),
-        ),
+    let place = shared.place().await;
+    match Store::open(&place.log) {
+        Ok(store) => stream::follow(store, Seq::new(since.max(0)), Arc::clone(&place.live)),
         Err(e) => trouble(&e.to_string()),
     }
 }
@@ -269,12 +405,16 @@ async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     };
     // It opens files and may wait for another writer, so not on the thread that
     // every open page is served from.
-    let crew = Arc::clone(&shared.config.crew);
-    match tokio::task::spawn_blocking(move || crew.order(order)).await {
+    let place = Arc::clone(&shared.place).read_owned().await;
+    match tokio::task::spawn_blocking(move || place.crew.order(order)).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
         Err(e) => trouble(&e.to_string()),
     }
+}
+
+async fn checks(State(shared): State<Arc<Shared>>) -> Response {
+    asked(&shared, |crew| crew.checks()).await
 }
 
 async fn models(State(shared): State<Arc<Shared>>) -> Response {
@@ -289,7 +429,7 @@ async fn asked(
     shared: &Shared,
     what: impl FnOnce(&dyn Crew) -> Result<serde_json::Value, String> + Send + 'static,
 ) -> Response {
-    let crew = Arc::clone(&shared.config.crew);
+    let crew = Arc::clone(&shared.place().await.crew);
     match tokio::task::spawn_blocking(move || what(crew.as_ref())).await {
         Ok(Ok(answer)) => json(&answer),
         Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),

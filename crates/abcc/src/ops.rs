@@ -11,7 +11,7 @@ use abcc_core::replay::Replay;
 use abcc_core::seq::{MissionId, Seq, TaskId};
 use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_engine::openai::{API_KEY_ENV, BASE_URL_ENV, DEFAULT_BASE_URL};
-use abcc_store::{Applied, Base, Store, TaskRow};
+use abcc_store::{Applied, Base, Store, TaskRow, Together};
 use abcc_tui::Theme;
 use abcc_vcs::Repo;
 
@@ -167,16 +167,17 @@ pub(crate) fn new_task(
 
 /// A mission of its own for something the operator ordered.
 pub(crate) fn new_order(store: &mut Store, text: &str) -> Result<MissionId, AppError> {
-    let title = first_line(text);
-    let mission = MissionId::at(store.append(Event::MissionCreated { title })?.seq);
-    let text = text.to_owned();
-    store.append(Event::OrderGiven { mission, text })?;
-    Ok(mission)
+    let (title, text) = (first_line(text), text.to_owned());
+    store.together(|log| {
+        let mission = MissionId::at(log.append(Event::MissionCreated { title })?.seq);
+        log.append(Event::OrderGiven { mission, text })?;
+        Ok(mission)
+    })
 }
 
 /// Put these tasks on the board, each one after the one before it.
 pub(crate) fn new_tasks(
-    store: &mut Store,
+    log: &Together<'_>,
     mission: MissionId,
     tasks: &[Planned],
     by: &str,
@@ -189,19 +190,18 @@ pub(crate) fn new_tasks(
     } in tasks
     {
         let task = TaskId::at(
-            store
-                .append(Event::TaskCreated {
-                    mission,
-                    title: title.clone(),
-                    prompt: prompt.clone(),
-                })?
-                .seq,
+            log.append(Event::TaskCreated {
+                mission,
+                title: title.clone(),
+                prompt: prompt.clone(),
+            })?
+            .seq,
         );
         if let Some(&on) = all.last() {
-            store.append(Event::TaskDependsOn { task, on })?;
+            log.append(Event::TaskDependsOn { task, on })?;
         }
         if *level > 0 {
-            store.append(Event::TaskRated {
+            log.append(Event::TaskRated {
                 task,
                 level: *level,
                 by: by.to_owned(),
@@ -222,8 +222,7 @@ pub(crate) fn mission_title(log: &[Logged], mission: MissionId) -> Option<&str> 
 /// A later task that has started from this one's work and was not thrown away.
 pub(crate) fn built_on(store: &Store, task: TaskId) -> Result<Option<TaskId>, AppError> {
     for row in store.tasks()? {
-        if row.id > task
-            && !matches!(row.state, TaskState::Queued | TaskState::Aborted { .. })
+        if !matches!(row.state, TaskState::Queued | TaskState::Aborted { .. })
             && store.base(row.id)? == Base::Work(task)
         {
             return Ok(Some(row.id));
@@ -778,7 +777,14 @@ fn first_line(prompt: &str) -> String {
         return line.to_owned();
     }
     let short: String = line.chars().take(CAP).collect();
-    format!("{short}...")
+    // Not in the middle of a word, unless it is one endless word.
+    let whole = short.rsplit_once(' ').map_or(&*short, |(words, _)| words);
+    let whole = if whole.len() * 2 > short.len() {
+        whole
+    } else {
+        &short
+    };
+    format!("{}...", whole.trim_end_matches([',', ':', ';', '.', ' ']))
 }
 
 /// 🚨 `abcc weights` — the one ungated input, looked at on purpose.

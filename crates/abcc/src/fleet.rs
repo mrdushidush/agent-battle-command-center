@@ -48,7 +48,7 @@ use abcc_web::Live;
 use crate::desk::{FleetDesk, ORDERS};
 use crate::live::Tap;
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, models, ops, run};
+use crate::{AppError, Invocation, checks, cli, models, ops, run};
 
 /// Fly attempts until nothing is admissible, and report every one of them.
 ///
@@ -206,6 +206,9 @@ pub(crate) fn fly(
     .stand_down(edge.stand_down);
     if let Some(ceiling) = args.ceiling {
         fleet = fleet.ceiling(ceiling);
+    }
+    if let Some(toolchain) = checks::typed(&ground.home)? {
+        fleet = fleet.toolchain(toolchain);
     }
     if let Some(permit) = edge.permit {
         fleet = fleet.permit(permit);

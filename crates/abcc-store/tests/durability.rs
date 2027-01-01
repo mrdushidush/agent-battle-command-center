@@ -501,3 +501,38 @@ fn a_verb_written_during_a_transition_does_not_break_it() {
     page.join().expect("page");
     assert_eq!(moved.expect("no transition is lost").len(), 150);
 }
+
+/// An order that is closed and whose tasks are not there is an order that is
+/// lost. So both are written, or neither.
+#[test]
+fn writes_that_belong_together_are_all_there_or_none_is() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut store = Store::open(&dir.path().join("log.sqlite")).expect("store");
+    let (_, task) = seed(&mut store);
+    let count = |store: &Store| store.read_from(Seq::ORIGIN, 100).expect("log").len();
+    let before = count(&store);
+
+    let half: Result<(), StoreError> = store.together(|log| {
+        log.append(Event::Note { text: "one".into() })?;
+        log.apply(task, Command::Deploy { unit: UnitId(0) })?;
+        log.apply(
+            TaskId::at(Seq::new(999)),
+            Command::Deploy { unit: UnitId(0) },
+        )?;
+        Ok(())
+    });
+    assert!(half.is_err());
+    assert_eq!(count(&store), before);
+    let state = |store: &Store| store.task(task).expect("read").expect("task").state;
+    assert_eq!(state(&store), TaskState::Queued);
+
+    let whole: Result<bool, StoreError> = store.together(|log| {
+        log.append(Event::Note { text: "one".into() })?;
+        Ok(log
+            .apply(task, Command::Deploy { unit: UnitId(0) })?
+            .moved())
+    });
+    assert!(whole.expect("written"));
+    assert_eq!(count(&store), before + 2);
+    assert!(matches!(state(&store), TaskState::Deployed { .. }));
+}

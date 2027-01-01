@@ -58,6 +58,7 @@ use serde::Deserialize;
 use crate::child::{Finished, Spawn, ToolChild};
 use crate::control::Watch;
 use crate::edit;
+use crate::node;
 use crate::patch::{self, Patch};
 use crate::permit::{self, Answer, Permit};
 use crate::provider::ToolCall;
@@ -252,6 +253,8 @@ pub const TOOLCHAINS: &[Toolchain] = &[
     },
 ];
 
+const TYPED: &str = "typed in";
+
 impl Toolchain {
     /// The first profile whose witness is in this tree.
     ///
@@ -264,6 +267,36 @@ impl Toolchain {
             .iter()
             .find(|t| t.witnesses.iter().any(|w| root.join(w).exists()))
             .copied()
+            .or_else(|| node::detect(root))
+    }
+
+    /// The checks that the operator typed in: one line for the shell, and its
+    /// exit is the verdict. `None` if there is no shell here to read it.
+    #[must_use]
+    pub fn typed(line: &str) -> Option<Toolchain> {
+        let shell = shell()?;
+        let command = node::keep(&[shell.to_str()?, "-c", line]);
+        Some(Toolchain {
+            name: TYPED,
+            witnesses: &[],
+            test: command,
+            diagnostics: command,
+            reading: Reading::Any,
+            standard: None,
+        })
+    }
+
+    /// The commands of the checks, as somebody would type them.
+    #[must_use]
+    pub fn spelled(&self, root: &Path) -> Vec<String> {
+        if self.name == TYPED {
+            return vec![self.test[self.test.len() - 1].to_owned()];
+        }
+        let standard = self.standard.filter(|s| s.declared_at(root));
+        std::iter::once(&self.test)
+            .chain(standard.map_or(&[][..], |s| s.commands))
+            .map(|command| command.join(" "))
+            .collect()
     }
 }
 
@@ -457,7 +490,7 @@ fn here() -> String {
 impl Workspace {
     fn read_file(&self, raw: &str) -> Result<String, String> {
         let args: ReadArgs = parse(raw, "read_file")?;
-        let path = self.resolve("read_file", &args.path)?;
+        let path = self.resolve_to_read("read_file", &args.path)?;
         let bytes = fs::read(&path)
             .map_err(|e| format!("read_file: {} could not be read: {e}", args.path))?;
         if let Some(at) = zero_byte(&bytes) {
@@ -502,7 +535,7 @@ impl Workspace {
 
     fn list_files(&self, raw: &str) -> Result<String, String> {
         let args: ListArgs = parse(raw, "list_files")?;
-        let dir = self.resolve("list_files", &args.path)?;
+        let dir = self.resolve_to_read("list_files", &args.path)?;
         let depth = args.depth.unwrap_or(DEFAULT_DEPTH).clamp(1, 64);
 
         let mut entries = Vec::new();
@@ -539,7 +572,7 @@ impl Workspace {
 
     fn search(&self, raw: &str) -> Result<String, String> {
         let args: SearchArgs = parse(raw, "search")?;
-        let scope = self.resolve("search", &args.path)?;
+        let scope = self.resolve_to_read("search", &args.path)?;
         let re = RegexBuilder::new(&args.pattern).build().map_err(|e| {
             format!(
                 "search: {} is not a pattern this engine accepts: {e}",
@@ -937,7 +970,7 @@ impl Workspace {
         let asked: SelectorArgs = parse(raw, which.tool())?;
         let Some(toolchain) = self.toolchain else {
             let sentence = format!(
-                "{}: there is no toolchain profile for this workspace — none of {} is here",
+                "{}: there is no toolchain profile for this workspace — none of {}, package.json is here",
                 which.tool(),
                 TOOLCHAINS
                     .iter()
@@ -956,16 +989,28 @@ impl Workspace {
             });
         };
         let command = which.command(toolchain);
+        // One line for the shell has no place for more words.
+        let asked = asked
+            .selector
+            .filter(|s| !s.trim().is_empty() && toolchain.name != TYPED);
         let mut argv: Vec<String> = command[1..].iter().map(|a| (*a).to_owned()).collect();
-        argv.extend(
-            asked
-                .selector
-                .iter()
-                .flat_map(|s| s.split_whitespace())
-                .map(ToOwned::to_owned),
-        );
-        let display = format!("{} {}", command[0], argv.join(" "));
-        self.permitted(display.trim())?;
+        if let Some(selector) = &asked {
+            if command[0] == "npm" {
+                // npm keeps every word before this one for itself
+                argv.push("--".to_owned());
+            }
+            argv.extend(selector.split_whitespace().map(ToOwned::to_owned));
+        }
+        let display = if toolchain.name == TYPED {
+            command[command.len() - 1].to_owned()
+        } else {
+            format!("{} {}", command[0], argv.join(" "))
+        };
+        // The gate runs the checks of the repository as they are, and nobody is
+        // asked there either.
+        if asked.is_some() {
+            self.permitted(display.trim())?;
+        }
         let mut result = self.exec(command[0], &argv, &display, self.budget);
 
         // 🚨 **A conjunction, in order, and the first refusal ends it** — the
@@ -1189,6 +1234,20 @@ impl Workspace {
             return Ok(real);
         }
         Err(self.outside(tool, raw))
+    }
+
+    /// As [`resolve`](Self::resolve), for a tool that changes nothing: it may look
+    /// into the packages that a worktree borrows, which lie elsewhere.
+    fn resolve_to_read(&self, tool: &str, raw: &str) -> Result<PathBuf, String> {
+        self.resolve(tool, raw).or_else(|refused| {
+            let here = lexical(&self.root.join(raw));
+            let real = canonical(&here);
+            if here.starts_with(&self.root) && permit::is_lent(&here, &real) {
+                Ok(real)
+            } else {
+                Err(refused)
+            }
+        })
     }
 
     /// The refusal, written to be acted on rather than merely to be correct.
