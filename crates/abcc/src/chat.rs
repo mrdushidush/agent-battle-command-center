@@ -75,7 +75,7 @@ pub fn chat(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
-    let _lock = FleetLock::take(&ground.home)?;
+    let _lock = FleetLock::take(&ground.home, args.run.base_url.as_deref())?;
     let mut store = Store::open(&ground.home.log())?;
     report_boot(&store.boot()?, out)?;
     store.append(Event::RunStarted {

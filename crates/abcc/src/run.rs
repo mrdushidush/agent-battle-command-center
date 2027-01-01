@@ -29,6 +29,7 @@ use abcc_core::task::TaskState;
 use abcc_drive::{Driver, Landed};
 use abcc_engine::control::ControlPoint;
 use abcc_engine::evict;
+use abcc_engine::head::Head;
 use abcc_engine::openai::OpenAiCompat;
 use abcc_engine::tools::Tier;
 use abcc_engine::turn::{Limits, PhaseEnded, PhaseReport};
@@ -39,7 +40,7 @@ use abcc_tui::Theme;
 use crate::confirm::Listing;
 use crate::desk::{Desk, VERBS};
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, confirm, home, ops, pulse, weights};
+use crate::{AppError, Invocation, cli, confirm, home, models, ops, pulse, weights};
 
 /// Run one attempt and report where it landed.
 ///
@@ -53,7 +54,7 @@ pub fn attempt(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
-    let _lock = FleetLock::take(&ground.home)?;
+    let _lock = FleetLock::take(&ground.home, run.base_url.as_deref())?;
     let log_path = ground.home.log();
     let mut store = Store::open(&log_path)?;
     let reconciled = store.boot()?;
@@ -261,6 +262,9 @@ pub(crate) fn confirm_model(
         None
     };
 
+    if let Some(text) = models::in_the_log(&limits_for(run)) {
+        store.append(Event::Note { text })?;
+    }
     // 🚨 F539, on the path that spends the budget. A wedged server serves the
     // right model and answers nothing, so the listing above confirms it and the
     // run then spends both attempts against something that cannot reply. One
@@ -415,6 +419,13 @@ pub fn limits_for(run: &cli::Run) -> Limits {
     }
     if let Some(temperature) = run.temperature {
         limits.temperature = temperature;
+    }
+    limits.sampling = run.sampling;
+    // The wait for a tool call is as long as the longest answer may take to
+    // write, so a longer answer needs a longer wait.
+    let usual = Head::Builders.budget();
+    if let Some(longest) = run.sampling.longest_answer.filter(|n| *n > usual) {
+        limits.tool_call_gap = limits.tool_call_gap * longest / usual;
     }
     limits
 }

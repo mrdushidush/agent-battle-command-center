@@ -6,6 +6,7 @@
  * last event that arrived.
  */
 import type { Logged, Order, Piece, Status } from './events';
+import type { Models } from './models';
 
 export interface Listener {
   /** A block of events, in order */
@@ -107,6 +108,16 @@ export function follow(key: string, listener: Listener, onAbout: (about: About) 
     }
   })();
   return () => stop.abort();
+}
+
+/** What `abcc serve` knows about the models of its server, or the reason why not */
+export async function askModels(): Promise<Models | string> {
+  try {
+    const answer = await fetch('/api/models', { headers: { Authorization: `Bearer ${readKey()}` } });
+    return answer.ok ? ((await answer.json()) as Models) : await answer.text();
+  } catch {
+    return 'abcc serve is not running.';
+  }
 }
 
 /** Presses a button. The answer is why it did not work, or null. */

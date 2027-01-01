@@ -72,6 +72,17 @@ pub enum Order {
         asked: i64,
         allowed: bool,
     },
+    /// Load this model as the only one.
+    Load {
+        model: String,
+    },
+    /// Empty the model server's memory.
+    Unload,
+    /// Keep these settings for a model. What they mean is the crew's business.
+    Settings {
+        model: String,
+        settings: serde_json::Value,
+    },
 }
 
 /// Who carries the orders out.
@@ -80,6 +91,13 @@ pub trait Crew: Send + Sync {
     ///
     /// Why it can't be done, as a sentence for the page.
     fn order(&self, order: Order) -> Result<(), String>;
+
+    /// The models that there are, which one is loaded, and their settings.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be listed, as a sentence for the page.
+    fn models(&self) -> Result<serde_json::Value, String>;
 }
 
 /// What a server needs to know.
@@ -142,6 +160,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/about", get(about))
         .route("/api/events/{since}", get(events))
         .route("/api/order", post(order))
+        .route("/api/models", get(models))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             guard::key,
@@ -162,11 +181,14 @@ async fn about(State(shared): State<Arc<Shared>>) -> Response {
         Ok(head) => head.get(),
         Err(e) => return trouble(&e.to_string()),
     };
-    let body = serde_json::json!({
+    json(&serde_json::json!({
         "repo": config.repo,
         "version": config.version,
         "head": head,
-    });
+    }))
+}
+
+fn json(body: &serde_json::Value) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
         body.to_string(),
@@ -197,6 +219,15 @@ async fn order(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     let crew = Arc::clone(&shared.config.crew);
     match tokio::task::spawn_blocking(move || crew.order(order)).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
+        Err(e) => trouble(&e.to_string()),
+    }
+}
+
+async fn models(State(shared): State<Arc<Shared>>) -> Response {
+    let crew = Arc::clone(&shared.config.crew);
+    match tokio::task::spawn_blocking(move || crew.models()).await {
+        Ok(Ok(models)) => json(&models),
         Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
         Err(e) => trouble(&e.to_string()),
     }

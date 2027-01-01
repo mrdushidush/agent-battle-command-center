@@ -160,7 +160,7 @@ fn data_dir() -> PathBuf {
 /// `d:\dev\abcc` are one repository and must not get two logs. Not a
 /// cryptographic hash and not used as one: it disambiguates directory names for a
 /// human, and a collision costs a shared directory rather than anything silent.
-fn fingerprint(path: &Path) -> u64 {
+pub(crate) fn fingerprint(path: &Path) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in path.to_string_lossy().to_lowercase().bytes() {
         hash ^= u64::from(byte);

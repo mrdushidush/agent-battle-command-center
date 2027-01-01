@@ -27,6 +27,10 @@ impl Crew for Clerk {
             Ok(())
         }
     }
+
+    fn models(&self) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "managed": false }))
+    }
 }
 
 struct Server {
@@ -258,7 +262,7 @@ fn a_page_hears_what_is_going_on_now_and_one_that_comes_later_hears_it_from_the_
     let mut early = server.follow(0);
     assert_eq!(
         early.any(),
-        "event: status\ndata: {\"running\":false,\"trouble\":null}\n"
+        "event: status\ndata: {\"running\":false,\"trouble\":null,\"loading\":null}\n"
     );
     assert_eq!(early.any(), "event: turn\ndata: 0\n");
     assert_eq!(name(&early.any()), "live");
@@ -266,10 +270,11 @@ fn a_page_hears_what_is_going_on_now_and_one_that_comes_later_hears_it_from_the_
     server.live.status(Status {
         running: true,
         trouble: None,
+        ..Status::default()
     });
     assert_eq!(
         early.any(),
-        "event: status\ndata: {\"running\":true,\"trouble\":null}\n"
+        "event: status\ndata: {\"running\":true,\"trouble\":null,\"loading\":null}\n"
     );
     server.live.turn();
     for text in ["Let me ", "look.\n\nAt it"] {

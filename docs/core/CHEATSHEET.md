@@ -115,6 +115,9 @@ it with `--model`.
 
 If `abcc check` says *model confirmed*, you are good.
 
+With `abcc serve`, the page does this: press **Change** to load another model or
+to set its context length, thinking and the rest.
+
 ## The only trap worth knowing
 
 **Land one change before you run the next task that touches the same file.** Two

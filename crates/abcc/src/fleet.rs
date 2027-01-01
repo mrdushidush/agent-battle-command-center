@@ -60,7 +60,7 @@ pub fn sortie(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let ground = ops::ground(invocation)?;
-    let _lock = FleetLock::take(&ground.home)?;
+    let _lock = FleetLock::take(&ground.home, args.base_url.as_deref())?;
     let ready = prepare(&ground, args, out)?;
 
     let edge = Edge::default();

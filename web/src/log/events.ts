@@ -53,8 +53,27 @@ export type Piece = { kind: 'thinking' | 'text'; text: string } | { kind: 'writi
 export interface Status {
   /** This server has a run going, so the buttons reach it */
   running: boolean;
-  /** Why the last run did not start or broke off */
+  /** Why the last run did not start or broke off, or a model could not be loaded */
   trouble: string | null;
+  /** The model that is being loaded, by its key */
+  loading: string | null;
+}
+
+/** What is set for one model. What is not there is left to LM Studio, and some of it to ABCC. The Rust side is `crates/abcc/src/models.rs`. */
+export interface Settings {
+  context_length?: number;
+  eval_batch_size?: number;
+  flash_attention?: boolean;
+  num_experts?: number;
+  offload_kv_cache_to_gpu?: boolean;
+  longest_answer?: number;
+  thinking?: string;
+  longest_thinking?: number;
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  repeat_penalty?: number;
 }
 
 /** The buttons. The Rust side is `Order` in `crates/abcc-web/src/lib.rs`. */
@@ -62,4 +81,7 @@ export type Order =
   | { order: 'start' }
   | { order: 'pause' | 'continue' | 'stop'; task: number }
   | { order: 'redirect'; task: number; prompt: string }
-  | { order: 'answer'; asked: number; allowed: boolean };
+  | { order: 'answer'; asked: number; allowed: boolean }
+  | { order: 'load'; model: string }
+  | { order: 'unload' }
+  | { order: 'settings'; model: string; settings: Settings };

@@ -1,0 +1,518 @@
+//! Which model works, with which settings, and never two at once.
+//!
+//! 🚨 **One model in memory, one job at a time.** A second model next to a large
+//! one fills the graphics card and then the computer's memory, and the whole
+//! computer stops answering (it happened on 2027-01-01). So a model is only ever
+//! loaded into an empty server, always for one job at a time, and what the server
+//! holds afterwards is looked at again.
+//!
+//! What is not set is not sent, and then LM Studio's own settings for the model
+//! count, including the ones its owner saved there.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::ErrorKind;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use abcc_engine::provider::{Hundredths, Sampling, Temperature, Thinking};
+use abcc_engine::turn::Limits;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::lmstudio::{Model, Server};
+use crate::{AppError, cli, home};
+
+/// What the operator set for one model. `None` leaves it to LM Studio, and for
+/// the longest answer, the temperature and the longest thinking to ABCC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    // these count when the model is loaded
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eval_batch_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash_attention: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_experts: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offload_kv_cache_to_gpu: Option<bool>,
+    // these travel with every question
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longest_answer: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
+    /// In letters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longest_thinking: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f64>,
+}
+
+impl Settings {
+    /// Says what is out of range, in the words of the page.
+    fn check(&self, model: &Model) -> Result<(), String> {
+        let largest = if model.max_context_length == 0 {
+            u32::MAX
+        } else {
+            model.max_context_length
+        };
+        whole("The context length", self.context_length, 2048..=largest)?;
+        whole("The longest answer", self.longest_answer, 256..=131_072)?;
+        if let (Some(context), Some(answer)) = (self.context_length, self.longest_answer)
+            && answer >= context
+        {
+            return Err("The longest answer has to be shorter than the context length.".to_owned());
+        }
+        whole(
+            "The longest thinking",
+            self.longest_thinking,
+            1000..=1_000_000,
+        )?;
+        whole("The batch size", self.eval_batch_size, 32..=16_384)?;
+        whole("The number of experts", self.num_experts, 1..=256)?;
+        whole("Top K", self.top_k, 1..=1000)?;
+        part("The temperature", self.temperature, 0.0..=2.0)?;
+        part("Top P", self.top_p, 0.01..=1.0)?;
+        part("Min P", self.min_p, 0.0..=1.0)?;
+        part("The repeat penalty", self.repeat_penalty, 0.5..=2.0)
+    }
+
+    /// The fields of a load request. One job at a time is not a choice.
+    fn for_loading(&self) -> Map<String, Value> {
+        let mut body = Map::new();
+        body.insert("parallel".to_owned(), json!(1));
+        for (name, value) in [
+            ("context_length", self.context_length.map(|v| json!(v))),
+            ("eval_batch_size", self.eval_batch_size.map(|v| json!(v))),
+            ("flash_attention", self.flash_attention.map(|v| json!(v))),
+            ("num_experts", self.num_experts.map(|v| json!(v))),
+            (
+                "offload_kv_cache_to_gpu",
+                self.offload_kv_cache_to_gpu.map(|v| json!(v)),
+            ),
+        ] {
+            if let Some(value) = value {
+                body.insert(name.to_owned(), value);
+            }
+        }
+        body
+    }
+
+    /// Fills in what the command line left open.
+    fn fill(&self, args: &mut cli::Run) {
+        let number = |v: Option<f64>| v.and_then(Hundredths::new);
+        args.temperature = args.temperature.or_else(|| {
+            number(self.temperature).map(|t| {
+                if t.value() == 0.0 {
+                    Temperature::Zero
+                } else {
+                    Temperature::Set(t)
+                }
+            })
+        });
+        args.reasoning_ceiling = args
+            .reasoning_ceiling
+            .or_else(|| self.longest_thinking.map(|n| n as usize));
+        args.sampling = Sampling {
+            longest_answer: self.longest_answer,
+            thinking: self.thinking,
+            top_p: number(self.top_p),
+            top_k: self.top_k,
+            min_p: number(self.min_p),
+            repeat_penalty: number(self.repeat_penalty),
+        };
+    }
+
+    /// Whether a model that was loaded with `config` was loaded with these. LM
+    /// Studio rounds the context up: 24000 became 24064 (2027-01-01).
+    fn fits(&self, config: &Value) -> bool {
+        self.for_loading().iter().all(|(name, wanted)| {
+            let Some(is) = config.get(name) else {
+                return true;
+            };
+            match (name.as_str(), is.as_u64(), wanted.as_u64()) {
+                ("context_length", Some(is), Some(wanted)) => (wanted..wanted + 1024).contains(&is),
+                _ => is == wanted,
+            }
+        })
+    }
+}
+
+fn whole(what: &str, value: Option<u32>, range: RangeInclusive<u32>) -> Result<(), String> {
+    match value {
+        Some(v) if !range.contains(&v) => Err(format!(
+            "{what} has to be from {} to {}.",
+            range.start(),
+            range.end()
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn part(what: &str, value: Option<f64>, range: RangeInclusive<f64>) -> Result<(), String> {
+    match value {
+        Some(v) if !range.contains(&v) => Err(format!(
+            "{what} has to be from {} to {}.",
+            range.start(),
+            range.end()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What a run's log says about the settings its answers were made with.
+pub(crate) fn in_the_log(limits: &Limits) -> Option<String> {
+    let set = limits.sampling;
+    if set == Sampling::default() {
+        return None;
+    }
+    let mut note = "settings:".to_owned();
+    for (name, value) in [
+        ("longest answer", set.longest_answer.map(|v| v.to_string())),
+        (
+            "thinking",
+            set.thinking.map(|v| format!("{v:?}").to_lowercase()),
+        ),
+        ("top p", set.top_p.map(|v| v.to_string())),
+        ("top k", set.top_k.map(|v| v.to_string())),
+        ("min p", set.min_p.map(|v| v.to_string())),
+        ("repeat penalty", set.repeat_penalty.map(|v| v.to_string())),
+    ] {
+        if let Some(value) = value {
+            let _ = write!(note, " {name} {value},");
+        }
+    }
+    let _ = write!(note, " temperature {}", limits.temperature);
+    Some(note)
+}
+
+// ---------------------------------------------------------------------------
+// the file
+// ---------------------------------------------------------------------------
+
+/// The settings of every model, and the model that worked last. One file for all
+/// repositories, because it is about this computer.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Kept {
+    pub last: Option<String>,
+    settings: BTreeMap<String, Settings>,
+}
+
+fn file() -> PathBuf {
+    home::shared_root().join("models.json")
+}
+
+impl Kept {
+    pub(crate) fn read() -> Result<Kept, AppError> {
+        Kept::from(&file())
+    }
+
+    fn from(path: &Path) -> Result<Kept, AppError> {
+        match fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| {
+                AppError::Refused(format!(
+                    "The model settings in {} cannot be read: {e}. Correct the file, or delete it \
+                     to start with LM Studio's own settings.",
+                    path.display()
+                ))
+            }),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Kept::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whole or not at all: a power cut must not cost the settings.
+    fn write(&self, path: &Path) -> io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let new = path.with_extension(format!("{}.new", std::process::id()));
+        fs::write(&new, serde_json::to_string_pretty(self)?)?;
+        fs::rename(new, path)
+    }
+
+    pub(crate) fn of(&self, model: &str) -> Settings {
+        self.settings.get(model).copied().unwrap_or_default()
+    }
+}
+
+/// Remembers the model that works, for the next time nothing is loaded.
+pub(crate) fn worked(model: &str) -> Result<(), AppError> {
+    let mut kept = Kept::read()?;
+    if kept.last.as_deref() != Some(model) {
+        kept.last = Some(model.to_owned());
+        kept.write(&file())?;
+    }
+    Ok(())
+}
+
+/// Keeps new settings for a model. Nothing set is the way back to LM Studio's.
+pub(crate) fn set(server: &Server, model: &str, settings: Settings) -> Result<(), AppError> {
+    let models = managed(server)?;
+    settings
+        .check(find(&models, model)?)
+        .map_err(AppError::Refused)?;
+    let mut kept = Kept::read()?;
+    if settings == Settings::default() {
+        kept.settings.remove(model);
+    } else {
+        kept.settings.insert(model.to_owned(), settings);
+    }
+    Ok(kept.write(&file())?)
+}
+
+// ---------------------------------------------------------------------------
+// the server
+// ---------------------------------------------------------------------------
+
+/// Everything the page shows about models.
+pub(crate) fn overview(server: &Server) -> Result<Value, AppError> {
+    let Some(models) = server.models()? else {
+        return Ok(json!({ "managed": false }));
+    };
+    let kept = Kept::read()?;
+    let limits = Limits::default();
+    let models: Vec<Value> = models
+        .iter()
+        .map(|m| {
+            let settings = kept.of(&m.key);
+            let thinking = m.capabilities.reasoning.as_ref();
+            json!({
+                "key": m.key,
+                "name": m.name(),
+                "size": m.size_bytes,
+                "largest_context": m.max_context_length,
+                "tools": m.capabilities.trained_for_tool_use,
+                "thinking": thinking.map(|t| &t.allowed_options),
+                "thinks": thinking.map(|t| &t.default),
+                "loaded": m.loaded_instances.first().map(|i| &i.config),
+                "as_set": m.loaded_instances.first().is_none_or(|i| settings.fits(&i.config)),
+                "settings": settings,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "managed": true,
+        "last": kept.last,
+        "models": models,
+        "ours": {
+            "longest_answer": abcc_engine::Head::Builders.budget(),
+            "longest_thinking": limits.reasoning_ceiling,
+        },
+    }))
+}
+
+fn managed(server: &Server) -> Result<Vec<Model>, AppError> {
+    server.models()?.ok_or_else(|| {
+        AppError::Refused(
+            "This model server does not let ABCC choose models. Load one there yourself."
+                .to_owned(),
+        )
+    })
+}
+
+fn find<'a>(models: &'a [Model], key: &str) -> Result<&'a Model, AppError> {
+    models
+        .iter()
+        .find(|m| m.key == key)
+        .ok_or_else(|| AppError::Refused(format!("LM Studio has no model with the name {key}.")))
+}
+
+fn in_memory(models: &[Model]) -> Vec<(&Model, &str)> {
+    models
+        .iter()
+        .flat_map(|m| m.loaded_instances.iter().map(move |i| (m, i.id.as_str())))
+        .collect()
+}
+
+/// Empties the server's memory, and makes sure that it is empty.
+pub(crate) fn unload(server: &Server) -> Result<(), AppError> {
+    let models = managed(server)?;
+    for (model, instance) in in_memory(&models) {
+        server.unload(instance).map_err(|why| {
+            AppError::Refused(format!("LM Studio did not unload {}: {why}", model.name()))
+        })?;
+    }
+    let left = managed(server)?;
+    match in_memory(&left).first() {
+        None => Ok(()),
+        Some((model, _)) => Err(AppError::Refused(format!(
+            "LM Studio still holds {}. Unload it there.",
+            model.name()
+        ))),
+    }
+}
+
+/// Loads this model as the only one, with the settings that are kept for it.
+pub(crate) fn load(server: &Server, model: &str) -> Result<(), AppError> {
+    let models = managed(server)?;
+    let wanted = find(&models, model)?;
+    let settings = Kept::read()?.of(model);
+    settings.check(wanted).map_err(AppError::Refused)?;
+    unload(server)?;
+    server.load(model, settings.for_loading()).map_err(|why| {
+        AppError::Refused(format!("LM Studio could not load {}: {why}", wanted.name()))
+    })?;
+    // Another program may have asked for another model at the same moment, and
+    // LM Studio then loads that one too.
+    let now = managed(server)?;
+    let held = in_memory(&now);
+    if held.len() > 1 {
+        let names: Vec<&str> = held.iter().map(|(m, _)| m.name()).collect();
+        let all = names.join(" and ");
+        unload(server)?;
+        return Err(AppError::Refused(format!(
+            "Another program loaded a model at the same time, so there were two: {all}. Both \
+             are unloaded again."
+        )));
+    }
+    worked(model)
+}
+
+/// The model a run works with, with its settings filled in. Loads the last one
+/// if the server is empty; `loading` hears about it first.
+pub(crate) fn for_a_run(
+    server: &Server,
+    args: &mut cli::Run,
+    named: Option<String>,
+    loading: impl FnOnce(&str),
+) -> Result<bool, AppError> {
+    let Some(models) = server.models()? else {
+        return Ok(false);
+    };
+    let kept = Kept::read()?;
+    let model = match (in_memory(&models).as_slice(), named) {
+        ([], named) => {
+            let wanted = named.or(kept.last.clone()).ok_or_else(|| {
+                AppError::Refused("No model is loaded. Pick one under Model first.".to_owned())
+            })?;
+            loading(&wanted);
+            load(server, &wanted)?;
+            wanted
+        }
+        ([(only, _)], named) => named.unwrap_or_else(|| only.key.clone()),
+        (several, _) => {
+            let all: Vec<&str> = several.iter().map(|(m, _)| m.name()).collect();
+            return Err(AppError::Refused(format!(
+                "LM Studio holds more than one model: {}. Press Load on the one you want under \
+                 Model; the others are unloaded.",
+                all.join(", ")
+            )));
+        }
+    };
+    worked(&model)?;
+    kept.of(&model).fill(args);
+    args.model = Some(model);
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(max: u32) -> Model {
+        serde_json::from_value(json!({"type": "llm", "key": "m", "max_context_length": max}))
+            .expect("a model")
+    }
+
+    #[test]
+    fn nothing_set_sends_nothing_but_one_job_at_a_time() {
+        let body = Value::Object(Settings::default().for_loading());
+        assert_eq!(body, json!({"parallel": 1}));
+        let mut args = cli::Run::default();
+        Settings::default().fill(&mut args);
+        assert_eq!(args, cli::Run::default());
+    }
+
+    #[test]
+    fn a_setting_out_of_range_says_what_the_range_is() {
+        let settings = |text: &str| serde_json::from_str::<Settings>(text).expect("settings");
+        let wrong = |text: &str| settings(text).check(&model(32_768)).expect_err(text);
+        assert_eq!(
+            wrong(r#"{"context_length": 40000}"#),
+            "The context length has to be from 2048 to 32768."
+        );
+        assert_eq!(
+            wrong(r#"{"temperature": 3}"#),
+            "The temperature has to be from 0 to 2."
+        );
+        assert_eq!(
+            wrong(r#"{"context_length": 8000, "longest_answer": 8000}"#),
+            "The longest answer has to be shorter than the context length."
+        );
+        let good = r#"{"context_length": 32768, "temperature": 0.7, "thinking": "off"}"#;
+        assert_eq!(settings(good).check(&model(32_768)), Ok(()));
+    }
+
+    #[test]
+    fn a_context_that_was_rounded_up_is_the_one_that_was_asked_for() {
+        let settings = Settings {
+            context_length: Some(24_000),
+            ..Settings::default()
+        };
+        assert!(settings.fits(&json!({"context_length": 24_064, "parallel": 1})));
+        assert!(!settings.fits(&json!({"context_length": 32_000, "parallel": 1})));
+        assert!(!settings.fits(&json!({"context_length": 23_999, "parallel": 1})));
+        // More than one job at a time is never as set.
+        assert!(!Settings::default().fits(&json!({"parallel": 4})));
+        assert!(Settings::default().fits(&json!({"context_length": 9})));
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_page() {
+        let settings = Settings {
+            temperature: Some(0.7),
+            longest_answer: Some(4000),
+            ..Settings::default()
+        };
+        let mut args = cli::Run::default();
+        settings.fill(&mut args);
+        assert_eq!(
+            args.temperature.map(|t| t.to_string()).as_deref(),
+            Some("0.7")
+        );
+        assert_eq!(args.sampling.longest_answer, Some(4000));
+        let mut args = cli::Run {
+            temperature: Some(Temperature::Server),
+            ..cli::Run::default()
+        };
+        settings.fill(&mut args);
+        assert_eq!(args.temperature, Some(Temperature::Server));
+    }
+
+    #[test]
+    fn the_file_comes_back_as_it_was_written() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("deep").join("models.json");
+        assert_eq!(Kept::from(&path).expect("no file").last, None);
+        let mut kept = Kept {
+            last: Some("m".to_owned()),
+            ..Kept::default()
+        };
+        let settings = Settings {
+            thinking: Some(Thinking::Off),
+            ..Settings::default()
+        };
+        kept.settings.insert("m".to_owned(), settings);
+        kept.write(&path).expect("write");
+        kept.write(&path).expect("write over it");
+        let back = Kept::from(&path).expect("read");
+        assert_eq!((back.last.as_deref(), back.of("m")), (Some("m"), settings));
+        fs::write(&path, "{").expect("break it");
+        let why = Kept::from(&path).expect_err("broken").to_string();
+        assert!(why.contains("cannot be read"), "{why}");
+    }
+}

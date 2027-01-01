@@ -309,6 +309,8 @@ pub struct ApiRequest<'a> {
     pub seed: u32,
     /// What the request says about temperature (`Event::ModelCallStarted::temperature`).
     pub temperature: Temperature,
+    /// The rest of what the operator set for this model's answers.
+    pub sampling: Sampling,
 }
 
 /// What a request says about sampling temperature.
@@ -323,14 +325,17 @@ pub enum Temperature {
     #[default]
     Zero,
     Server,
+    /// What the operator chose for this model.
+    Set(Hundredths),
 }
 
 impl fmt::Display for Temperature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Temperature::Zero => "0",
-            Temperature::Server => "server",
-        })
+        match self {
+            Temperature::Zero => f.write_str("0"),
+            Temperature::Server => f.write_str("server"),
+            Temperature::Set(t) => t.fmt(f),
+        }
     }
 }
 
@@ -341,10 +346,92 @@ impl std::str::FromStr for Temperature {
         match s {
             "0" => Ok(Temperature::Zero),
             "server" => Ok(Temperature::Server),
-            other => Err(format!(
-                "temperature {other:?} is not one of: 0 (the default), server"
-            )),
+            other => other
+                .parse()
+                .ok()
+                .filter(|t| (0.0..=2.0).contains(t))
+                .and_then(Hundredths::new)
+                .map(Temperature::Set)
+                .ok_or_else(|| {
+                    format!("temperature {other:?} is not a number from 0 to 2, and not `server`")
+                }),
         }
+    }
+}
+
+/// A small number in hundredths, so that two settings can be compared exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hundredths(u16);
+
+impl Hundredths {
+    /// `None` for what is below 0, too large, or not a number.
+    #[must_use]
+    pub fn new(value: f64) -> Option<Hundredths> {
+        format!("{:.0}", value.abs() * 100.0)
+            .parse()
+            .ok()
+            .filter(|_| value >= 0.0)
+            .map(Hundredths)
+    }
+
+    #[must_use]
+    pub fn value(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+impl fmt::Display for Hundredths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.value().fmt(f)
+    }
+}
+
+/// How long a model may think before it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Thinking {
+    Off,
+    /// For a model that only knows on and off.
+    On,
+    Low,
+    Medium,
+    High,
+}
+
+impl Thinking {
+    /// The word for `reasoning_effort`. LM Studio refuses `on` and `off` there,
+    /// and a model without levels takes any of them as on (measured 2027-01-01).
+    pub(crate) fn effort(self) -> &'static str {
+        match self {
+            Thinking::Off => "none",
+            Thinking::Low => "low",
+            Thinking::On | Thinking::Medium => "medium",
+            Thinking::High => "high",
+        }
+    }
+}
+
+/// What the operator set for this model's answers, beside the temperature.
+///
+/// `None` is not sent, and then the server's own setting for the model counts.
+/// Only settings that were seen to change an answer are here: LM Studio takes a
+/// field it does not know without a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sampling {
+    /// In tokens, thinking included. `None` is [`Posting::budget`].
+    pub longest_answer: Option<u32>,
+    pub thinking: Option<Thinking>,
+    pub top_p: Option<Hundredths>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<Hundredths>,
+    pub repeat_penalty: Option<Hundredths>,
+}
+
+impl Sampling {
+    /// Tokens a call from this posting may bring back.
+    #[must_use]
+    pub fn budget(&self, posting: Posting) -> u32 {
+        self.longest_answer.unwrap_or(posting.budget())
     }
 }
 
@@ -361,7 +448,7 @@ impl ApiRequest<'_> {
     /// (F515).
     #[must_use]
     pub fn budget(&self) -> u32 {
-        self.posting.budget()
+        self.sampling.budget(self.posting)
     }
 }
 

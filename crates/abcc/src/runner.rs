@@ -19,8 +19,9 @@ use crate::ask::Questions;
 use crate::confirm::{self, Listing};
 use crate::desk::{Delivered, FleetDesk};
 use crate::fleet::{self, Edge};
+use crate::lmstudio::Server;
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, cli, ops};
+use crate::{AppError, Invocation, cli, models, ops};
 
 pub(crate) struct Runner(Arc<Inner>);
 
@@ -39,6 +40,8 @@ struct Inner {
 #[derive(Default)]
 struct Now {
     running: bool,
+    /// A model is being loaded, and nothing else may happen until it is.
+    loading: bool,
     /// Start was pressed while a run was coming down, so it goes on after it.
     again: bool,
 }
@@ -79,13 +82,12 @@ impl Runner {
             now.again = true;
             return Ok(());
         }
-        let ground = ops::ground(&inner.at)?;
-        let lock = FleetLock::take(&ground.home)?;
+        let lock = inner.free(&now)?;
         now.running = true;
         now.again = false;
         inner.live.status(Status {
             running: true,
-            trouble: None,
+            ..Status::default()
         });
         let mut over = Over {
             inner: Arc::clone(inner),
@@ -103,6 +105,34 @@ impl Runner {
             }
         });
         Ok(())
+    }
+
+    /// Loads a model as the only one. It takes a while, so this only begins it,
+    /// and the page hears about the rest in the status.
+    fn load(&self, model: String) -> Result<(), AppError> {
+        let inner = &self.0;
+        let mut now = locked(&inner.now);
+        let mut over = Over {
+            inner: Arc::clone(inner),
+            lock: Some(inner.free(&now)?),
+        };
+        now.loading = true;
+        inner.live.status(Status {
+            loading: Some(model.clone()),
+            ..Status::default()
+        });
+        thread::spawn(move || {
+            let inner = Arc::clone(&over.inner);
+            let trouble = models::load(&inner.server(), &model).err();
+            over.end(&mut locked(&inner.now), trouble.map(|e| in_words(&e)));
+        });
+        Ok(())
+    }
+
+    fn unload(&self) -> Result<(), AppError> {
+        let now = locked(&self.0.now);
+        let _lock = self.0.free(&now)?;
+        models::unload(&self.0.server())
     }
 
     /// A verb for the task that is running. Pressing one also takes back an
@@ -227,8 +257,17 @@ impl Crew for Runner {
             Order::Stop { task } => self.stop(task),
             Order::Redirect { task, prompt } => self.redirect(task, &prompt),
             Order::Answer { asked, allowed } => self.answer(asked, allowed),
+            Order::Load { model } => self.load(model),
+            Order::Unload => self.unload(),
+            Order::Settings { model, settings } => serde_json::from_value(settings)
+                .map_err(|e| AppError::Refused(format!("Not a setting: {e}.")))
+                .and_then(|settings| models::set(&self.0.server(), &model, settings)),
         }
         .map_err(|e| in_words(&e))
+    }
+
+    fn models(&self) -> Result<serde_json::Value, String> {
+        models::overview(&self.0.server()).map_err(|e| in_words(&e))
     }
 }
 
@@ -248,22 +287,53 @@ impl Inner {
         fleet::report(&sortie, &mut out)
     }
 
+    fn server(&self) -> Server {
+        Server {
+            base: ops::base_url(self.args.base_url.as_deref()),
+            key: ops::api_key(),
+        }
+    }
+
+    /// The right to use the model, if nobody is using it.
+    fn free(&self, now: &Now) -> Result<FleetLock, AppError> {
+        let busy = |why: &str| Err(AppError::Refused(why.to_owned()));
+        if now.loading {
+            return busy("A model is still being loaded. Wait until it is ready.");
+        }
+        if now.running {
+            return busy("A task is running with this model. Pause or stop it first.");
+        }
+        FleetLock::take(&ops::ground(&self.at)?.home, self.args.base_url.as_deref())
+    }
+
     /// The arguments with a model in them. Nobody has to name one: the one that
     /// is loaded is the one that is meant.
     fn with_model(&self) -> Result<cli::Run, AppError> {
         let mut args = self.args.clone();
-        if ops::model_name(args.model.as_deref()).is_ok() {
+        let named = ops::model_name(args.model.as_deref()).ok();
+        let loading = |model: Option<&str>| {
+            self.live.status(Status {
+                running: true,
+                loading: model.map(str::to_owned),
+                ..Status::default()
+            });
+        };
+        let server = self.server();
+        let managed = models::for_a_run(&server, &mut args, named.clone(), |m| loading(Some(m)))?;
+        loading(None);
+        if managed || named.is_some() {
             return Ok(args);
         }
-        let base = ops::base_url(args.base_url.as_deref());
+        // A server that only lists: whatever it holds is what there is.
         let refuse = |sentence: String| Err(AppError::Refused(sentence));
-        match confirm::served(&base, ops::api_key().as_deref())? {
+        match confirm::served(&server.base, server.key.as_deref())? {
             Listing::Loaded(ids, _) | Listing::Available(ids) if ids.len() == 1 => {
                 args.model = ids.into_iter().next();
                 Ok(args)
             }
             Listing::Loaded(ids, _) if ids.is_empty() => refuse(
-                "No model is loaded. Load one in LM Studio, then press Start again.".to_owned(),
+                "No model is loaded. Load one on the model server, then press Start again."
+                    .to_owned(),
             ),
             listing => refuse(format!(
                 "There is more than one model to choose from: {}. Keep one loaded, or start \
@@ -288,11 +358,12 @@ impl Over {
         self.inner.in_flight.released();
         self.inner.live.turn();
         self.inner.live.status(Status {
-            running: false,
             trouble,
+            ..Status::default()
         });
         self.lock = None;
         now.running = false;
+        now.loading = false;
     }
 }
 
@@ -310,8 +381,8 @@ impl Drop for Over {
 fn in_words(e: &AppError) -> String {
     match e {
         AppError::Confirm(confirm::ConfirmError::Transport { .. }) => {
-            "The model server does not answer. In LM Studio, turn the local server on, then \
-             press Start again."
+            "The model server does not answer. Open LM Studio, turn its local server on, and try \
+             again."
                 .to_owned()
         }
         other => other.to_string(),

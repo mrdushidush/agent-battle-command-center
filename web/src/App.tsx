@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { isReady, isRunning, latest } from './log/campaign';
 import { connect, feedOf, useCampaign } from './log/store';
 import { Button, Feed, Question, useOrder } from './ui/Feed';
+import { ModelLine, ModelPanel, useModels } from './ui/Models';
 import { TaskList } from './ui/TaskList';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
@@ -20,12 +21,15 @@ export function App() {
   const { tasks, about, live, trouble, status } = useCampaign();
   const start = useOrder();
   const [list, setList] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [feed, toggleFeed] = useKept('abcc-feed', true);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
   const [selected, setSelected] = useState<number | null>(null);
 
   useEffect(() => connect(), []);
+  const connected = live && !trouble;
+  const { models, ask } = useModels(status, connected, choosing);
   const needsYou = tasks.filter((t) => t.state === 'awaiting_orders' || t.asks || isReady(t)).length;
   const running = tasks.find(isRunning);
   const waiting = tasks.filter((t) => t.state === 'queued').length;
@@ -65,16 +69,17 @@ export function App() {
         <p role="status" className="glass px-3 py-1.5 text-rose-300 empty:hidden">
           {trouble ?? status.trouble ?? (live ? '' : 'Reading the log…')}
         </p>
-        {live && !trouble && (
+        {connected && <ModelLine models={models} status={status} open={choosing} onOpen={() => setChoosing((o) => !o)} />}
+        {connected && (
           <div className="glass space-y-1 px-3 py-2 empty:hidden">
             {status.running
-              ? !running && <p className="text-amber-200">Getting the model ready…</p>
+              ? !running && !status.loading && <p className="text-amber-200">Getting the model ready…</p>
               : (waiting > 0 || running) && (
                   <div className="flex items-center justify-between gap-2">
                     <span>
-                      {waiting} {waiting === 1 ? 'task waits' : 'tasks wait'}
+                      {waiting === 0 ? 'A task was cut off' : waiting === 1 ? '1 task waits' : `${waiting} tasks wait`}
                     </span>
-                    <Button strong disabled={start.busy} onClick={() => void start.press({ order: 'start' })}>
+                    <Button strong disabled={start.busy || status.loading !== null} onClick={() => void start.press({ order: 'start' })}>
                       Start
                     </Button>
                   </div>
@@ -84,7 +89,7 @@ export function App() {
                 <button type="button" onClick={() => look(held.id)} title={held.title} className="min-w-0 cursor-pointer truncate text-left hover:text-gray-100">
                   Paused: {held.title}
                 </button>
-                <Button strong disabled={start.busy} onClick={() => void start.press({ order: 'continue', task: held.id })}>
+                <Button strong disabled={start.busy || status.loading !== null} onClick={() => void start.press({ order: 'continue', task: held.id })}>
                   Continue
                 </Button>
               </div>
@@ -92,9 +97,10 @@ export function App() {
             {start.trouble && <p className="text-rose-300">{start.trouble}</p>}
           </div>
         )}
-        {list && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
+        {choosing && connected && <ModelPanel models={models} status={status} onDone={ask} />}
+        {list && !choosing && <TaskList tasks={tasks} selected={selected} onSelect={look} />}
         {running && <Question key={running.asks?.seq} task={running} mine={status.running} />}
-        {feed && shown && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} />}
+        {feed && shown && !choosing && <Feed task={shown} other={running && running.id !== shown.id ? running : undefined} onOther={() => running && look(running.id)} />}
       </div>
       <div className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-2 *:pointer-events-auto">
         <nav className="flex gap-2" aria-label="View">

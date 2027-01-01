@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use abcc_engine::{Temperature, Tier};
+use abcc_engine::{Sampling, Temperature, Tier};
 use abcc_tui::Theme;
 
 /// What to do, and the two things every subcommand shares.
@@ -222,8 +222,11 @@ pub struct Run {
     /// prevents. An operator running the arm that validates the rule needs to
     /// be able to take the rule out of the path.
     pub reasoning_ceiling: Option<usize>,
-    /// `--temperature 0|server`. `None` is the engine's default, which is `0`.
+    /// `--temperature`. `None` is the engine's default, which is `0`.
     pub temperature: Option<Temperature>,
+    /// The page's other settings for the model. There are no flags for them: a
+    /// run in a terminal is how two runs are compared, and answers as before.
+    pub sampling: Sampling,
     /// `--evict`: stub stale tool results before the server's window fills
     /// (PLAN-TOOL B3). Off by default until the bench rules on it.
     pub evict: bool,
@@ -307,8 +310,8 @@ run, chat and fleet:
                     characters of reasoning one turn may spend before abcc
                     ends it; 0 turns the stop off, which is how the rule
                     itself gets measured
-  --temperature <t> 0 (the default) or server, which sends none and leaves it
-                    to the server
+  --temperature <t> 0 (the default) to 2, or server, which sends none and leaves
+                    it to the server
   --evict           stub stale tool results at 60% of the server's window,
                     rather than let the server cut the middle
 
@@ -705,6 +708,7 @@ fn run_flags(args: &mut Vec<String>, per_task: bool) -> Result<Run, CliError> {
         temperature: take_flag(args, "--temperature")?
             .map(|t| t.parse().map_err(CliError::Usage))
             .transpose()?,
+        sampling: Sampling::default(),
         evict: take_switch(args, "--evict"),
     })
 }

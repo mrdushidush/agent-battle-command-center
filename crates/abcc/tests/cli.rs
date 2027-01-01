@@ -548,7 +548,10 @@ fn the_temperature_is_zero_unless_the_run_asks_for_the_server_s() {
         limits("run --task t7 --temperature server"),
         Temperature::Server
     );
-    assert!(parse("run --task t7 --temperature 0.7").is_err());
+    assert_eq!(limits("run --task t7 --temperature 0.7").to_string(), "0.7");
+    for wrong in ["2.1", "-1", "warm"] {
+        assert!(parse(&format!("run --task t7 --temperature {wrong}")).is_err());
+    }
 }
 
 /// Eviction is off unless asked for, on `run` and on `fleet` alike. The window

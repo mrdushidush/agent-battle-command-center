@@ -38,8 +38,8 @@ use crate::evict;
 use crate::head::{Head, Posting};
 use crate::openai;
 use crate::provider::{
-    ApiRequest, Body, Delta, Message, Provider, ProviderError, Role, Schema, Temperature, ToolCall,
-    TraceSignal, Turn, TurnStream,
+    ApiRequest, Body, Delta, Message, Provider, ProviderError, Role, Sampling, Schema, Temperature,
+    ToolCall, TraceSignal, Turn, TurnStream,
 };
 use crate::tools::{Reach, Tier, ToolSpec};
 
@@ -375,6 +375,8 @@ pub struct Limits {
     pub reasoning_ceiling: usize,
     /// What every call in the loop sends as its temperature. See [`Temperature`].
     pub temperature: Temperature,
+    /// The operator's other settings for the model's answers.
+    pub sampling: Sampling,
     /// The server's loaded window in tokens, when stale tool results should be
     /// stubbed before it fills (`crate::evict`, PLAN-TOOL B3). `None` is off,
     /// the default until the bench rules on it.
@@ -399,6 +401,7 @@ impl Default for Limits {
             // Derived, not chosen; see the field.
             reasoning_ceiling: 50_000,
             temperature: Temperature::Zero,
+            sampling: Sampling::default(),
             evict_window: None,
         }
     }
@@ -850,6 +853,7 @@ impl<'a> TurnLoop<'a> {
             liveness_slice: self.limits.liveness_gap,
             seed,
             temperature: self.limits.temperature,
+            sampling: self.limits.sampling,
         };
         journal.record(Event::ModelCallStarted {
             attempt,
@@ -862,7 +866,7 @@ impl<'a> TurnLoop<'a> {
             // a cap and the same run without one differ in the prompt and agree
             // in every event — and status is a projection of the log alone.
             ceiling: posting.ceiling().to_string(),
-            budget: posting.budget(),
+            budget: self.limits.sampling.budget(posting),
             seed,
             temperature: self.limits.temperature.to_string(),
         });
@@ -1182,7 +1186,7 @@ impl<'a> TurnLoop<'a> {
             finish,
             ttfb_ms: acc.ttfb_ms,
             elapsed_ms: elapsed_ms(started),
-            budget: posting.budget(),
+            budget: self.limits.sampling.budget(posting),
         };
 
         // 🚨 F511. Recorded *after* the turn exists rather than beside the

@@ -1062,8 +1062,28 @@ fn payload(req: &ApiRequest<'_>) -> Value {
     // one. Every number quoted before 2026-09-27 was taken at the server's own
     // temperature; since then the default is 0 (see `Temperature`).
     payload.insert("seed".to_owned(), json!(req.seed));
-    if req.temperature == Temperature::Zero {
-        payload.insert("temperature".to_owned(), json!(0));
+    match req.temperature {
+        Temperature::Zero => drop(payload.insert("temperature".to_owned(), json!(0))),
+        Temperature::Set(t) => drop(payload.insert("temperature".to_owned(), json!(t.value()))),
+        Temperature::Server => {}
+    }
+    let chosen = req.sampling;
+    for (name, value) in [
+        (
+            "reasoning_effort",
+            chosen.thinking.map(|t| json!(t.effort())),
+        ),
+        ("top_p", chosen.top_p.map(|p| json!(p.value()))),
+        ("top_k", chosen.top_k.map(|k| json!(k))),
+        ("min_p", chosen.min_p.map(|p| json!(p.value()))),
+        (
+            "repeat_penalty",
+            chosen.repeat_penalty.map(|p| json!(p.value())),
+        ),
+    ] {
+        if let Some(value) = value {
+            payload.insert(name.to_owned(), value);
+        }
     }
     payload.insert("stream".to_owned(), json!(true));
     // F84: the compat dialect reports real token counts only when asked.

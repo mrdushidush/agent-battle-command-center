@@ -32,13 +32,15 @@ use abcc_core::event::{Event, Finish};
 use abcc_core::outcome::Why;
 use abcc_core::seq::{AttemptId, Seq};
 use abcc_engine::openai::{self, OpenAiCompat};
-use abcc_engine::provider::{ApiRequest, Delta, ProviderError, Role, Schema, Temperature};
+use abcc_engine::provider::{
+    ApiRequest, Delta, Hundredths, ProviderError, Role, Sampling, Schema, Temperature, Thinking,
+};
 use abcc_engine::tools::{TOOLS, ToolSpec};
 use abcc_engine::{
     Body, ControlPoint, Head, Limits, PhaseEnded, Provider, Tier, ToolCall, ToolResult, Tools,
     TurnLoop,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const ATTEMPT: AttemptId = AttemptId::at(Seq::new(7));
 const MODEL: &str = "qwen3.6-35b-a3b-mtp@iq3_s";
@@ -208,6 +210,7 @@ fn request(head: Head, body: &Body, idle_gap: Duration) -> ApiRequest<'_> {
         liveness_slice: idle_gap,
         seed: 1234,
         temperature: Temperature::default(),
+        sampling: Sampling::default(),
     }
 }
 
@@ -827,6 +830,43 @@ fn a_400_that_is_not_the_window_is_still_a_status() {
 // What goes out on the wire
 // ---------------------------------------------------------------------------
 
+/// Each of these was seen to change an answer of LM Studio, by this name. What
+/// is not set is not sent, so the server's own setting counts.
+#[test]
+fn the_operator_s_settings_go_out_under_the_server_s_names() {
+    let stub = Stub::new(vec![Reply::sse(vec![
+        (Duration::ZERO, chunk(STOP)),
+        (Duration::ZERO, "data: [DONE]\n\n".to_owned()),
+    ])]);
+    let body = Body::opening("fix the thing");
+    let req = ApiRequest {
+        temperature: Temperature::Set(Hundredths::new(0.7).expect("a number")),
+        sampling: Sampling {
+            longest_answer: Some(4000),
+            thinking: Some(Thinking::Off),
+            top_p: Hundredths::new(0.95),
+            top_k: Some(20),
+            min_p: Hundredths::new(0.05),
+            repeat_penalty: Hundredths::new(1.1),
+        },
+        ..request(Head::Builders, &body, BUDGET)
+    };
+    assert_eq!(req.budget(), 4000);
+    drain(&stub.provider(), &req);
+    let sent = &stub.requests()[0];
+    for (name, value) in [
+        ("max_tokens", json!(4000)),
+        ("temperature", json!(0.7)),
+        ("reasoning_effort", json!("none")),
+        ("top_p", json!(0.95)),
+        ("top_k", json!(20)),
+        ("min_p", json!(0.05)),
+        ("repeat_penalty", json!(1.1)),
+    ] {
+        assert_eq!(sent[name], value, "{name}");
+    }
+}
+
 /// One request, read field by field. Each assertion is a finding rather than a
 /// preference, and they are together because they are one request.
 #[test]
@@ -840,6 +880,7 @@ fn a_server_temperature_sends_none_so_the_old_arm_can_still_be_flown() {
     let body = Body::opening("fix the thing");
     let req = ApiRequest {
         temperature: Temperature::Server,
+        sampling: Sampling::default(),
         ..request(Head::Builders, &body, BUDGET)
     };
     drain(&provider, &req);
@@ -963,6 +1004,7 @@ fn a_schema_travels_as_strict_json_schema_and_never_as_json_object() {
             liveness_slice: BUDGET,
             seed: 1234,
             temperature: Temperature::default(),
+            sampling: Sampling::default(),
         },
     );
 
@@ -1112,6 +1154,7 @@ fn a_live_turn_reports_usage_and_a_reasoning_trace() {
             liveness_slice: Duration::from_secs(10),
             seed: 1234,
             temperature: Temperature::default(),
+            sampling: Sampling::default(),
         },
     );
     for delta in &deltas {
@@ -1325,6 +1368,7 @@ fn request_with_gaps(
         liveness_slice: slice,
         seed: 1234,
         temperature: Temperature::default(),
+        sampling: Sampling::default(),
     }
 }
 
@@ -1638,6 +1682,7 @@ fn a_live_turn_writing_a_large_tool_call_survives_its_own_silence() {
         liveness_slice: Duration::from_secs(10),
         seed: 1234,
         temperature: Temperature::default(),
+        sampling: Sampling::default(),
     };
     let mut stream = provider.start(&req).expect("open the turn");
     while let Some(delta) = stream.next_delta() {

@@ -34,6 +34,8 @@ pub struct Status {
     pub running: bool,
     /// Why the last run did not start or broke off, as a sentence.
     pub trouble: Option<String>,
+    /// The name of the model that is being loaded.
+    pub loading: Option<String>,
 }
 
 /// Written by the run, read by every open page.

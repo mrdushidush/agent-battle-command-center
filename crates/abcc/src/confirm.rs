@@ -45,7 +45,7 @@ pub const MODEL_ENV: &str = "ABCC_MODEL";
 /// How long to wait for a server to say what it is holding. This is a local
 /// listing endpoint answering from memory; a server that cannot do it in this
 /// long is not one a turn is going to survive.
-const LISTING_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const LISTING: Duration = Duration::from_secs(10);
 
 /// Asking the server what it holds did not work.
 #[derive(Debug, thiserror::Error)]
@@ -313,14 +313,27 @@ pub fn served(base_url: &str, api_key: Option<&str>) -> Result<Listing, ConfirmE
 }
 
 fn fetch(url: &str, api_key: Option<&str>) -> Result<String, ConfirmError> {
+    ask(url, api_key, None, LISTING)
+}
+
+/// A question without a body, or an order with one.
+pub(crate) fn ask(
+    url: &str,
+    api_key: Option<&str>,
+    body: Option<&serde_json::Value>,
+    within: Duration,
+) -> Result<String, ConfirmError> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(LISTING_TIMEOUT)
+        .timeout(within)
         .build()
         .map_err(|e| ConfirmError::Transport {
             url: url.to_owned(),
             detail: e.to_string(),
         })?;
-    let mut request = client.get(url);
+    let mut request = match body {
+        Some(body) => client.post(url).json(body),
+        None => client.get(url),
+    };
     if let Some(key) = api_key {
         request = request.bearer_auth(key);
     }
@@ -446,7 +459,7 @@ pub fn loaded_url(base: &str) -> String {
 }
 
 /// The server root, whichever of the four spellings of it the operator gave.
-fn root(base: &str) -> &str {
+pub(crate) fn root(base: &str) -> &str {
     let base = base.trim_end_matches('/');
     for tail in [
         "/v1/chat/completions",

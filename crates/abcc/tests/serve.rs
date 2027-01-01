@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as OsCommand, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,16 +46,34 @@ struct Brain {
     /// The body of every request for words.
     asked: Mutex<Vec<Value>>,
     mood: Mood,
+    /// Whether it has LM Studio's own door, which older ones don't.
+    studio: bool,
+    /// The body of every order to load a model.
+    loads: Mutex<Vec<Value>>,
+    /// The most models that were ever loaded at the same time.
+    most: AtomicUsize,
 }
 
 impl Brain {
     fn start(loaded: &[&str], mood: Mood) -> (Arc<Brain>, String) {
+        Brain::open(loaded, mood, false)
+    }
+
+    /// Like an LM Studio that can be told to load and unload.
+    fn studio(loaded: &[&str], mood: Mood) -> (Arc<Brain>, String) {
+        Brain::open(loaded, mood, true)
+    }
+
+    fn open(loaded: &[&str], mood: Mood, studio: bool) -> (Arc<Brain>, String) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}/v1", listener.local_addr().expect("address"));
         let brain = Arc::new(Brain {
             loaded: Mutex::new(loaded.iter().map(|m| (*m).to_owned()).collect()),
             asked: Mutex::default(),
             mood,
+            studio,
+            loads: Mutex::default(),
+            most: AtomicUsize::new(loaded.len()),
         });
         let answering = Arc::clone(&brain);
         thread::spawn(move || {
@@ -86,6 +105,9 @@ impl Brain {
         let mut body = vec![0; length];
         reader.read_exact(&mut body)?;
 
+        if self.studio && first.contains("/api/v1/models") {
+            return self.manage(socket, &first, &body);
+        }
         if first.starts_with("GET") {
             let models: Vec<Value> = self
                 .loaded
@@ -118,6 +140,61 @@ impl Brain {
             b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
         )?;
         self.stream(socket, &asked)
+    }
+
+    /// LM Studio's own door: the list, loading and unloading.
+    fn manage(&self, socket: &TcpStream, first: &str, body: &[u8]) -> io::Result<()> {
+        if first.starts_with("GET") {
+            let loaded = self.loaded.lock().expect("lock").clone();
+            let loads = self.loads.lock().expect("lock").clone();
+            let model = |key: &str, kind: &str| {
+                let config = loads.iter().rev().find(|l| l["model"] == key).cloned();
+                let config = config.unwrap_or_else(|| json!({"context_length": 32000}));
+                let instances: Vec<Value> = loaded
+                    .iter()
+                    .filter(|l| *l == key)
+                    .map(|id| json!({"id": id, "config": config}))
+                    .collect();
+                json!({"type": kind, "key": key, "display_name": format!("The {key}"),
+                       "size_bytes": 9, "max_context_length": 65536,
+                       "loaded_instances": instances,
+                       "capabilities": {"trained_for_tool_use": true, "reasoning":
+                           {"allowed_options": ["off", "on"], "default": "on"}}})
+            };
+            let models = [
+                model(MODEL, "llm"),
+                model("another", "llm"),
+                model("too-big", "llm"),
+                model("doubled", "llm"),
+                model("finder", "embedding"),
+            ];
+            return plain(socket, &json!({ "models": models }));
+        }
+        let order: Value = serde_json::from_slice(body).expect("json");
+        if let Some(id) = order["instance_id"].as_str() {
+            self.loaded.lock().expect("lock").retain(|l| l != id);
+            return plain(socket, &json!({ "instance_id": id }));
+        }
+        self.loads.lock().expect("lock").push(order.clone());
+        thread::sleep(Duration::from_millis(400));
+        let model = order["model"].as_str().expect("a model");
+        if model == "too-big" {
+            let why = json!({"error": {"message": "not enough memory"}});
+            return answer(socket, "500 Internal Server Error", &why);
+        }
+        let mut loaded = self.loaded.lock().expect("lock");
+        loaded.push(model.to_owned());
+        // What another program does at the same moment.
+        if model == "doubled" {
+            loaded.push("another".to_owned());
+        } else {
+            self.most.fetch_max(loaded.len(), Ordering::SeqCst);
+        }
+        plain(socket, &json!({"instance_id": model, "status": "loaded"}))
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.loaded.lock().expect("lock").clone()
     }
 
     fn stream(&self, socket: &TcpStream, asked: &Value) -> io::Result<()> {
@@ -160,11 +237,15 @@ impl Brain {
     }
 }
 
-fn plain(mut socket: &TcpStream, body: &Value) -> io::Result<()> {
+fn plain(socket: &TcpStream, body: &Value) -> io::Result<()> {
+    answer(socket, "200 OK", body)
+}
+
+fn answer(mut socket: &TcpStream, status: &str, body: &Value) -> io::Result<()> {
     let body = body.to_string();
     write!(
         socket,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
          connection: close\r\n\r\n{body}",
         body.len()
     )
@@ -253,6 +334,9 @@ impl Page {
             .current_dir(&root)
             .env_remove("ABCC_MODEL")
             .env_remove("ABCC_MODEL_FINGERPRINT")
+            // Where the settings for models are kept, which are the owner's.
+            .env("LOCALAPPDATA", dir.path().join("data"))
+            .env("XDG_DATA_HOME", dir.path().join("data"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         if let Some(model) = model {
@@ -316,6 +400,24 @@ impl Page {
             .send()
             .expect("answer");
         (answer.status().as_u16(), answer.text().expect("text"))
+    }
+
+    fn models(&self) -> Value {
+        let answer = self
+            .client
+            .get(format!("{}/api/models", self.at.0))
+            .header("Authorization", format!("Bearer {}", self.at.1))
+            .send()
+            .expect("answer");
+        serde_json::from_str(&answer.text().expect("text")).expect("json")
+    }
+
+    /// Waits for the end of a load, and answers with what went wrong.
+    fn loaded(&self) -> Option<String> {
+        wait("the end of the load", || {
+            let status = self.told("status")?;
+            (status["loading"].is_null()).then(|| status["trouble"].as_str().map(str::to_owned))
+        })
     }
 
     fn do_press(&self, order: &Value) {
@@ -630,4 +732,126 @@ fn a_second_model_is_never_loaded() {
     assert!(matches!(page.state(task), TaskState::Engaged { .. }));
     page.do_press(&json!({"order": "stop", "task": task.born().get()}));
     assert_eq!(page.over(), None);
+}
+
+#[test]
+fn the_page_loads_one_model_at_a_time_and_with_its_settings() {
+    let (brain, base) = Brain::studio(&["another"], Mood::Thinks);
+    let page = Page::with(&base, None);
+    let listed = page.models();
+    assert_eq!(listed["managed"], json!(true));
+    let keys: Vec<&str> = listed["models"]
+        .as_array()
+        .expect("models")
+        .iter()
+        .map(|m| m["key"].as_str().expect("key"))
+        .collect();
+    assert_eq!(keys, [MODEL, "another", "too-big", "doubled"]);
+    assert_eq!(
+        listed["models"][1]["loaded"]["context_length"],
+        json!(32000)
+    );
+
+    let keep = |settings: Value| {
+        page.press(&json!({"order": "settings", "model": MODEL, "settings": settings}))
+    };
+    let wrong = keep(json!({"context_length": 99_999}));
+    assert_eq!(
+        wrong,
+        (
+            409,
+            "The context length has to be from 2048 to 65536.".to_owned()
+        )
+    );
+    let chosen = json!({"context_length": 20000, "longest_answer": 5000, "thinking": "off",
+                        "temperature": 0.5, "top_k": 7});
+    assert_eq!(keep(chosen.clone()).0, 204);
+    assert_eq!(page.models()["models"][0]["settings"], chosen);
+
+    // Loading makes room first, and nothing else begins until it is done.
+    page.do_press(&json!({"order": "load", "model": MODEL}));
+    assert_eq!(
+        page.told("status").expect("status")["loading"],
+        json!(MODEL)
+    );
+    for order in [
+        json!({"order": "start"}),
+        json!({"order": "load", "model": "another"}),
+    ] {
+        let (code, why) = page.press(&order);
+        assert!(code == 409 && why.contains("still being loaded"), "{why}");
+    }
+    assert_eq!(page.loaded(), None);
+    assert_eq!(brain.held(), [MODEL]);
+    let order = json!({"model": MODEL, "parallel": 1, "context_length": 20000});
+    assert_eq!(
+        *brain.loads.lock().expect("lock"),
+        *std::slice::from_ref(&order)
+    );
+
+    // The answers are made with the settings, and the log says so.
+    let task = page.task("add a line");
+    let stop = json!({"order": "stop", "task": task.born().get()});
+    page.do_press(&json!({"order": "start"}));
+    wait("thinking", || page.told("said"));
+    let asked = brain.asked().pop().expect("a request");
+    for (name, value) in [
+        ("model", json!(MODEL)),
+        ("max_tokens", json!(5000)),
+        ("reasoning_effort", json!("none")),
+        ("temperature", json!(0.5)),
+        ("top_k", json!(7)),
+    ] {
+        assert_eq!(asked[name], value, "{name}");
+    }
+    assert!(asked.get("top_p").is_none());
+    assert!(
+        page.events()
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Note { text }
+        if text == "settings: longest answer 5000, thinking off, top k 7, temperature 0.5"))
+    );
+    for order in [
+        json!({"order": "unload"}),
+        json!({"order": "load", "model": "another"}),
+    ] {
+        let (code, why) = page.press(&order);
+        assert!(code == 409 && why.contains("is running"), "{why}");
+    }
+    page.do_press(&stop);
+    assert_eq!(page.over(), None);
+
+    // Nothing is loaded: Start loads the one that worked last, with its settings.
+    page.do_press(&json!({"order": "unload"}));
+    assert_eq!(brain.held(), Vec::<String>::new());
+    page.task("another line");
+    page.do_press(&json!({"order": "start"}));
+    wait("thinking", || page.told("said"));
+    assert_eq!(brain.held(), [MODEL]);
+    assert_eq!(*brain.loads.lock().expect("lock"), [order.clone(), order]);
+    assert_eq!(brain.most.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_model_that_cannot_be_loaded_says_why_and_leaves_nothing_behind() {
+    let (brain, base) = Brain::studio(&["another"], Mood::Thinks);
+    let page = Page::with(&base, None);
+    page.do_press(&json!({"order": "load", "model": "too-big"}));
+    let trouble = page.loaded().expect("a reason");
+    assert_eq!(
+        trouble,
+        "LM Studio could not load The too-big: not enough memory"
+    );
+    assert_eq!(brain.held(), Vec::<String>::new());
+
+    // Another program loads one at the same moment: two are never left alone.
+    page.do_press(&json!({"order": "load", "model": "doubled"}));
+    let trouble = page.loaded().expect("a reason");
+    assert!(trouble.contains("there were two"), "{trouble}");
+    assert_eq!(brain.held(), Vec::<String>::new());
+
+    // Nothing worked so far, so there is nothing to load by itself.
+    page.do_press(&json!({"order": "start"}));
+    let trouble = page.over().expect("a reason");
+    assert!(trouble.starts_with("No model is loaded."), "{trouble}");
 }

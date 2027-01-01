@@ -77,6 +77,16 @@ loaded qwen3.6-35b-a3b-mtp@iq3_s, matched exactly
 pulse       1 token(s) in 260 ms — "Thinking", reasoning only
 ```
 
+On the page of `abcc serve` you don't need the terminal for this. The line under
+the name of the repository shows which model is loaded. **Change** lists all that
+LM Studio has; **Load** unloads the old one first. **Settings** has the context
+length, the longest answer, thinking and temperature, and more under *Advanced*.
+Each model keeps its own. An empty field means "as in LM Studio". Context length
+and the other memory settings count when the model is loaded, so press **Load
+again** after you change them; the rest counts from the next start. The settings
+of the page are for the page: `abcc run` in a terminal takes LM Studio's own, and
+`--temperature`.
+
 ⚠ **`lms ps` is the truth about whether a model is loaded**, and the answer
 changes without warning — the port and the API key move on every `lms load`. A
 recorded load state is not evidence. Check it, do not remember it.
