@@ -31,6 +31,7 @@ fn measured(outcomes: Vec<Outcome>) -> Measured {
         report,
         headline,
         changed: Vec::new(),
+        failed_before: None,
     }
 }
 

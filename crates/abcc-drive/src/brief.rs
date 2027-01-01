@@ -29,6 +29,9 @@ use abcc_store::TaskRow;
 pub struct Refusal {
     pub rung: String,
     pub detail: String,
+    /// What the same check said about the tree from before the work, if it failed
+    /// there too.
+    pub before: Option<String>,
 }
 
 /// 🚨 **F700: what already refused this exact tree.**
@@ -53,16 +56,33 @@ pub struct Refusal {
 ///
 /// An empty string when there is nothing, so the brief has one shape.
 fn refused_before(refusal: Option<&Refusal>) -> String {
-    refusal.map_or_else(String::new, |Refusal { rung, detail }| {
+    refusal.map_or_else(String::new, |refusal| {
+        let Refusal {
+            rung,
+            detail,
+            before,
+        } = refusal;
+        let then = before.as_ref().map_or_else(
+            || {
+                "Fix what it names before anything else. It is a statement about the tree, not \
+                 about whether the task was understood."
+                    .to_owned()
+            },
+            |before| {
+                format!(
+                    "The same check also fails on the tree from before this task, where it \
+                     says:\n\n{before}\n\nWhat stands in both was there already. Leave it alone, \
+                     unless the task asks for it. Fix what is only in the first one."
+                )
+            },
+        );
         format!(
             "\n## A check has already refused this tree\n\n\
              The tree you are looking at was left unfinished by an earlier attempt, \
              and the {rung} rung has already been run over it and refused it. It is \
              one of the checks this repository asks of every change, it runs again \
              on whatever you leave behind, and until it passes the change cannot \
-             land however good it is. This is what it said:\n\n{detail}\n\n\
-             Fix what it names before anything else. It is a statement about the \
-             tree, not about whether the task was understood.\n"
+             land however good it is. This is what it said:\n\n{detail}\n\n{then}\n"
         )
     })
 }
@@ -285,11 +305,24 @@ pub fn unverified(artifact: &str, missing: &[(String, Why)]) -> String {
 /// **one line** over this repository's own limit. The rung is right and the work
 /// is good, and only a person gets to decide what that combination means.
 #[must_use]
-pub fn refused(rung: &str, detail: &str, artifact: &str) -> String {
+pub fn refused(rung: &str, detail: &str, artifact: &str, before: bool) -> String {
+    // The next try gets all of it. Here it is one sentence in a question, and the
+    // rest is in the result beside it.
+    let mut lines = detail.lines();
+    let mut detail: Vec<&str> = lines.by_ref().take(10).collect();
+    if lines.next().is_some() {
+        detail.push("…");
+    }
+    let detail = detail.join("\n");
+    let before = if before {
+        "The same check fails without this change as well, so it may not be the work's fault. "
+    } else {
+        ""
+    };
     format!(
         "The {rung} rung refused this change, so it cannot land unattended. The \
          change is snapshotted at {artifact}, and this is what the check said:\n\n\
-         {detail}\n\nAnother attempt could fix it, you could fix it by hand, or you \
+         {detail}\n\n{before}Another attempt could fix it, you could fix it by hand, or you \
          could take responsibility for it as it is. Say which."
     )
 }

@@ -538,6 +538,15 @@ pub enum Event {
         attempt: AttemptId,
         outcome: Outcome,
     },
+    /// A check that failed over the work, run over the tree from before the work.
+    /// Asked at most once for each task and check. When it failed there too, a
+    /// person should know it before they blame the crew. It decides nothing.
+    CheckedBefore {
+        task: TaskId,
+        attempt: AttemptId,
+        sha: String,
+        outcome: Outcome,
+    },
     /// What the model said about its own work. Shown to the operator, and there
     /// is no path from here to an [`Outcome`].
     ClaimRecorded {
@@ -915,6 +924,7 @@ impl Event {
             | Event::ReviewMade { task, .. }
             | Event::ReviewFailed { task, .. }
             | Event::SentBack { task, .. }
+            | Event::CheckedBefore { task, .. }
             | Event::ChangeLanded { task, .. } => Some(*task),
             _ => None,
         }
@@ -933,6 +943,7 @@ impl Event {
             | Event::ToolCallStarted { attempt, .. }
             | Event::ToolCallEnded { attempt, .. }
             | Event::RungRecorded { attempt, .. }
+            | Event::CheckedBefore { attempt, .. }
             | Event::ClaimRecorded { attempt, .. }
             | Event::PhaseNudged { attempt, .. }
             | Event::PhaseEnded { attempt, .. }
@@ -982,6 +993,7 @@ impl Event {
             Event::ToolCallStarted { .. } => "tool_call_started",
             Event::ToolCallEnded { .. } => "tool_call_ended",
             Event::RungRecorded { .. } => "rung_recorded",
+            Event::CheckedBefore { .. } => "checked_before",
             Event::ClaimRecorded { .. } => "claim_recorded",
             Event::CheckpointTaken { .. } => "checkpoint_taken",
             Event::WorktreeOpened { .. } => "worktree_opened",

@@ -24,7 +24,7 @@ use abcc_core::event::{Finish, Usage};
 
 use crate::provider::{
     ApiRequest, Delta, Message, Provider, ProviderClass, ProviderError, ProviderId, Schema,
-    ToolCall, TurnStream,
+    Thinking, ToolCall, TurnStream,
 };
 use crate::tools::Tier;
 
@@ -268,6 +268,8 @@ pub struct Seen {
     /// log against the derivation instead would be an oracle comparing a thing
     /// with itself.
     pub seed: u32,
+    /// What the request said about thinking. `None` leaves it to the server.
+    pub thinking: Option<Thinking>,
 }
 
 /// A provider that replays [`Script`]s in order.
@@ -349,6 +351,7 @@ impl Provider for Scripted {
             messages: req.body.messages().to_vec(),
             schema: req.schema,
             seed: req.seed,
+            thinking: req.sampling.thinking,
         });
         let script = self
             .scripts

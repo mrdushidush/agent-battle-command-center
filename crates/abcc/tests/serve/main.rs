@@ -1147,6 +1147,7 @@ fn the_operator_reads_the_work_and_accepts_it() {
     assert_eq!(result["branch"], "main");
     assert_eq!(result["clean"], json!(true));
     assert_eq!(result["checks"][1]["detail"], "what acceptance said");
+    assert_eq!(result["checks"][1]["before"], json!(false));
     let patch = result["patch"].as_str().expect("a patch");
     assert!(patch.contains("\n+two"), "{patch}");
 

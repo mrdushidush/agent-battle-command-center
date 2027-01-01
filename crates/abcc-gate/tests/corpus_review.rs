@@ -501,6 +501,7 @@ fn ask(
         report: written.report.clone(),
         headline: written.headline.clone(),
         changed: Vec::new(),
+        failed_before: None,
     };
     let brief = judge::brief_with_scope(
         &Dossier {

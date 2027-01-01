@@ -39,7 +39,7 @@ use crate::head::{Head, Posting};
 use crate::openai;
 use crate::provider::{
     ApiRequest, Body, Delta, Message, Provider, ProviderError, Role, Sampling, Schema, Temperature,
-    ToolCall, TraceSignal, Turn, TurnStream,
+    Thinking, ToolCall, TraceSignal, Turn, TurnStream,
 };
 use crate::tools::{Reach, Tier, ToolSpec};
 
@@ -83,6 +83,16 @@ const CIRCLING_AFTER: u32 = 3;
 /// has found is lost with the round.
 const LAST_ROUND: &str = "This is your last turn, and no tool runs after it. Say now, in the \
                           reply itself, what you have found so far.";
+
+/// What a phase says after a turn that got lost in its own thinking. The turn
+/// after it is asked for without thinking.
+const HURRY: &str = "You thought about this for so long that the thought was cut off, and nothing \
+                     of it was kept. Answer without thinking first this time, and take the one \
+                     next step that you are sure of, however small.";
+
+/// [`HURRY`], for a unit that can try things out.
+const HURRY_AND_TRY: &str = " If you are not sure what is right, write down what you have, run \
+                             the tests, and go on from what they say.";
 
 // ---------------------------------------------------------------------------
 // The re-read guard
@@ -391,6 +401,14 @@ pub struct Limits {
     /// caught; twenty-four small unproductive rounds are not, and that attempt
     /// still ends at [`Limits::rounds`]. 5 for 5 on turns, 0 for 1 on attempts.
     pub reasoning_ceiling: usize,
+    /// How often a phase may lose a turn to its own thinking and go on.
+    ///
+    /// Until 2027-01-01 such a turn ended the attempt: all 12 defects that the
+    /// champion did not repair in the last bench of 2.0 ended that way, and the
+    /// next attempt began at the scout again. The conversation is still good, only
+    /// the turn is lost. So the next one is asked for without thinking, which
+    /// can't be lost the same way, and after it the model thinks as before.
+    pub hurries: u32,
     /// What every call in the loop sends as its temperature. See [`Temperature`].
     pub temperature: Temperature,
     /// The operator's other settings for the model's answers.
@@ -418,6 +436,7 @@ impl Default for Limits {
             // plateau that catches 5 and costs 0 over 3,048 logged turns.
             // Derived, not chosen; see the field.
             reasoning_ceiling: 50_000,
+            hurries: 2,
             temperature: Temperature::Zero,
             sampling: Sampling::default(),
             evict_window: None,
@@ -706,6 +725,8 @@ impl<'a> TurnLoop<'a> {
         let mut report = PhaseReport::default();
         let mut nudges = self.limits.nudges;
         let mut circling = 0;
+        let mut hurries = self.limits.hurries;
+        let mut unthinking = false;
 
         for round in 0..self.limits.rounds {
             // B3: abcc decides what leaves the context before the server has to.
@@ -717,9 +738,20 @@ impl<'a> TurnLoop<'a> {
                     text: format!("{attempt} {}", evicted.note(window)),
                 });
             }
-            let asking = Asking { posting, schema };
+            let asking = Asking {
+                posting,
+                schema,
+                unthinking,
+            };
+            let may_hurry = hurries > 0 && self.thinks(asking);
+            unthinking = false;
             let turn = match self.one_turn(asking, attempt, round, body, control, journal) {
                 Ok(turn) => turn,
+                Err(Ending::Unmeasured(Why::ReasoningRunaway { .. })) if may_hurry => {
+                    (hurries, unthinking) = (hurries - 1, true);
+                    hurry(posting, attempt, body, journal);
+                    continue;
+                }
                 Err(ending) => return ending.into_phase(report, started),
             };
             // 🚨 **F748: the server cut the prompt and said nothing.** Recorded
@@ -739,6 +771,13 @@ impl<'a> TurnLoop<'a> {
             // 🚨 Asked before the text is read, because a payload that is not
             // there is an absence rather than a short answer.
             if let Some(why) = turn.uncertain() {
+                // Cut off at the longest answer, and all of it was thinking: the
+                // same thing in a model with a shorter answer.
+                if may_hurry && matches!(why, Why::TruncatedAtCap { .. }) && turn.only_thought() {
+                    (hurries, unthinking) = (hurries - 1, true);
+                    hurry(posting, attempt, body, journal);
+                    continue;
+                }
                 return Ending::Unmeasured(why).into_phase(report, started);
             }
 
@@ -785,23 +824,7 @@ impl<'a> TurnLoop<'a> {
                 return PhaseEnded::Answered { text, report };
             }
 
-            // 🧪 F841 probe (a): on the log, so a recovered turn is counted
-            // rather than inferred. See `openai::calls_in_reasoning`.
-            let recovered = turn
-                .tool_calls
-                .iter()
-                .filter(|c| c.id.starts_with("from_reasoning_"))
-                .count();
-            if recovered > 0 {
-                journal.record(Event::Note {
-                    text: format!(
-                        "F841 probe: {recovered} tool call(s) recovered from the reasoning of \
-                         a stop turn by {}",
-                        posting.call_sign()
-                    ),
-                });
-            }
-
+            let recovered = from_the_reasoning(&turn, posting, journal);
             let turn = without_markup(turn, posting, journal);
 
             let news = self.tool_round(posting, attempt, &turn, body, journal, &mut report);
@@ -835,6 +858,11 @@ impl<'a> TurnLoop<'a> {
         .into_phase(report, started)
     }
 
+    /// Whether this turn may be lost in thinking at all.
+    fn thinks(&self, asking: Asking) -> bool {
+        !asking.unthinking && self.limits.sampling.thinking != Some(Thinking::Off)
+    }
+
     /// One model call: the step boundary, the request, the stream, the drain.
     fn one_turn(
         &self,
@@ -845,7 +873,15 @@ impl<'a> TurnLoop<'a> {
         control: &mut ControlPoint,
         journal: &mut dyn Journal,
     ) -> Result<Turn, Ending> {
-        let Asking { posting, schema } = asking;
+        let Asking {
+            posting,
+            schema,
+            unthinking,
+        } = asking;
+        let mut sampling = self.limits.sampling;
+        if unthinking {
+            sampling.thinking = Some(Thinking::Off);
+        }
         // The step boundary, before any work is committed to.
         if let Disposition::Stop(stop) = control.check() {
             return Err(Ending::Stopped(stop));
@@ -862,7 +898,7 @@ impl<'a> TurnLoop<'a> {
             liveness_slice: self.limits.liveness_gap,
             seed,
             temperature: self.limits.temperature,
-            sampling: self.limits.sampling,
+            sampling,
         };
         journal.record(Event::ModelCallStarted {
             attempt,
@@ -1438,6 +1474,43 @@ fn seconds(ms: u64) -> String {
 struct Asking {
     posting: Posting,
     schema: Option<Schema>,
+    /// The turn before this one was lost in thinking, so this one goes without.
+    unthinking: bool,
+}
+
+/// How many of this turn's calls were found in its reasoning.
+///
+/// 🧪 F841 probe (a): on the log, so a recovered turn is counted rather than
+/// inferred. See `openai::calls_in_reasoning`.
+fn from_the_reasoning(turn: &Turn, posting: Posting, journal: &mut dyn Journal) -> usize {
+    let found = |c: &&ToolCall| c.id.starts_with("from_reasoning_");
+    let recovered = turn.tool_calls.iter().filter(found).count();
+    if recovered > 0 {
+        journal.record(Event::Note {
+            text: format!(
+                "F841 probe: {recovered} tool call(s) recovered from the reasoning of \
+                 a stop turn by {}",
+                posting.call_sign()
+            ),
+        });
+    }
+    recovered
+}
+
+/// Tell a unit that lost its last turn in thinking to take the next step.
+fn hurry(posting: Posting, attempt: AttemptId, body: &mut Body, journal: &mut dyn Journal) {
+    journal.record(Event::Note {
+        text: format!(
+            "{attempt} {} thought until the turn was cut off; told to go on without thinking",
+            posting.call_sign()
+        ),
+    });
+    let try_it = if posting.only_reads() {
+        ""
+    } else {
+        HURRY_AND_TRY
+    };
+    body.append(Message::user(format!("{HURRY}{try_it}")));
 }
 
 /// llama.cpp's *pick one for me* sentinel. A derived seed that landed here would

@@ -13,12 +13,16 @@
 //! classifier reads was touched, and the machine-specific paths those lines
 //! carried went with them.
 //!
-//! Process-free: it reads two files and calls two functions.
+//! Process-free: it reads files and calls two functions.
 
 use abcc_core::outcome::{Counts, Outcome, Reading, evidence};
 
 const GREEN_SUITE: &str = include_str!("captures/cargo-test-green.txt");
 const REFUSING_STANDARD: &str = include_str!("captures/cargo-clippy-red.txt");
+
+const RED_SUITE: &str = include_str!("../../abcc-core/tests/captured/cargo__1-passes_2-fail.txt");
+const DOES_NOT_COMPILE: &str =
+    include_str!("../../abcc-core/tests/captured/cargo__does-not-compile.txt");
 
 const SHA: &str = "491f07f2f9";
 
@@ -117,14 +121,62 @@ fn a_refusing_standard_reports_the_lint_and_not_only_that_it_failed() {
     );
 }
 
+/// What the next try is told. `cargo test` writes the faults to stdout and the
+/// compiler's remarks to stderr, and the rung joins them in that order. Keeping the
+/// end of it, as until 2027-01-01, kept the remarks and lost every failed test.
+#[test]
+fn a_red_suite_says_which_tests_failed_and_how() {
+    let out = format!(
+        "{RED_SUITE}\nwarning: variable does not need to be mutable\n  --> src\\lib.rs:46:9\n   \
+         |\n   |         help: remove this `mut`\n\nwarning: `demo` (lib) generated 1 \
+         warning\n    Finished `test` profile\n     Running unittests src\\lib.rs\nerror: test \
+         failed, to rerun pass `--lib`\n"
+    );
+    let kept = evidence(&out);
+    for said in [
+        "'tests::t3'",
+        "src\\lib.rs:8:23",
+        "right: 3",
+        "'tests::t2'",
+        "right: 2",
+        "1 passed; 2 failed",
+    ] {
+        assert!(kept.contains(said), "{said} is missing: {kept}");
+    }
+    assert!(!kept.contains("mut"), "a remark got in: {kept}");
+
+    // And where it did not compile, with the line.
+    let kept = evidence(DOES_NOT_COMPILE);
+    assert!(kept.contains("mismatched types") && kept.contains("src\\lib.rs:6:39"));
+    assert!(kept.contains("expected `u32`, found `&str`"), "{kept}");
+    assert!(!kept.contains("could not compile"), "{kept}");
+
+    // Node puts the values behind an empty line.
+    let kept = evidence(
+        "✖ adds (1.4ms)\nℹ fail 1\n\n✖ failing tests:\n\ntest at a.test.mjs:2:1\n✖ adds \
+         (1.4ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly \
+         equal:\n\n  2 !== 3\n\n      at TestContext.<anonymous> (a.test.mjs:2:27)\n",
+    );
+    assert!(
+        kept.contains("a.test.mjs:2:1") && kept.contains("2 !== 3"),
+        "{kept}"
+    );
+}
+
 /// The cap is on a durable record, and it holds on a char boundary rather than a
 /// byte one — the diagnostics of a project that writes `🚨` in its own comments
 /// go through here.
 #[test]
 fn the_evidence_is_capped_and_does_not_split_a_character() {
-    let long = "error: 🚨 ".repeat(4_000);
-    let kept = evidence(&long);
-    assert!(kept.chars().count() <= 2_001, "{}", kept.chars().count());
+    let one_line = evidence(&"error: 🚨 ".repeat(4_000));
+    assert_eq!(one_line.chars().count(), 241);
+    assert!(one_line.ends_with('…'));
+
+    let long: Vec<String> = (0..100)
+        .map(|n| format!("error {n}: {}", "🚨 ".repeat(200)))
+        .collect();
+    let kept = evidence(&long.join("\n\n"));
+    assert_eq!(kept.chars().count(), 4_001);
     assert!(kept.ends_with('…'));
 }
 

@@ -194,6 +194,13 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, tries: number)
       } else add('check', `${name} could not run (${outcome.why.why.replaceAll('_', ' ')})`);
       break;
     }
+    case 'checked_before': {
+      const { outcome } = event;
+      // the same question as `Outcome::fault` in Rust
+      const failed = outcome.outcome === 'measured' ? outcome.exit !== 0 : outcome.why.why === 'failed_before_running';
+      if (failed) add('check', 'The same check fails without this work, too', outcome.outcome === 'measured' ? outcome.detail : '');
+      break;
+    }
     case 'permission_asked':
       add('ask', `Asked to run: ${event.command}`);
       break;

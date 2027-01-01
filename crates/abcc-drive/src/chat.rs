@@ -131,7 +131,7 @@ impl Driver<'_> {
                 text: brief.text,
             })?;
             last = self.chat_turn(attempt, &opened, body, operator, deltas)?;
-        } else if let Some(refusal) = self.refusal_under(&opened)? {
+        } else if let Some(refusal) = self.refusal_under(row.id, &opened)? {
             let said = self.secrets.scrub(brief::chat_refused(&refusal));
             body.append(Message::user(said.text.as_str()));
             self.store.append(Event::OperatorSaid {

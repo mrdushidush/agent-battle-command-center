@@ -253,7 +253,7 @@ fn a_chat_that_was_cut_off_over_a_green_tree_is_done() {
     let task = seed(&mut store);
     let provider = Scripted::new(vec![
         writes(),
-        Script::truncated_at_cap(abcc_engine::Head::Builders.budget()),
+        Script::cut_assembling_a_call(abcc_engine::Head::Builders.budget(), "write_file", "{"),
         Script::says(REVIEWED),
     ]);
     let mut operator = Typist {

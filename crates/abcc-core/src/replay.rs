@@ -1122,6 +1122,7 @@ const fn attempt_of(event: &Event) -> Option<AttemptId> {
         | Event::ToolCallStarted { attempt, .. }
         | Event::ToolCallEnded { attempt, .. }
         | Event::RungRecorded { attempt, .. }
+        | Event::CheckedBefore { attempt, .. }
         | Event::ClaimRecorded { attempt, .. }
         | Event::LivenessMark { attempt, .. }
         | Event::PhaseNudged { attempt, .. }

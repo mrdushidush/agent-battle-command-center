@@ -65,7 +65,7 @@ use std::sync::Arc;
 use abcc_core::attempt::{AttemptOutcome, Cause, NextAction};
 use abcc_core::event::{Event, Logged};
 use abcc_core::order::orders;
-use abcc_core::outcome::{Headline, Outcome, Why};
+use abcc_core::outcome::{Headline, Why};
 use abcc_core::redact::Secrets;
 use abcc_core::run::AttemptPhase;
 use abcc_core::seq::{AttemptId, CheckpointId, PromptId, TaskId, UnitId};
@@ -395,7 +395,7 @@ impl<'a> Driver<'a> {
         // The refusal is only worth saying to a model standing on the tree that
         // was refused, and `Opened::continues` is the one place that says whether
         // it is.
-        let refused = self.refusal_under(&opened)?;
+        let refused = self.refusal_under(row.id, &opened)?;
         let localize = self.phase(
             Call {
                 attempt,
@@ -705,7 +705,7 @@ impl<'a> Driver<'a> {
     /// ⚠ `Event::RungRecorded` carries no `task`, so it is **not** in
     /// `Store::task_history` and this pages `Store::read_from` across the
     /// parent's own span instead. Nothing new is written for it either way.
-    fn refusal_under(&self, opened: &Opened) -> Result<Option<brief::Refusal>> {
+    fn refusal_under(&self, task: TaskId, opened: &Opened) -> Result<Option<brief::Refusal>> {
         let Some(under) = opened.continues else {
             return Ok(None);
         };
@@ -719,17 +719,17 @@ impl<'a> Driver<'a> {
             for logged in page {
                 match logged.event {
                     Event::RungRecorded { attempt, outcome }
-                        if attempt == under
-                            && outcome.is_red()
-                            && outcome.rung() != Rung::Structural.name() =>
+                        if attempt == under && outcome.rung() != Rung::Structural.name() =>
                     {
+                        // It did not pass, or it didn't even compile: that is no
+                        // measurement, and the work's own fault all the same.
+                        let Some(detail) = outcome.fault() else {
+                            continue;
+                        };
                         return Ok(Some(brief::Refusal {
                             rung: outcome.rung().to_owned(),
-                            detail: match outcome {
-                                Outcome::Measured(m) => m.detail,
-                                // Unreachable: `is_red` is false for an absence.
-                                Outcome::Unmeasured { why, .. } => why.to_string(),
-                            },
+                            detail: detail.to_owned(),
+                            before: self.failed_before(task, outcome.rung(), &opened.began)?,
                         }));
                     }
                     // The span ends here, and a rung is never recorded after it.
@@ -992,7 +992,7 @@ impl<'a> Driver<'a> {
             // declared rung passed lands `Accomplished` rather than `Uncertain`
             // with its rungs sitting unread on the log.
             (Some(closing), PhaseEnded::Answered { .. } | PhaseEnded::Unmeasured { .. }) => {
-                Some(self.gate(attempt, &opened, closing)?)
+                Some(self.gate(task, attempt, &opened, closing)?)
             }
             // An attempt the operator stopped is not ours to judge — and that is
             // now the *only* way here, because `keep_for` hands `Keep::Nothing`
@@ -1172,7 +1172,13 @@ impl<'a> Driver<'a> {
         Ok(())
     }
 
-    fn gate(&mut self, attempt: AttemptId, opened: &Opened, closing: &Kept) -> Result<Measured> {
+    fn gate(
+        &mut self,
+        task: TaskId,
+        attempt: AttemptId,
+        opened: &Opened,
+        closing: &Kept,
+    ) -> Result<Measured> {
         // 🚨 `Repo::open` on the *worktree*, for `checkpoint_worktree`'s reason:
         // it shares the git directory, so both snapshot shas resolve, and every
         // path the gate touches is inside the attempt's own tree.
@@ -1181,7 +1187,7 @@ impl<'a> Driver<'a> {
         if let Some(toolchain) = self.toolchain {
             gate = gate.with_toolchain(toolchain);
         }
-        let measured = gate.measure(&opened.measured_from, &closing.sha);
+        let mut measured = gate.measure(&opened.measured_from, &closing.sha);
 
         for outcome in measured.report.outcomes() {
             self.store.append(Event::RungRecorded {
@@ -1189,7 +1195,82 @@ impl<'a> Driver<'a> {
                 outcome: outcome.clone(),
             })?;
         }
+        let refused = measured.report.outcomes().iter().find_map(|o| {
+            let rung = [Rung::Acceptance, Rung::Standard]
+                .into_iter()
+                .find(|r| r.name() == o.rung())?;
+            o.fault().map(|_| rung)
+        });
+        if let Some(rung) = refused {
+            self.check_before(task, attempt, opened, closing, &gate, rung)?;
+            measured.failed_before = self.failed_before(task, rung.name(), &opened.began)?;
+        }
         Ok(measured)
+    }
+
+    /// Run a check that refused the work over the tree from before the work, once.
+    ///
+    /// 2027-01-01: a repository pins no compiler, a newer one came, and its
+    /// linter refuses 43 places that nobody touched. Until then the crew was told
+    /// to *fix what it names before anything else*, and the operator that the work
+    /// was refused.
+    ///
+    /// The attempt's own tree is used for it, because everything is built there.
+    /// Its work is in the closing snapshot, and nothing reads the tree after this.
+    fn check_before(
+        &mut self,
+        task: TaskId,
+        attempt: AttemptId,
+        opened: &Opened,
+        closing: &Kept,
+        gate: &Gate<'_>,
+        rung: Rung,
+    ) -> Result<()> {
+        let sha = opened.began.to_string();
+        let known = self.store.task_history(task)?.into_iter().any(|logged| {
+            matches!(logged.event, Event::CheckedBefore { sha: at, outcome, .. }
+                if at == sha && outcome.rung() == rung.name())
+        });
+        if known {
+            return Ok(());
+        }
+        let tree = Repo::open(opened.worktree.path())?;
+        // First the closing snapshot, so that git knows the files the crew added
+        // and takes them away.
+        let back = tree
+            .restore(&closing.sha)
+            .and_then(|()| tree.restore(&opened.began));
+        let event = match back {
+            Ok(()) => Event::CheckedBefore {
+                task,
+                attempt,
+                sha,
+                outcome: gate.one(rung, &opened.began),
+            },
+            Err(e) => Event::Note {
+                text: format!("{attempt} the tree from before the work could not be checked: {e}"),
+            },
+        };
+        self.store.append(event)?;
+        Ok(())
+    }
+
+    /// What a check said about the tree from before the work, where it failed
+    /// there too.
+    fn failed_before(&self, task: TaskId, rung: &str, began: &Sha) -> Result<Option<String>> {
+        let history = self.store.task_history(task)?;
+        Ok(history
+            .into_iter()
+            .rev()
+            .find_map(|logged| match logged.event {
+                Event::CheckedBefore { sha, outcome, .. }
+                    if sha == began.as_str() && outcome.rung() == rung =>
+                {
+                    Some(outcome.fault().map(str::to_owned))
+                }
+                _ => None,
+            })
+            .flatten())
     }
 
     /// **A4 Judge: one model call, no tools, and it sees the measurements.**
@@ -1696,6 +1777,7 @@ fn ending(
                 || "the attempt's worktree".to_owned(),
                 |k| k.sha.as_str().to_owned(),
             );
+            let before = gate.is_some_and(|g| g.failed_before.is_some());
             match gate.map(|g| &g.headline) {
                 // 🚨 The one path to success in the whole system, and it is a
                 // conjunction of measurements: `Green` means every declared rung
@@ -1709,7 +1791,7 @@ fn ending(
                 // is exactly what a person should get to look at. F512 is that
                 // situation six times over.
                 Some(Headline::Red { rung, detail }) => {
-                    let question = brief::refused(rung, detail, &artifact);
+                    let question = brief::refused(rung, detail, &artifact, before);
                     Ending {
                         outcome: AttemptOutcome::Refused {
                             rung: rung.clone(),

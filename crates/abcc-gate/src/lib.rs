@@ -138,6 +138,9 @@ pub struct Measured {
     /// when it has a tree worth reviewing. An earlier version of this comment
     /// claimed the two were one thing; a name list is not a pre-image.
     pub changed: Vec<Change>,
+    /// The check that refused also failed on the tree from before the work, and
+    /// this is what it said there. Put in by the driver.
+    pub failed_before: Option<String>,
 }
 
 impl Measured {
@@ -280,7 +283,14 @@ impl<'a> Gate<'a> {
             headline: report.headline_at(sha),
             report,
             changed: changed.unwrap_or_default(),
+            failed_before: None,
         }
+    }
+
+    /// One check over the tree that is there now, whatever the others say.
+    #[must_use]
+    pub fn one(&self, rung: Rung, sha: &Sha) -> Outcome {
+        self.run_rung(rung, sha.as_str())
     }
 
     /// One of the two process rungs: look up its command, run it, read the

@@ -745,6 +745,12 @@ impl Turn {
         }
     }
 
+    /// Nothing came of it but thinking.
+    #[must_use]
+    pub fn only_thought(&self) -> bool {
+        self.reasoning_chars > 0 && self.text.trim().is_empty() && !self.wants_tools()
+    }
+
     /// 🚨 **F497: the model ended cleanly and said nothing.**
     ///
     /// `finish: stop`, no tool calls, and an empty payload. It is asked

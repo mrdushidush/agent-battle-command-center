@@ -502,6 +502,7 @@ pub const fn in_flight(event: &Event) -> bool {
         | Event::ToolCallStarted { .. }
         | Event::ToolCallEnded { .. }
         | Event::RungRecorded { .. }
+        | Event::CheckedBefore { .. }
         | Event::ClaimRecorded { .. }
         | Event::CheckpointTaken { .. }
         | Event::WorktreeOpened { .. }

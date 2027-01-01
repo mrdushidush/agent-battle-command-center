@@ -257,6 +257,11 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
         Event::RungRecorded { attempt, outcome } => {
             format!("{attempt} · rung {}", outcome_text(outcome))
         }
+        Event::CheckedBefore {
+            attempt, outcome, ..
+        } => {
+            format!("{attempt} · before the work, {}", outcome_text(outcome))
+        }
         Event::ClaimRecorded { attempt, claim } => format!(
             "{attempt} · {} claims: {}",
             claim.by,

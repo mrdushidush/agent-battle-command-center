@@ -53,7 +53,7 @@ function Checks({ checks }: { checks: Result['checks'] }) {
   if (checks.length === 0) return <p className="text-gray-400">No check has looked at this work.</p>;
   return (
     <ul className="space-y-1">
-      {checks.map(({ name, ok, detail, counts }) => {
+      {checks.map(({ name, ok, detail, counts, before }) => {
         const [good, bad, called] = CHECK[name] ?? [name, name, name];
         const count = counts?.run ? (counts.failed ? `${counts.failed} of ${counts.run} failed` : `${counts.run} of ${counts.run} passed`) : name === 'acceptance' ? testCount(detail) : '';
         return (
@@ -69,6 +69,7 @@ function Checks({ checks }: { checks: Result['checks'] }) {
               </summary>
               {detail && <pre className="my-1 ml-5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-black/60 p-2 text-gray-300">{detail}</pre>}
             </details>
+            {before && <p className="ml-5 text-amber-200">It fails without this work, too. So it may not be the crew's fault.</p>}
           </li>
         );
       })}

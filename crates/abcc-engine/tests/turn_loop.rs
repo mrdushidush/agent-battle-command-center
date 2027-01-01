@@ -14,7 +14,7 @@ use abcc_core::event::{Composition, Control, Event, Finish, Usage};
 use abcc_core::outcome::Why;
 use abcc_core::redact::{MARKER, Scrubbed, Secrets};
 use abcc_core::seq::{AttemptId, Seq};
-use abcc_engine::provider::{Delta, Message, ProviderError, Role, TraceSignal};
+use abcc_engine::provider::{Delta, Message, ProviderError, Role, Thinking, TraceSignal};
 use abcc_engine::scripted::{Script, Scripted};
 use abcc_engine::tools::ToolSpec;
 use abcc_engine::workspace::Workspace;
@@ -467,14 +467,19 @@ fn an_empty_payload_at_the_cap_is_an_absence() {
     let (mut control, _handle) = ControlPoint::new();
     let mut body = Body::opening("review this diff");
 
-    let ended = TurnLoop::new(&provider, &tools, MODEL).run(
-        Head::Commandos,
-        ATTEMPT,
-        None,
-        &mut body,
-        &mut control,
-        &mut |_: Event| {},
-    );
+    let ended = TurnLoop::new(&provider, &tools, MODEL)
+        .limits(Limits {
+            hurries: 0,
+            ..Limits::default()
+        })
+        .run(
+            Head::Commandos,
+            ATTEMPT,
+            None,
+            &mut body,
+            &mut control,
+            &mut |_: Event| {},
+        );
     match ended {
         PhaseEnded::Unmeasured { why, report } => {
             assert_eq!(
@@ -907,14 +912,19 @@ fn a_length_finish_at_our_own_cap_is_still_the_cap() {
     let (mut control, _handle) = ControlPoint::new();
     let mut body = Body::opening("go");
 
-    let ended = TurnLoop::new(&provider, &tools, MODEL).run(
-        Head::Builders,
-        ATTEMPT,
-        None,
-        &mut body,
-        &mut control,
-        &mut |_: Event| {},
-    );
+    let ended = TurnLoop::new(&provider, &tools, MODEL)
+        .limits(Limits {
+            hurries: 0,
+            ..Limits::default()
+        })
+        .run(
+            Head::Builders,
+            ATTEMPT,
+            None,
+            &mut body,
+            &mut control,
+            &mut |_: Event| {},
+        );
 
     let PhaseEnded::Unmeasured { why, .. } = &ended else {
         panic!("a turn cut at the cap produced no artifact: {ended:?}");
@@ -2623,6 +2633,7 @@ fn a_turn_that_reasons_past_the_ceiling_is_ended_by_abcc() {
     let ended = TurnLoop::new(&provider, &tools, MODEL)
         .limits(Limits {
             reasoning_ceiling: 1_000,
+            hurries: 0,
             ..Limits::default()
         })
         .run(
@@ -2660,6 +2671,83 @@ fn a_turn_that_reasons_past_the_ceiling_is_ended_by_abcc() {
             .any(|m| m.content.contains("parser.rs")),
         "the answer the ceiling was supposed to pre-empt still arrived"
     );
+}
+
+/// A turn that got lost in thinking is one turn, and the conversation goes on: the
+/// next one is asked for without thinking, and after it the model thinks again.
+#[test]
+fn a_turn_lost_in_thinking_is_asked_again_without() {
+    let cut_off = || {
+        Script::raw(vec![
+            Ok(Delta::Opened { ttfb_ms: 12 }),
+            Ok(Delta::Reasoning("but wait ".repeat(50))),
+            Ok(Delta::Closed {
+                usage: Usage {
+                    prompt_tokens: 2_000,
+                    completion_tokens: Head::Builders.budget(),
+                    reasoning_tokens: Some(Head::Builders.budget()),
+                    cached_tokens: None,
+                },
+                finish: Finish::Length {
+                    content_empty: true,
+                },
+            }),
+        ])
+    };
+    let reads = || Script::calls("c1", "read_file", r#"{"path":"a"}"#);
+    let run = |scripts: Vec<Script>, thinking: Option<Thinking>| {
+        let provider = Scripted::new(scripts);
+        let tools = Recorder::default();
+        let (mut control, _handle) = ControlPoint::new();
+        let mut log: Vec<Event> = Vec::new();
+        let mut limits = Limits {
+            reasoning_ceiling: 1_000,
+            ..Limits::default()
+        };
+        limits.sampling.thinking = thinking;
+        let ended = TurnLoop::new(&provider, &tools, MODEL).limits(limits).run(
+            Head::Builders,
+            ATTEMPT,
+            None,
+            &mut Body::opening("add two()"),
+            &mut control,
+            &mut |e: Event| log.push(e),
+        );
+        let asked: Vec<_> = provider.seen().iter().map(|s| s.thinking).collect();
+        let last = provider.seen().last().expect("a request").messages.clone();
+        let notes = kinds(&log).iter().filter(|k| **k == "note").count();
+        (ended, asked, last, notes)
+    };
+    let on = Some(Thinking::On);
+    let off = Some(Thinking::Off);
+
+    for lost in [thinks_then_answers(5_000), cut_off()] {
+        let (ended, asked, last, notes) = run(vec![lost, reads(), Script::says("done")], on);
+        assert!(matches!(ended, PhaseEnded::Answered { .. }), "{ended:?}");
+        assert_eq!(asked, [on, off, on]);
+        assert_eq!(notes, 1);
+        assert!(last.iter().any(|m| m.content.contains("run the tests")));
+    }
+
+    // Three times is the task and not the turn.
+    let lost = || thinks_then_answers(5_000);
+    let (ended, asked, _, _) = run(vec![lost(), reads(), lost(), reads(), lost()], on);
+    assert!(
+        matches!(
+            ended,
+            PhaseEnded::Unmeasured {
+                why: Why::ReasoningRunaway { .. },
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(asked, [on, off, on, off, on]);
+
+    // And it can't get better for a model that was asked not to think already.
+    let (ended, asked, _, _) = run(vec![lost(), Script::says("done")], off);
+    assert!(matches!(ended, PhaseEnded::Unmeasured { .. }), "{ended:?}");
+    assert_eq!(asked, [off]);
 }
 
 /// ✅ **The margin, stated as a test rather than as a comment.** The

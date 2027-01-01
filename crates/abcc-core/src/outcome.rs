@@ -295,6 +295,21 @@ impl Outcome {
         }
     }
 
+    /// What a check found wrong with the tree: it failed, or there was nothing to
+    /// measure because the tree doesn't compile. `None` when it passed, and when
+    /// the reason is not in the tree.
+    #[must_use]
+    pub fn fault(&self) -> Option<&str> {
+        match self {
+            Outcome::Measured(m) => (m.exit != 0).then_some(m.detail.as_str()),
+            Outcome::Unmeasured {
+                why: Why::FailedBeforeRunning { detail },
+                ..
+            } => Some(detail),
+            Outcome::Unmeasured { .. } => None,
+        }
+    }
+
     /// Unmeasured means: a rung produced no measurement. Neither green nor red — it is the absence
     /// of evidence, not their opposite.
     #[must_use]
@@ -717,9 +732,17 @@ fn without_colour(out: &str) -> String {
 
 /// The most evidence lines kept, and the most characters. Both are caps on a
 /// durable record rather than on what an operator may read: the whole output is
-/// in the worktree, and this is the part that travels.
-const EVIDENCE_LINES: usize = 8;
-const EVIDENCE_CHARS: usize = 2_000;
+/// in the worktree, and this is the part that travels. About 1,200 tokens, and
+/// the next try reads them once.
+const EVIDENCE_LINES: usize = 48;
+const EVIDENCE_CHARS: usize = 4_000;
+/// The most of one fault, so that the first doesn't push out the others.
+const FAULT_LINES: usize = 12;
+const LINE_CHARS: usize = 240;
+/// What is kept when no line looks like a fault, as in every green run.
+const TAIL_LINES: usize = 8;
+/// The sentences that count, after the faults.
+const SUMMARY_LINES: usize = 6;
 
 /// What a rung's `detail` says, chosen so that it cannot contradict the counts
 /// beside it.
@@ -742,36 +765,38 @@ const EVIDENCE_CHARS: usize = 2_000;
 /// * **pytest and `cargo test` put it at the bottom**, in a `failures:` block
 ///   followed by a summary.
 ///
-/// So: every `error`-prefixed line from the top, then the tail, deduplicated.
+/// So: every fault from the top, whole, and then the lines that count. Without
+/// a fault it is the tail.
+///
+/// 🚨 **Until 2027-01-01 it was the first lines of the faults and then the
+/// tail,** and the tail of `cargo test` is the compiler's: the streams are joined
+/// with stderr last. Six tests failed, and the next try read `error: test
+/// failed` and seven lines about an unused `mut`, under *fix what it names before
+/// anything else*. Its scout went looking for the `mut`. An error that did not
+/// compile came without the line it was on, for the same reason.
+///
 /// ⚠ **This is presentation and never a verdict.** The exit status decides
 /// (ADR-0009 §5), no count is derived from any line chosen here, and a line is
 /// never selected for what it claims about counts — which is the mistake that
 /// made a green run say zero.
 #[must_use]
 pub fn evidence(out: &str) -> String {
-    let mut kept: Vec<&str> = Vec::new();
-    for line in out.lines().map(str::trim) {
-        if kept.len() >= EVIDENCE_LINES / 2 {
+    let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
+    let mut kept: Vec<String> = Vec::new();
+    for fault in faults(&lines) {
+        if kept.len() + fault.len() > EVIDENCE_LINES - SUMMARY_LINES {
             break;
         }
-        // `error`, `error:` and rustc's `error[E0004]` all start this way.
-        // So do the others that put the fault above a long tail: vitest, jest, tsc.
-        let fault = ["error", "FAIL ", "AssertionError", "not ok", "✖", "×"];
-        if fault.iter().any(|f| line.starts_with(f)) || line.contains(": error TS") {
-            kept.push(line);
-        }
+        kept.extend(fault);
     }
-    let tail: Vec<&str> = out
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .rev()
-        .take(EVIDENCE_LINES)
-        .collect();
-    for line in tail.into_iter().rev() {
-        if kept.len() >= EVIDENCE_LINES {
-            break;
-        }
+    let rest: Vec<&str> = if kept.is_empty() {
+        let tail = lines.iter().rev().filter(|l| !l.trim().is_empty());
+        tail.take(TAIL_LINES).copied().collect()
+    } else {
+        let counting = lines.iter().rev().filter(|l| counts_failures(l));
+        counting.take(SUMMARY_LINES).copied().collect()
+    };
+    for line in rest.into_iter().rev().map(|l| shortened(l.trim())) {
         if !kept.contains(&line) {
             kept.push(line);
         }
@@ -780,6 +805,93 @@ pub fn evidence(out: &str) -> String {
     match joined.char_indices().nth(EVIDENCE_CHARS) {
         None => joined,
         Some((at, _)) => format!("{}…", &joined[..at]),
+    }
+}
+
+/// The faults in an output, each with the lines that belong to it. What only says
+/// that there was one (`could not compile`) is left out when there is a better one.
+fn faults(lines: &[&str]) -> Vec<Vec<String>> {
+    let mut found: Vec<Vec<String>> = Vec::new();
+    let mut closing: Vec<Vec<String>> = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at].trim_start();
+        at += 1;
+        if !is_fault(line) {
+            continue;
+        }
+        let mut fault = vec![shortened(line)];
+        while let Some(next) = lines.get(at)
+            && !is_fault(next.trim_start())
+        {
+            if next.trim().is_empty() {
+                // Node: `Expected values to be strictly equal:`, and the values
+                // behind an empty line.
+                if !lines[at - 1].ends_with(':') {
+                    break;
+                }
+                at += 1;
+                continue;
+            }
+            at += 1;
+            if fault.len() < FAULT_LINES && !next.contains("RUST_BACKTRACE") {
+                fault.push(shortened(next));
+            }
+        }
+        let says_only_that = [
+            "error: could not compile",
+            "error: test failed",
+            "error: aborting due to",
+            "error: process didn't exit",
+        ];
+        let into = if says_only_that.iter().any(|s| line.starts_with(s)) {
+            &mut closing
+        } else {
+            &mut found
+        };
+        // The library and its tests are compiled one after the other, and both
+        // say the same.
+        if !into.contains(&fault) {
+            into.push(fault);
+        }
+    }
+    if found.is_empty() { closing } else { found }
+}
+
+/// Whether a line begins a fault: rustc and clippy, a Rust test, unittest and
+/// pytest, vitest, jest, mocha, Node, tsc, mypy.
+fn is_fault(line: &str) -> bool {
+    [
+        "error",
+        "Error:",
+        "ERROR",
+        "FAIL ",
+        "FAIL:",
+        "AssertionError",
+        "E   ",
+        "not ok",
+        "✖",
+        "×",
+        "●",
+        "❯ ",
+    ]
+    .iter()
+    .any(|f| line.starts_with(f))
+        || [" panicked at ", " error TS", ": error: "]
+            .iter()
+            .any(|f| line.contains(f))
+}
+
+/// `test result: FAILED. 1 passed; 2 failed`, `FAILED tests/test_a.py::test_b`,
+/// `Tests  2 failed | 5 passed`.
+fn counts_failures(line: &str) -> bool {
+    line.trim_start().starts_with("FAILED ") || line.contains(" failed") || line.contains("failing")
+}
+
+fn shortened(line: &str) -> String {
+    match line.char_indices().nth(LINE_CHARS) {
+        None => line.to_owned(),
+        Some((at, _)) => format!("{}…", &line[..at]),
     }
 }
 

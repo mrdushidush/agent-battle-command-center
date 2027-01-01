@@ -200,6 +200,27 @@ const FAILING: Toolchain = Toolchain {
     ..PASSING
 };
 
+/// The same profile with tests that do not compile, so that nothing is measured.
+#[cfg(windows)]
+const BROKEN: Toolchain = Toolchain {
+    test: &[
+        "cmd",
+        "/C",
+        "echo error[E0425]: cannot find value x & exit 101",
+    ],
+    ..PASSING
+};
+
+#[cfg(not(windows))]
+const BROKEN: Toolchain = Toolchain {
+    test: &[
+        "sh",
+        "-c",
+        "echo 'error[E0425]: cannot find value x'; exit 101",
+    ],
+    ..PASSING
+};
+
 /// The script pair that answers *and* writes, which is what the gate needs to
 /// have anything to measure.
 fn changing() -> Vec<Script> {
@@ -569,7 +590,7 @@ fn cut_off_mid_change() -> Vec<Script> {
             "write_file",
             r#"{"path":"src/new.rs","content":"pub fn two() -> u32 { 2 }\n"}"#,
         ),
-        Script::truncated_at_cap(Head::Builders.budget()),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]
 }
 
@@ -578,7 +599,7 @@ fn cut_off_having_written_nothing() -> Vec<Script> {
     vec![
         Script::says("src/lib.rs is the place"),
         Script::calls("c1", "read_file", r#"{"path":"src/lib.rs"}"#),
-        Script::truncated_at_cap(Head::Builders.budget()),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]
 }
 
@@ -612,7 +633,7 @@ fn an_ending_the_model_did_not_choose_is_measured_when_the_tree_changed() {
     assert_eq!(
         finishes(&store).last(),
         Some(&Finish::Length {
-            content_empty: true
+            content_empty: false
         }),
         "the fixture stopped being the shape this test is about"
     );
@@ -662,7 +683,7 @@ fn a_green_ladder_under_an_unchosen_ending_is_accomplished() {
     assert_eq!(
         finishes(&store).last(),
         Some(&Finish::Length {
-            content_empty: true
+            content_empty: false
         }),
         "the model must NOT have chosen this ending for this test to be about          anything"
     );
@@ -866,7 +887,7 @@ fn a_localize_that_produces_nothing_ends_the_attempt_before_builders_runs() {
 
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
-        Script::truncated_at_cap(Head::Recon.budget()),
+        Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
         Script::says("never reached"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
@@ -1337,7 +1358,7 @@ fn a_recommended_retry_lands_the_task_back_on_the_board_and_the_retry_runs() {
 
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
-        Script::truncated_at_cap(Head::Recon.budget()),
+        Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
         Script::says("never reached"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
@@ -1407,7 +1428,7 @@ fn a_retryable_ending_with_no_attempt_in_hand_asks_a_person_and_names_the_budget
 
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
-        Script::truncated_at_cap(Head::Recon.budget()),
+        Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
         Script::says("never reached"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
@@ -1691,7 +1712,7 @@ fn wrote_then_ran_out() -> Vec<Script> {
             "write_file",
             r#"{"path":"src/new.rs","content":"pub fn two() -> u32 { 2 }\n"}"#,
         ),
-        Script::truncated_at_cap(Head::Builders.budget()),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]
 }
 
@@ -2276,6 +2297,117 @@ fn a_retry_is_told_what_a_rung_refused_even_though_its_parent_ran_out_of_budget(
     }
 }
 
+/// The same profile, and its checks say no as soon as there is a `src/new.rs`.
+const REFUSES_THE_NEW: Toolchain = Toolchain {
+    test: NO_NEW,
+    reading: Reading::Any,
+    ..PASSING
+};
+#[cfg(windows)]
+const NO_NEW: &[&str] = &[
+    "cmd",
+    "/C",
+    "if exist src\\new.rs (echo error: new is bad & exit 1) else (echo 2 passed)",
+];
+#[cfg(not(windows))]
+const NO_NEW: &[&str] = &[
+    "sh",
+    "-c",
+    "if test -e src/new.rs; then echo 'error: new is bad'; exit 1; else echo 2 passed; fi",
+];
+
+/// A check that failed is run once over the tree from before the work, so that
+/// nobody is blamed for what was there already. What the crew added is gone for
+/// that, and the work itself is kept.
+#[test]
+fn a_check_that_failed_is_asked_about_the_time_before_the_work() {
+    for (toolchain, so_before) in [(FAILING, true), (REFUSES_THE_NEW, false)] {
+        let subject = subject();
+        let mut store = Store::in_memory().expect("store");
+        let task = seed(&mut store);
+        let earlier = |store: &Store| {
+            let history = store.task_history(task).expect("history");
+            history
+                .into_iter()
+                .filter_map(|l| match l.event {
+                    Event::CheckedBefore { outcome, .. } => Some(outcome.fault().is_some()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = driven(&subject, &mut store, task, changing(), Some(toolchain));
+        assert!(matches!(first.outcome, AttemptOutcome::Refused { .. }));
+        assert_eq!(earlier(&store), [so_before]);
+        let question = store
+            .task_history(task)
+            .expect("history")
+            .into_iter()
+            .find_map(|l| match l.event {
+                Event::OperatorPrompted { question, .. } => Some(question),
+                _ => None,
+            })
+            .expect("a question");
+        assert_eq!(question.contains("fails without this change"), so_before);
+        let repo = Repo::open(&subject.root).expect("open");
+        let kept = Sha::parse(first.kept.as_deref().expect("kept")).expect("sha");
+        assert!(repo.text_at(&kept, "src/new.rs").expect("git").is_some());
+
+        // The next try knows it as well, and doesn't ask a second time.
+        store.apply(task, Command::Commandeer).expect("take");
+        store.apply(task, Command::Release).expect("release");
+        let (mut control, _handle) = ControlPoint::new();
+        let provider = Scripted::new(vec![
+            Script::says("src/new.rs is the place"),
+            Script::says("nothing more to do"),
+        ]);
+        Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+            .toolchain(toolchain)
+            .run(
+                task,
+                UnitId(0),
+                Cause::Retry { of: first.attempt },
+                &mut control,
+            )
+            .expect("run");
+        for (head, brief) in briefs(&provider) {
+            let told = brief.contains("What stands in both was there already");
+            assert_eq!(told, so_before, "{head}: {brief}");
+        }
+        assert_eq!(earlier(&store), [so_before]);
+    }
+}
+
+/// Work that does not compile measures nothing, and so it is no refusal. But the
+/// next try stands on it and has to know.
+#[test]
+fn a_retry_is_told_what_does_not_compile() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store);
+    let repo = Repo::open(&subject.root).expect("open");
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(wrote_then_ran_out());
+    let first = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+        .toolchain(BROKEN)
+        .retry_available(true)
+        .run(task, UnitId(0), Cause::Fresh, &mut control)
+        .expect("run");
+
+    let (mut control, _handle) = ControlPoint::new();
+    let provider = Scripted::new(vec![Script::says("nothing more to find")]);
+    Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
+        .run(
+            task,
+            UnitId(0),
+            Cause::Retry { of: first.attempt },
+            &mut control,
+        )
+        .expect("run");
+    for (head, brief) in briefs(&provider) {
+        assert!(brief.contains("cannot find value x"), "{head}: {brief}");
+    }
+}
+
 /// ⚠ **`Rung::Structural`'s refusal is not repeated to the next attempt**, and
 /// that is the same distinction the test above turns on, pointed the other way.
 ///
@@ -2294,7 +2426,7 @@ fn the_structural_rungs_refusal_is_about_an_attempt_and_is_not_passed_on() {
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
         Script::says("src/lib.rs is the place"),
-        Script::truncated_at_cap(Head::Builders.budget()),
+        Script::cut_assembling_a_call(Head::Builders.budget(), "write_file", "{"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");
     let first = Driver::new(&mut store, &repo, &provider, MODEL, &subject.worktrees)
@@ -2845,7 +2977,7 @@ fn a_correction_that_never_reached_the_coder_is_not_done() {
 
     let (mut control, _handle) = ControlPoint::new();
     let provider = Scripted::new(vec![
-        Script::truncated_at_cap(Head::Recon.budget()),
+        Script::cut_assembling_a_call(Head::Recon.budget(), "write_file", "{"),
         Script::says("never reached"),
     ]);
     let repo = Repo::open(&subject.root).expect("open");

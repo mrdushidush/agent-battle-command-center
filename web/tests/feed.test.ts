@@ -230,6 +230,16 @@ it('says what a check found, not only its name', () => {
   ]);
 });
 
+it('says when a check was no better before the work', () => {
+  const before = (outcome: object) => ({ kind: 'checked_before', task: 1, attempt: 2, outcome }) as Event;
+  const said = lines(
+    before({ outcome: 'measured', rung: 'standard', exit: 1, detail: 'an old fault' }),
+    before({ outcome: 'unmeasured', rung: 'acceptance', why: { why: 'failed_before_running', detail: 'error[E0425]' } }),
+    before({ outcome: 'measured', rung: 'standard', exit: 0, detail: '' }),
+  );
+  expect(said.map((l) => l.text)).toEqual(['The same check fails without this work, too', 'The same check fails without this work, too']);
+});
+
 describe('the words of the model', () => {
   it('become whole sentences, without code', () => {
     const text = '## Plan\n\nThe file has **one** function. I need to add `initials` after it.\n\n```rust\nfn a() { b(); }\n```\n- First I write the function and its tests.\nlet x = a && b;\nThen I run';

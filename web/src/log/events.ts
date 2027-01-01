@@ -75,6 +75,7 @@ export type Event =
   | { kind: 'claim_recorded'; attempt: number; claim: { by: string; text: string } }
   | { kind: 'phase_ended'; attempt: number; by: string }
   | { kind: 'rung_recorded'; attempt: number; outcome: Rung }
+  | { kind: 'checked_before'; task: number; attempt: number; outcome: Rung }
   | { kind: 'operator_prompted'; task: number; question: string }
   | { kind: 'permission_asked'; task: number; command: string }
   | { kind: 'permission_answered'; task: number; asked: number; allowed: boolean }

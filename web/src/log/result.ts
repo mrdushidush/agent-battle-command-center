@@ -18,7 +18,14 @@ export interface Result {
   built_on: boolean;
   /** false: there are changes in the repository that nobody committed */
   clean: boolean;
-  checks: readonly { name: string; ok: boolean | null; detail: string; counts: { run: number; passed: number; failed: number } | null }[];
+  checks: readonly {
+    name: string;
+    ok: boolean | null;
+    detail: string;
+    counts: { run: number; passed: number; failed: number } | null;
+    /** It failed without this work, too */
+    before: boolean;
+  }[];
   patch: string;
   /** The patch goes on after what is here */
   cut: boolean;

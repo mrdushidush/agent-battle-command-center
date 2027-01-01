@@ -458,6 +458,16 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
         let end = patch.floor_char_boundary(MOST_OF_A_PATCH);
         patch.truncate(patch[..end].rfind('\n').map_or(end, |at| at + 1));
     }
+    // Nobody is to blame for what was there already.
+    let before: Vec<&str> = log
+        .iter()
+        .filter_map(|logged| match &logged.event {
+            Event::CheckedBefore {
+                task: of, outcome, ..
+            } if *of == trace.id && outcome.fault().is_some() => Some(outcome.rung()),
+            _ => None,
+        })
+        .collect();
     let checks = trace
         .attempts
         .last()
@@ -466,9 +476,11 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
         .map(|outcome| match outcome {
             Outcome::Measured(m) => serde_json::json!({
                 "name": m.rung, "ok": m.exit == 0, "detail": m.detail, "counts": m.counts,
+                "before": m.exit != 0 && before.contains(&m.rung.as_str()),
             }),
             Outcome::Unmeasured { rung, why } => serde_json::json!({
                 "name": rung, "ok": null, "detail": why.to_string(), "counts": null,
+                "before": before.contains(&rung.as_str()),
             }),
         })
         .collect::<Vec<_>>();
