@@ -125,6 +125,11 @@ function report(text: string): { text: string; more: string } {
   return { text: first.length > SHORT ? `${first.slice(0, SHORT).trimEnd()}…` : first, more: text };
 }
 
+const foundText = (findings: readonly Finding[]) => (findings.length ? `Found ${countText(findings)}` : 'Found nothing wrong');
+const findingText = (f: Finding) => `${f.serious ? 'Serious' : 'Small'}: ${f.problem}${f.place && ` (${f.place})`}${f.shows && `\n${f.shows}`}`;
+/** What the crew is told when the operator sends the work back with these */
+export const pointsOf = (findings: readonly Finding[]) => findings.map((f, i) => `${i + 1}. ${f.place && `${f.place}: `}${f.problem}${f.shows && `\n   ${f.shows}`}`).join('\n');
+
 /** How a task comes to rest. Waiting for the operator has its own line, with the question. */
 const REST: Record<string, [string, boolean | null]> = {
   accomplished: ['Won: every check passed', true],
@@ -269,10 +274,16 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, of?: { task: T
       break;
     case 'review_made': {
       const { findings, verdict, spent } = event;
-      const each = findings.map((f) => `${f.serious ? 'Serious' : 'Small'}: ${f.problem}${f.place && ` (${f.place})`}${f.shows && `\n${f.shows}`}`);
-      add('say', verdict, [`${findings.length ? `Found ${countText(findings)}` : 'Found nothing wrong'} (${spentText(spent)})`, ...each].join('\n\n'), findings.every((f) => !f.serious));
+      add('say', verdict, [`${foundText(findings)} (${spentText(spent)})`, ...findings.map(findingText)].join('\n\n'), findings.every((f) => !f.serious));
       break;
     }
+    case 'whole_asked':
+      add('part', 'QA reads the whole order');
+      break;
+    case 'whole_read':
+      if (event.why) add('end', `QA has no report on the whole order: ${event.why}`);
+      else add('say', event.verdict, [foundText(event.findings), ...event.findings.map(findingText)].join('\n\n'), event.findings.every((f) => !f.serious));
+      break;
     case 'review_failed':
       add('end', `Nobody reviewed it: ${event.why}`);
       break;

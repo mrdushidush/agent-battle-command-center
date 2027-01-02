@@ -404,7 +404,17 @@ impl Planner<'_> {
                     rounds: self.limits.rounds.min(ROUNDS),
                     ..crate::reads(self.limits)
                 };
-                self.call(attempt, text, &workspace, Tier::Read, None, limits, control)
+                let head = Head::Engineering;
+                self.call(
+                    head,
+                    attempt,
+                    text,
+                    &workspace,
+                    Tier::Read,
+                    None,
+                    limits,
+                    control,
+                )
             });
         worktree.close()?;
         ended
@@ -419,12 +429,18 @@ impl Planner<'_> {
     ) -> Result<PhaseEnded> {
         let schema = if may_ask(order) { FIRST } else { SECOND };
         let text = planning(order, found);
-        self.fill_in(schema, by(order.mission), text, thinking, control)
+        let by = by(order.mission);
+        self.fill_in(Head::Engineering, schema, by, text, thinking, control)
     }
 
     /// One call without tools, whose answer has this shape.
-    pub(crate) fn fill_in(
+    ///
+    /// # Errors
+    ///
+    /// [`DriveError`] if the log fails. A model that fails is no error here.
+    pub fn fill_in(
         &mut self,
+        head: Head,
         schema: Schema,
         attempt: AttemptId,
         text: String,
@@ -434,9 +450,10 @@ impl Planner<'_> {
         let mut limits = self.limits;
         limits.sampling.thinking = thinking;
         self.call(
+            head,
             attempt,
             text,
-            &NoTools::for_head(Head::Engineering),
+            &NoTools::for_head(head),
             Tier::NoTools,
             Some(schema),
             limits,
@@ -447,6 +464,7 @@ impl Planner<'_> {
     #[expect(clippy::too_many_arguments, reason = "two callers, a few lines away")]
     fn call(
         &mut self,
+        head: Head,
         attempt: AttemptId,
         text: String,
         tools: &dyn Tools,
@@ -466,14 +484,7 @@ impl Planner<'_> {
             .limits(limits)
             .ceiling(ceiling)
             .secrets(self.secrets.clone())
-            .run(
-                Head::Engineering,
-                attempt,
-                schema,
-                &mut body,
-                control,
-                &mut journal,
-            );
+            .run(head, attempt, schema, &mut body, control, &mut journal);
         journal.into_result()?;
         Ok(ended)
     }

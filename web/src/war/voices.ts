@@ -92,6 +92,11 @@ export function callFor(event: Event): Call | null {
       return event.to.state === 'failed' ? { who: 'coder', cue: 'lost' } : null;
     case 'review_asked':
       return { who: 'cto', cue: 'check' };
+    case 'whole_asked':
+      return { who: 'qa', cue: 'check' };
+    case 'whole_read':
+      if (event.why) return null;
+      return { who: 'qa', cue: event.findings.some((f) => f.serious) ? 'stuck' : 'progress' };
     case 'sent_back':
       return { who: 'cto', cue: 'loop' };
     case 'change_landed':

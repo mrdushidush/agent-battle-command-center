@@ -5,6 +5,7 @@
 //! it, next to whatever is there.
 
 mod reviews;
+mod wholes;
 
 use std::ffi::OsString;
 use std::fs;
@@ -213,6 +214,16 @@ impl Brain {
                 .is_some_and(|t| t.iter().any(|t| t["function"]["name"] == tool))
         };
         let answered = asked["messages"].to_string().contains("tool_call_id");
+        if asked["response_format"]["json_schema"]["name"] == "whole" {
+            // The first time it takes until somebody has had enough of it.
+            let times = self.times_told("An order is done");
+            while times == 1 && asked.to_string().contains("THINK LONG") {
+                chunk(socket, &json!({"reasoning_content": "hm "}), None)?;
+                thread::sleep(Duration::from_millis(20));
+            }
+            chunk(socket, &json!({"content": wholes::REPORT}), None)?;
+            return chunk(socket, &json!({}), Some("stop"));
+        }
         match self.mood {
             Mood::Thinks => loop {
                 chunk(
@@ -253,7 +264,15 @@ impl Brain {
 
     /// Whether any request carried these words.
     fn was_told(&self, words: &str) -> bool {
-        self.asked().iter().any(|a| a.to_string().contains(words))
+        self.times_told(words) > 0
+    }
+
+    fn times_told(&self, words: &str) -> usize {
+        let asked = self.asked();
+        asked
+            .iter()
+            .filter(|a| a.to_string().contains(words))
+            .count()
     }
 }
 

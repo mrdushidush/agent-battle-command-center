@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isReady, isRunning, latest, results } from './log/campaign';
 import { isLoaded } from './log/models';
-import { STAY, justEnded, leftStanding, saying, talkedAbout, waitsForAnswer } from './log/moment';
+import { STAY, justEnded, leftStanding, readWhole, saying, talkedAbout, waitsForAnswer } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
 import { BarButton, Drop, Now } from './ui/Bar';
@@ -86,6 +86,7 @@ export function App() {
   const open = waitsForAnswer(orders);
   /** A talk that is not over, also when its panel is closed */
   const discussed = talkedAbout(tasks);
+  const whole = replaying ? undefined : readWhole(tasks, status);
   useEffect(() => {
     if (replaying) document.title = 'Replay · ABCC';
     else document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
@@ -169,7 +170,7 @@ export function App() {
     if (left) lookAt(left.id);
   }, [left?.id]);
   // the feed follows the run, unless somebody picked a task
-  const shown = tasks.find((t) => t.id === selected) ?? running ?? ended ?? left ?? (replaying ? latest(tasks, feedOf) : undefined);
+  const shown = tasks.find((t) => t.id === selected) ?? running ?? ended ?? whole ?? left ?? (replaying ? latest(tasks, feedOf) : undefined);
   // the table shows the mission of what the panel tells about
   useEffect(() => showOrderOf(shown?.id ?? null), [shown?.id]);
   const busy = !!shown || status.running || replaying;
@@ -224,13 +225,13 @@ export function App() {
           </p>
         ) : live ? (
           <Now
-            of={saying({ running, planning, talk: discussed, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, left, held: !!held, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
+            of={saying({ running, planning, talk: discussed, whole, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, left, held: !!held, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
             onLook={
-              running || planning || open || discussed
+              running || planning || whole || open || discussed
                 ? () => {
                     const about = planning ?? open;
                     close();
-                    if (running) look(running.id);
+                    if (running ?? whole) look((running ?? whole)!.id);
                     else if (about) turnTo(about.id);
                     else if (discussed) talkAbout(discussed.id);
                   }

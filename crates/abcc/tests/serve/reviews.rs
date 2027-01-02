@@ -118,13 +118,13 @@ fn quiet(page: &Page) {
     });
 }
 
-fn kinds(page: &Page, kind: &str) -> usize {
+pub(super) fn kinds(page: &Page, kind: &str) -> usize {
     let events = page.events();
     events.iter().filter(|(_, e)| e.kind() == kind).count()
 }
 
 /// Presses Yes on every command that waits for an answer, until `done`.
-fn allow_until(page: &Page, what: &str, done: impl Fn(&[(Seq, Event)]) -> bool) {
+pub(super) fn allow_until(page: &Page, what: &str, done: impl Fn(&[(Seq, Event)]) -> bool) {
     wait(what, || {
         let events = page.events();
         let answered = |seq: Seq| {

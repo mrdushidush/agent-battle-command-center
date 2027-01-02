@@ -504,6 +504,8 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
 /// What a reviewer gets to read: the work that one click on Accept would take.
 pub(crate) struct ForReview {
     pub attempt: AttemptId,
+    /// How many tasks of the order are in it.
+    pub parts: usize,
     pub pages: reviewer::Pages,
 }
 
@@ -511,6 +513,7 @@ pub(crate) fn for_review(
     ground: &ops::Ground,
     store: &Store,
     task: TaskId,
+    reader: &reviewer::Reader,
 ) -> Result<ForReview, AppError> {
     let log = crate::fun::read_all(store)?;
     let replay = Replay::over(&log);
@@ -567,9 +570,10 @@ pub(crate) fn for_review(
         files: &files,
         names: &ground.repo.files_at(&to)?,
     }
-    .pages();
+    .pages(reader);
     Ok(ForReview {
         attempt: whole.attempt,
+        parts: parts.len(),
         pages,
     })
 }

@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use abcc_core::event::{Control, Event, Logged};
-use abcc_core::review::Finding;
 use abcc_core::seq::{MissionId, TaskId};
 use abcc_core::task::{Command, TaskState};
 use abcc_engine::control::{ControlHandle, ControlPoint, Watch};
@@ -19,7 +18,7 @@ use abcc_web::{Live, Reading};
 
 use crate::fun::read_all;
 use crate::land::{self, ForReview};
-use crate::reviewer::{Pages, Review, Setting, points};
+use crate::reviewer::{self, Pages, Review, Setting, points};
 use crate::runner::{Inner, Runner, in_words, left, locked, not_on_the_branch, nothing_on_top};
 use crate::{AppError, ops};
 
@@ -157,7 +156,8 @@ impl Inner {
         let ground = ops::ground(&self.at)?;
         let mut store = ops::open_log(&ground.home)?;
         let by = by.to_owned();
-        let ForReview { attempt, pages } = land::for_review(&ground, &store, task)?;
+        let ForReview { attempt, pages, .. } =
+            land::for_review(&ground, &store, task, &reviewer::OUTSIDE)?;
         let Pages {
             text,
             files,
@@ -188,10 +188,10 @@ impl Inner {
         };
         let Review {
             verdict,
-            mut findings,
+            findings,
             spent,
         } = match said {
-            Ok(review) => review,
+            Ok(review) => review.scrubbed(),
             Err(why) => {
                 store.append(Event::ReviewFailed {
                     mission,
@@ -204,17 +204,6 @@ impl Inner {
                 return Ok(());
             }
         };
-        for Finding {
-            place,
-            problem,
-            shows,
-            ..
-        } in &mut findings
-        {
-            for text in [place, problem, shows] {
-                *text = ops::said(text);
-            }
-        }
         let points = points(&findings);
         // Asked before the new review is on the log, and while no button works.
         let _one = locked(&self.orders);
@@ -224,7 +213,7 @@ impl Inner {
             task,
             attempt,
             by: by.clone(),
-            verdict: ops::said(&verdict),
+            verdict,
             findings,
             spent,
         })?;
@@ -258,7 +247,7 @@ impl Inner {
 }
 
 /// Work that could be accepted as it is.
-fn good(store: &Store, task: TaskId) -> Result<(), AppError> {
+pub(crate) fn good(store: &Store, task: TaskId) -> Result<(), AppError> {
     if !matches!(ops::row(store, task)?.state, TaskState::Accomplished { .. }) {
         return Err(AppError::Refused(
             "Only finished work that passed its checks is reviewed.".to_owned(),
@@ -269,7 +258,7 @@ fn good(store: &Store, task: TaskId) -> Result<(), AppError> {
 }
 
 /// Whether a task of the same order still waits for this one.
-fn is_more_to_come(store: &Store, task: TaskId) -> Result<bool, AppError> {
+pub(crate) fn is_more_to_come(store: &Store, task: TaskId) -> Result<bool, AppError> {
     for row in store.tasks()? {
         if row.state == TaskState::Queued && store.follows(row.id)?.contains(&task) {
             return Ok(true);

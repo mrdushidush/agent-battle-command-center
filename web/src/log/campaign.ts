@@ -31,6 +31,15 @@ export interface ReviewView {
   sentBack: boolean;
 }
 
+/** What QA says of all tasks of an order together, filed under the last one. The Rust side is `crates/abcc/src/whole.rs`. */
+export interface WholeView {
+  /** `failed`: it gave no report, and `why` says the reason */
+  state: 'reading' | 'read' | 'failed';
+  verdict: string;
+  findings: readonly Finding[];
+  why: string;
+}
+
 /** What the operator and the CTO say about a task that is stuck. The Rust side is `crates/abcc-core/src/talk.rs`. */
 export interface TalkView {
   /** What the operator said last, by the number of its event */
@@ -79,6 +88,8 @@ export interface TaskView {
   /** The commit, once the work is on the branch */
   landed: string;
   review: ReviewView | null;
+  /** Of the work as it is now: a new try begins without one */
+  whole: WholeView | null;
   /** What it was ordered with */
   mission: number;
   /** What it is a part of for a person: its mission if that was an order, or only itself */
@@ -205,7 +216,7 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, question: '', talk: null, thrown: null, asks: null, ordered: null, landed: '', review: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null, cut: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, question: '', talk: null, thrown: null, asks: null, ordered: null, landed: '', review: null, whole: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null, cut: null,
     });
     return null;
   }
@@ -293,7 +304,7 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'attempt_started':
       campaign.attempts.set(seq, task.id);
-      Object.assign(task, { tries: task.tries + (task.cut === null ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: null, phase: null, thrown: task.thrown && { ...task.thrown, steps: 0 }, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
+      Object.assign(task, { tries: task.tries + (task.cut === null ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: null, phase: null, whole: null, thrown: task.thrown && { ...task.thrown, steps: 0 }, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
       break;
     case 'attempt_phase_entered':
       task.phase = event.phase;
@@ -361,6 +372,12 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'review_failed':
       task.review = { by: event.by, attempt: event.attempt, state: 'failed', verdict: '', findings: [], why: event.why, spent: null, leftOut: [], sentBack: false };
+      break;
+    case 'whole_asked':
+      task.whole = { state: 'reading', verdict: '', findings: [], why: '' };
+      break;
+    case 'whole_read':
+      task.whole = { state: event.why ? 'failed' : 'read', verdict: event.verdict, findings: event.findings, why: event.why ?? '' };
       break;
     case 'sent_back':
       if (task.review) task.review = { ...task.review, sentBack: true };

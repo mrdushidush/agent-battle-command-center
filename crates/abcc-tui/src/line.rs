@@ -119,6 +119,20 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
             )
         }
         Event::ReviewFailed { by, why, .. } => format!("no review by {by} · {}", clip(why)),
+        Event::WholeAsked { mission, .. } => format!("QA reads all of {mission} together"),
+        Event::WholeRead { mission, why, .. } if !why.is_empty() => {
+            format!("QA did not read all of {mission} · {}", clip(why))
+        }
+        Event::WholeRead {
+            mission,
+            verdict,
+            findings,
+            ..
+        } => format!(
+            "QA has read all of {mission}, {} finding(s) · {}",
+            findings.len(),
+            clip(verdict)
+        ),
         Event::SentBack { by, points, .. } => format!("sent back for {by} · {}", clip(points)),
         Event::TaskTransitioned {
             command, from, to, ..

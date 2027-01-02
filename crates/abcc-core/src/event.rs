@@ -172,6 +172,24 @@ pub enum Event {
         by: String,
         points: String,
     },
+    /// QA reads all tasks of an order together, with the crew's own model. Its
+    /// calls are filed under an attempt with the number of this event.
+    WholeAsked {
+        mission: MissionId,
+        task: TaskId,
+        attempt: AttemptId,
+    },
+    /// What it found. A report: nothing goes back by itself.
+    WholeRead {
+        mission: MissionId,
+        task: TaskId,
+        attempt: AttemptId,
+        verdict: String,
+        findings: Vec<Finding>,
+        /// Why there is no report. Empty when there is one.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        why: String,
+    },
 
     // -- lifecycle ---------------------------------------------------------
     /// The only event that moves a task. Written by the single transition writer,
@@ -956,6 +974,8 @@ impl Event {
             | Event::ReviewMade { task, .. }
             | Event::ReviewFailed { task, .. }
             | Event::SentBack { task, .. }
+            | Event::WholeAsked { task, .. }
+            | Event::WholeRead { task, .. }
             | Event::CheckedBefore { task, .. }
             | Event::ChangeLanded { task, .. } => Some(*task),
             _ => None,
@@ -984,6 +1004,8 @@ impl Event {
             | Event::ReviewAsked { attempt, .. }
             | Event::ReviewMade { attempt, .. }
             | Event::ReviewFailed { attempt, .. }
+            | Event::WholeAsked { attempt, .. }
+            | Event::WholeRead { attempt, .. }
             | Event::ChangeLanded { attempt, .. }
             | Event::LivenessMark { attempt, .. } => Some(*attempt),
             _ => None,
@@ -1013,6 +1035,8 @@ impl Event {
             Event::ReviewMade { .. } => "review_made",
             Event::ReviewFailed { .. } => "review_failed",
             Event::SentBack { .. } => "sent_back",
+            Event::WholeAsked { .. } => "whole_asked",
+            Event::WholeRead { .. } => "whole_read",
             Event::TaskTransitioned { .. } => "task_transitioned",
             Event::CommandRefused { .. } => "command_refused",
             Event::AttemptStarted { .. } => "attempt_started",

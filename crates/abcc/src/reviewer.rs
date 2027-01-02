@@ -20,7 +20,7 @@ use abcc_engine::control::Watch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{AppError, home};
+use crate::{AppError, home, ops};
 
 /// A review that takes longer than this has got stuck.
 const PATIENCE: Duration = Duration::from_mins(10);
@@ -134,7 +134,24 @@ pub(crate) struct Review {
     pub spent: Spent,
 }
 
-const FORM: &str = r#"{"verdict": "one or two sentences", "findings": [{"place": "file:line", "serious": true, "problem": "what is wrong", "shows": "what somebody does, and what goes wrong then"}]}"#;
+impl Review {
+    /// For the log: without passwords and keys.
+    pub(crate) fn scrubbed(mut self) -> Review {
+        self.verdict = ops::said(&self.verdict);
+        for Finding {
+            place,
+            problem,
+            shows,
+            ..
+        } in &mut self.findings
+        {
+            for text in [place, problem, shows] {
+                *text = ops::said(text);
+            }
+        }
+        self
+    }
+}
 
 /// The form as Claude's server wants it, which then holds Claude to it.
 fn schema() -> Value {
@@ -164,7 +181,7 @@ fn schema() -> Value {
 }
 
 /// Reads the form, also with a sentence or a code fence around it.
-fn read(text: &str) -> Result<Review, String> {
+pub(crate) fn read(text: &str) -> Result<Review, String> {
     let form = text
         .find('{')
         .zip(text.rfind('}'))
@@ -201,6 +218,14 @@ pub(crate) struct Work<'a> {
     pub names: &'a [String],
 }
 
+/// Who reads it: what they are asked, how they answer, and how much of it, in
+/// bytes, they can take.
+pub(crate) struct Reader {
+    pub asked: &'static str,
+    pub answer: &'static str,
+    pub most: usize,
+}
+
 /// What goes out, and the changed files that are not all in it.
 pub(crate) struct Pages {
     pub text: String,
@@ -218,9 +243,11 @@ fn is_lock(path: &str) -> bool {
 impl Work<'_> {
     /// ⚠ The patch goes first and whole files after it: if the room ends, it is
     /// the patch that has to be there.
-    pub(crate) fn pages(&self) -> Pages {
-        let mut text = String::from(ASKED);
+    pub(crate) fn pages(&self, reader: &Reader) -> Pages {
+        let most = reader.most;
+        let mut text = String::from(reader.asked);
         let mut pages = (Vec::new(), Vec::new());
+        let mut new = Vec::new();
         let _ = write!(text, "\n## What was ordered\n\n{}\n", self.order.trim());
         if let [_, _, ..] = self.tasks {
             text.push_str("\n## The tasks that were made of it\n");
@@ -239,12 +266,15 @@ impl Work<'_> {
         for (path, part) in by_file(self.patch) {
             if is_lock(path) {
                 let _ = writeln!(text, "{path}: changed, and left out here\n");
-            } else if text.len() + part.len() > MOST {
+            } else if text.len() + part.len() > most {
                 let _ = writeln!(text, "{path}: changed, and too long to be here\n");
                 pages.1.push(path.to_owned());
             } else {
                 text.push_str(part);
                 pages.0.push(path.to_owned());
+                if part.lines().any(|line| line.starts_with("new file mode ")) {
+                    new.push(path);
+                }
             }
         }
         text.push_str("\n## The changed files as they are now\n");
@@ -252,7 +282,9 @@ impl Work<'_> {
             if !pages.0.contains(path) {
                 continue;
             }
-            if now.len() > LONG_FILE || text.len() + now.len() > MOST {
+            if new.contains(&path.as_str()) {
+                let _ = write!(text, "\n{path} is new, so all of it stands above.\n");
+            } else if now.len() > LONG_FILE || text.len() + now.len() > most {
                 let _ = write!(text, "\n{path} is too long to be here as a whole.\n");
             } else {
                 let _ = write!(
@@ -269,7 +301,7 @@ impl Work<'_> {
             }
             let _ = writeln!(text, "{name}");
         }
-        let _ = writeln!(text, "{ANSWER}{FORM}");
+        text.push_str(reader.answer);
         Pages {
             text,
             files: pages.0,
@@ -295,6 +327,13 @@ fn by_file(patch: &str) -> impl Iterator<Item = (&str, &str)> {
         (name.trim_end_matches('"'), part)
     })
 }
+
+/// The ones outside. They get more than a local model could hold.
+pub(crate) const OUTSIDE: Reader = Reader {
+    asked: ASKED,
+    answer: ANSWER,
+    most: MOST,
+};
 
 const ASKED: &str = "\
 You read a change that somebody else wrote, before the owner of the project takes \
@@ -322,6 +361,8 @@ One JSON object and nothing around it. Write for somebody who does not program \
 every day: short sentences, plain words. In `shows`, name the input or the steps, \
 and what goes wrong then. If nothing is wrong, `findings` is [].
 
+{\"verdict\": \"one or two sentences\", \"findings\": [{\"place\": \"file:line\", \"serious\": true, \
+\"problem\": \"what is wrong\", \"shows\": \"what somebody does, and what goes wrong then\"}]}
 ";
 
 /// What the crew is told when the work goes back.
@@ -390,7 +431,7 @@ diff --git a/package-lock.json b/package-lock.json
             ("src/a.js".to_owned(), "the whole file".to_owned()),
             ("package-lock.json".to_owned(), "the whole lock".to_owned()),
         ];
-        let pages = work(PATCH, &files).pages();
+        let pages = work(PATCH, &files).pages(&OUTSIDE);
         assert!(pages.text.contains("Say hello."));
         assert!(pages.text.contains("+diff --git a/x b/x"));
         assert!(pages.text.contains("the whole file"));
@@ -400,9 +441,18 @@ diff --git a/package-lock.json b/package-lock.json
     }
 
     #[test]
+    fn a_new_file_is_there_once() {
+        let patch = "diff --git a/n.js b/n.js\nnew file mode 100644\n+all of it\n";
+        let files = [("n.js".to_owned(), "all of it\n".to_owned())];
+        let text = work(patch, &files).pages(&OUTSIDE).text;
+        assert_eq!(text.matches("all of it").count(), 2, "{text}");
+        assert!(text.contains("n.js is new, so all of it stands above"));
+    }
+
+    #[test]
     fn what_is_too_long_is_left_out_and_named() {
         let huge = format!("diff --git a/b.js b/b.js\n+{}\n", "x".repeat(MOST));
-        let pages = work(&format!("{huge}{PATCH}"), &[]).pages();
+        let pages = work(&format!("{huge}{PATCH}"), &[]).pages(&OUTSIDE);
         assert_eq!(pages.left_out, ["b.js"]);
         assert_eq!(pages.files, ["src/a.js"]);
         assert!(pages.text.len() < MOST);
@@ -424,10 +474,11 @@ diff --git a/package-lock.json b/package-lock.json
 
     #[test]
     fn the_form_in_words_and_the_one_for_the_server_are_the_same() {
-        let review = read(FORM).expect("the example is in the form");
+        let review = read(ANSWER).expect("the example is in the form");
         assert_eq!(review.findings.len(), 1);
         let needs = &schema()["properties"]["findings"]["items"]["required"];
-        let shown: Value = serde_json::from_str(FORM).expect("json");
+        let form = ANSWER.find('{').expect("the form");
+        let shown: Value = serde_json::from_str(&ANSWER[form..]).expect("json");
         for name in needs.as_array().expect("a list") {
             let name = name.as_str().expect("a name");
             assert!(shown["findings"][0].get(name).is_some(), "{name}");

@@ -29,6 +29,7 @@ use crate::lmstudio::Server;
 use crate::lock::FleetLock;
 use crate::reviewer::{self, Setting};
 use crate::reviews::Reviews;
+use crate::whole::Wholes;
 use crate::{AppError, Invocation, checks, cli, land, models, operator, ops};
 
 /// As many bytes as an order may have: about ten pages.
@@ -48,6 +49,7 @@ pub(crate) struct Inner {
     questions: Arc<Questions>,
     pub(crate) live: Arc<Live>,
     pub(crate) reviews: Reviews,
+    pub(crate) wholes: Wholes,
     /// Opened once, before any run, like every other console's.
     desk: Mutex<FleetDesk>,
     pub(crate) now: Mutex<Now>,
@@ -107,6 +109,7 @@ impl Runner {
             planning: Mutex::default(),
             live,
             reviews: Reviews::default(),
+            wholes: Wholes::default(),
             now: Mutex::default(),
             orders: Mutex::default(),
             chosen: AtomicBool::new(false),
@@ -138,6 +141,7 @@ impl Runner {
             now.rests &= talk;
             now.only_talks &= talk;
             now.again = true;
+            inner.wholes.step_aside();
             return Ok(());
         }
         let lock = inner.free(&now)?;
@@ -625,6 +629,12 @@ impl Runner {
 impl Crew for Runner {
     fn order(&self, order: Order) -> Result<(), String> {
         let _one = locked(&self.0.orders);
+        let decides = match order {
+            Order::Accept { task, .. } | Order::Discard { task } | Order::Stop { task } => {
+                Some(task)
+            }
+            _ => None,
+        };
         match order {
             Order::Start => self.start(),
             Order::Pause { task } => self.steer(task, Control::Pause),
@@ -648,6 +658,7 @@ impl Crew for Runner {
             Order::Whole { mission } => self.whole(mission),
             Order::Drop { mission } => self.drop_order(mission),
             Order::Review { task } => self.0.review(TaskId::at(Seq::new(task)), true),
+            Order::Skip { mission } if self.0.wholes.skip(mission) => Ok(()),
             Order::Skip { mission } => self.0.reviews.skip(mission),
             Order::Reviewer { setting } => serde_json::from_value::<Setting>(setting)
                 .map_err(|e| AppError::Refused(format!("Not a reviewer: {e}.")))
@@ -661,7 +672,11 @@ impl Crew for Runner {
                 .map_err(|e| AppError::Refused(format!("Not a setting: {e}.")))
                 .and_then(|settings| models::set(&self.0.server(), &model, settings)),
         }
-        .map_err(|e| in_words(&e))
+        .map_err(|e| in_words(&e))?;
+        if let Some(task) = decides {
+            self.0.wholes.decided(task);
+        }
+        Ok(())
     }
 
     fn result(&self, task: i64) -> Result<serde_json::Value, String> {
@@ -716,11 +731,21 @@ impl Inner {
             permit: Some(Arc::clone(&self.questions) as _),
             landed: Some({
                 let inner = Arc::clone(self);
-                Arc::new(move |task| inner.has_landed(task))
+                Arc::new(move |task| {
+                    inner.wholes.landed(task);
+                    inner.has_landed(task);
+                })
             }),
         };
-        let sortie = fleet::fly(&ground, &args, ready, edge)?;
-        fleet::report(&sortie, &mut out)
+        let sortie = fleet::fly(&ground, &args, &mut ready, edge)?;
+        fleet::report(&sortie, &mut out)?;
+        self.read_wholes(&ground, &args, &mut ready)
+    }
+
+    /// Whether the operator wants something else, or nothing at all.
+    pub(crate) fn is_wanted_elsewhere(&self) -> bool {
+        let now = locked(&self.now);
+        now.again || now.rests
     }
 
     /// Plan every order that waits for the CTO.

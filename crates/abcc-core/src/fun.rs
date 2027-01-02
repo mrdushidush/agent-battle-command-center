@@ -532,6 +532,8 @@ pub const fn in_flight(event: &Event) -> bool {
         | Event::ReviewMade { .. }
         | Event::ReviewFailed { .. }
         | Event::SentBack { .. }
+        | Event::WholeAsked { .. }
+        | Event::WholeRead { .. }
         | Event::TaskTransitioned { .. }
         | Event::CommandRefused { .. }
         | Event::OperatorAnswered { .. }

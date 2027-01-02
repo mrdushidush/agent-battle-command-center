@@ -64,6 +64,7 @@ pub mod serve;
 pub mod starter;
 pub mod takeover;
 pub mod weights;
+mod whole;
 
 pub use cli::{Command, Invocation};
 pub use home::Home;

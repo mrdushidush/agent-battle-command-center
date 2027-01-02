@@ -42,11 +42,16 @@ export const talkedAbout = (tasks: readonly TaskView[]): TaskView | undefined =>
   return all.reduce<TaskView | undefined>((last, t) => (last && last.talk!.turn > t.talk!.turn ? last : t), undefined);
 };
 
+/** The task whose whole order QA reads right now */
+export const readWhole = (tasks: readonly TaskView[], status: Status): TaskView | undefined => (status.running ? tasks.findLast((t) => t.whole?.state === 'reading') : undefined);
+
 interface Now {
   running: TaskView | undefined;
   planning: OrderView | undefined;
   /** The stuck task that somebody talks about with the CTO */
   talk?: TaskView | undefined;
+  /** The last task of an order that QA reads as a whole */
+  whole?: TaskView | undefined;
   /** An order that waits for an answer */
   open: OrderView | undefined;
   /** How the task ended that has just ended, in one word */
@@ -61,7 +66,7 @@ interface Now {
 }
 
 /** What happens right now, in one line */
-export function saying({ running, planning, talk, open, ended, left, held, status, loading }: Now): Saying {
+export function saying({ running, planning, talk, whole, open, ended, left, held, status, loading }: Now): Saying {
   if (running?.asks) return { who: null, text: 'A command waits for your answer', tone: 'ask', since: null };
   if (running) {
     const [who, does] = WORK[running.phase ?? 'localize'] ?? WORK.localize;
@@ -70,6 +75,7 @@ export function saying({ running, planning, talk, open, ended, left, held, statu
   if (planning) return { who: 'cto', text: 'makes a plan', tone: 'busy', since: null };
   if (talk?.talk?.state === 'thinking' && status.running) return { who: 'cto', text: 'finds out what went wrong', tone: 'busy', since: null };
   if (ended) return { who: null, text: ended, tone: 'busy', since: null };
+  if (whole) return { who: 'qa', text: 'reads the whole order', tone: 'busy', since: null };
   if (loading) return { who: null, text: `Loading ${loading}…`, tone: 'busy', since: null };
   if (status.running) return { who: null, text: 'Getting the model ready…', tone: 'busy', since: null };
   const reader = status.reviewing[0]?.by;

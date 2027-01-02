@@ -66,7 +66,7 @@ pub fn sortie(
     let ground = ops::ground(invocation)?;
     let _lock = FleetLock::take(&ground.home, args.base_url.as_deref())?;
     let args = &models::for_a_terminal(args, out)?;
-    let ready = prepare(&ground, args, out)?;
+    let mut ready = prepare(&ground, args, out)?;
 
     let edge = Edge::default();
     // Opened here for `run`'s reason: opening a `Store` rebuilds the projection,
@@ -96,7 +96,7 @@ pub fn sortie(
     // does not end. `main` returning is what stops it.
     thread::spawn(move || desk.serve(std::io::stderr()));
 
-    report(&fly(&ground, args, ready, edge)?, out)
+    report(&fly(&ground, args, &mut ready, edge)?, out)
 }
 
 /// What a console gives a sortie: where to publish the task it is on, the flag
@@ -164,7 +164,8 @@ fn limits(args: &cli::Run, evict_window: Option<usize>) -> Limits {
     }
 }
 
-/// Give the CTO something to do. Whatever it proposes waits for the operator's yes.
+/// Give the CTO something to do, or QA something to read that is no task. Whatever
+/// comes of it waits for the operator.
 pub(crate) fn cto(
     ground: &ops::Ground,
     args: &cli::Run,
@@ -188,17 +189,17 @@ pub(crate) fn cto(
 pub(crate) fn fly(
     ground: &ops::Ground,
     args: &cli::Run,
-    ready: Ready,
+    ready: &mut Ready,
     edge: Edge,
 ) -> Result<Sortie, AppError> {
-    let Ready { mut store, model } = ready;
+    let Ready { store, model } = ready;
     let provider = provider(args, edge.live)?;
 
     let mut fleet = Fleet::new(
-        &mut store,
+        store,
         &ground.repo,
         provider.as_ref(),
-        model.model,
+        model.model.clone(),
         ground.home.worktrees(),
     )
     .limits(limits(args, model.evict_window))

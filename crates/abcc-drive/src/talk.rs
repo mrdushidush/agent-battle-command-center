@@ -113,11 +113,12 @@ impl Planner<'_> {
         let mut event = None;
         for thinking in [Some(Thinking::Off), usual] {
             let text = answering(&so_far, talk, &found);
-            let next = match self.fill_in(ANSWER, attempt, text, thinking, control)? {
-                PhaseEnded::Stopped { .. } => return Ok(()),
-                PhaseEnded::Unmeasured { why, .. } => Err(why.to_string()),
-                PhaseEnded::Answered { text, .. } => read(&text),
-            };
+            let next =
+                match self.fill_in(Head::Engineering, ANSWER, attempt, text, thinking, control)? {
+                    PhaseEnded::Stopped { .. } => return Ok(()),
+                    PhaseEnded::Unmeasured { why, .. } => Err(why.to_string()),
+                    PhaseEnded::Answered { text, .. } => read(&text),
+                };
             let failed = next.is_err();
             event = Some(match next {
                 Ok((text, proposal)) => Event::TalkAnswered {

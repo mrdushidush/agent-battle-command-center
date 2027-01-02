@@ -6,7 +6,7 @@ import { useCampaign } from '../log/store';
 import { type DiffLine, type FileDiff, type Result, readPatch } from '../log/result';
 import { Button, useOrder } from './Button';
 import { Panel } from './Order';
-import { Review } from './Reviewer';
+import { Review, Whole } from './Reviewer';
 import { Words } from './Words';
 
 const LOOK: Record<DiffLine['sign'], string> = {
@@ -207,6 +207,7 @@ export function ResultPanel({ task, hint, reviewer, onClose, onNext }: { task: T
 
   const parts = typeof result === 'object' && result && result.parts.length > 1 ? result.parts : [];
   const names = new Map(tasks.map((t) => [t.id, t.title]));
+  const decidable = isReady(task) && typeof result === 'object' && !result?.built_on && toCome(tasks, task.id).length === 0;
   return (
     <Panel
       label="Result"
@@ -228,7 +229,8 @@ export function ResultPanel({ task, hint, reviewer, onClose, onNext }: { task: T
             </ol>
           )}
           <Checks checks={result.checks} />
-          <Review task={task} attempt={result.attempt} status={status} name={reviewer} open={isReady(task) && !result.built_on && toCome(tasks, task.id).length === 0} />
+          <Whole task={task} status={status} open={decidable} onSent={onClose} />
+          <Review task={task} attempt={result.attempt} status={status} name={reviewer} open={decidable} />
         </div>
       )}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">

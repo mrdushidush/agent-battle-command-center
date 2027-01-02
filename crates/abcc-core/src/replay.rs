@@ -1138,6 +1138,8 @@ const fn attempt_of(event: &Event) -> Option<AttemptId> {
         | Event::ReviewAsked { attempt, .. }
         | Event::ReviewMade { attempt, .. }
         | Event::ReviewFailed { attempt, .. }
+        | Event::WholeAsked { attempt, .. }
+        | Event::WholeRead { attempt, .. }
         | Event::ChangeLanded { attempt, .. } => Some(*attempt),
         Event::RunStarted { .. }
         | Event::ModeDowngraded { .. }

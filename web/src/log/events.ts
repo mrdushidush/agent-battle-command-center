@@ -63,6 +63,8 @@ export type Event =
   | { kind: 'review_asked'; mission: number; task: number; attempt: number; by: string; files: string[]; left_out?: string[]; bytes: number }
   | { kind: 'review_made'; mission: number; task: number; attempt: number; by: string; verdict: string; findings: Finding[]; spent: Spent }
   | { kind: 'review_failed'; mission: number; task: number; attempt: number; by: string; why: string }
+  | { kind: 'whole_asked'; mission: number; task: number; attempt: number }
+  | { kind: 'whole_read'; mission: number; task: number; attempt: number; verdict: string; findings: Finding[]; why?: string }
   | { kind: 'sent_back'; task: number; by: string; points: string }
   | { kind: 'task_transitioned'; task: number; from?: { state: string }; to: TaskState }
   | { kind: 'attempt_started'; task: number; cause?: { cause: string; of?: number } }

@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import type { TaskView } from '../log/campaign';
-import type { Status, Who } from '../log/events';
-import { countText, spentText } from '../log/feed';
+import type { Finding, Status, Who } from '../log/events';
+import { countText, pointsOf, spentText } from '../log/feed';
 import { askReviewers } from '../log/follow';
 import { type Reviewers, missing } from '../log/reviewer';
 import { Button, useOrder } from './Button';
@@ -81,6 +81,72 @@ export function ReviewerPanel({ reviewers, onDone }: { reviewers: Reviewers | st
   );
 }
 
+function Findings({ findings, open }: { findings: readonly Finding[]; open: boolean }) {
+  if (findings.length === 0) return null;
+  return (
+    <details open={open}>
+      <summary className="cursor-pointer text-gray-300 hover:text-gray-100">What it found: {countText(findings)}</summary>
+      <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto font-sans leading-snug">
+        {findings.map((f, i) => (
+          <li key={i} className={`border-l-2 pl-2 ${f.serious ? 'border-rose-400' : 'border-white/20'}`}>
+            <p className="text-gray-100">
+              {f.serious && <span className="text-rose-300">Serious: </span>}
+              {f.problem} {f.place && <code className="font-mono text-gray-400">{f.place}</code>}
+            </p>
+            {f.shows && <p className="text-gray-400">{f.shows}</p>}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** What QA said of all tasks of the order together. `open`: the operator can still decide on it. */
+export function Whole({ task, status, open, onSent }: { task: TaskView; status: Status; open: boolean; onSent: () => void }) {
+  const { busy, trouble, press } = useOrder();
+  const { whole } = task;
+  // it broke off with the program, and nobody reads any more
+  if (!whole || (whole.state === 'reading' && !status.running)) return null;
+  const wrong = trouble && (
+    <p role="alert" className="text-rose-300">
+      {trouble}
+    </p>
+  );
+  if (whole.state === 'reading') {
+    return (
+      <section aria-label="The whole order" className="flex flex-wrap items-center gap-3">
+        <p className="flex items-center gap-2 text-sky-200">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-300 motion-reduce:animate-none" />
+          QA reads the whole order. You don&apos;t have to wait for it.
+        </p>
+        <Button disabled={busy} onClick={() => void press({ order: 'skip', mission: task.mission })}>
+          Skip it
+        </Button>
+        {wrong}
+      </section>
+    );
+  }
+  if (whole.state === 'failed') return <p className="text-gray-400">QA has no report on the whole order: {whole.why}</p>;
+  return (
+    <section aria-label="The whole order" className="space-y-2">
+      <p className="font-sans text-sm leading-snug text-gray-100">
+        <span className="text-sky-200">QA on the whole order: </span>
+        {whole.verdict}
+      </p>
+      <Findings findings={whole.findings} open />
+      {open && whole.findings.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button disabled={busy} onClick={() => void press({ order: 'redirect', task: task.id, prompt: pointsOf(whole.findings) }).then((done) => done && onSent())}>
+            Send it back with this
+          </Button>
+          <span className="text-gray-400">QA can be wrong. The checks decided already, and now it is up to you.</span>
+        </div>
+      )}
+      {wrong}
+    </section>
+  );
+}
+
 /** What the reviewer said of a result, or a way to ask for it. `attempt`: the try whose work is on the screen. */
 export function Review({ task, attempt, status, name, open }: { task: TaskView; attempt: number; status: Status; name: string | null; open: boolean }) {
   const { busy, trouble, press } = useOrder();
@@ -131,22 +197,7 @@ export function Review({ task, attempt, status, name, open }: { task: TaskView; 
         <span className="shrink-0 text-gray-400">{review.spent && spentText(review.spent)}</span>
       </div>
       {older && <p className="text-amber-200">{review.sentBack ? 'The crew got this back and worked on it. The change below is from after that, and nobody has reviewed it again.' : 'This was about the work before the last try.'}</p>}
-      {review.findings.length > 0 && (
-        <details open={!older}>
-          <summary className="cursor-pointer text-gray-300 hover:text-gray-100">What it found: {countText(review.findings)}</summary>
-          <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto font-sans leading-snug">
-            {review.findings.map((f, i) => (
-              <li key={i} className={`border-l-2 pl-2 ${f.serious ? 'border-rose-400' : 'border-white/20'}`}>
-                <p className="text-gray-100">
-                  {f.serious && <span className="text-rose-300">Serious: </span>}
-                  {f.problem} {f.place && <code className="font-mono text-gray-400">{f.place}</code>}
-                </p>
-                {f.shows && <p className="text-gray-400">{f.shows}</p>}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <Findings findings={review.findings} open={!older} />
       {review.leftOut.length > 0 && <p className="text-gray-400">Too long to send whole, so it only saw the change of {review.leftOut.join(', ')}.</p>}
       {older && ask}
       {wrong}
