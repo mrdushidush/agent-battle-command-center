@@ -1160,6 +1160,10 @@ const fn attempt_of(event: &Event) -> Option<AttemptId> {
         | Event::WorktreeOpened { .. }
         | Event::WorktreeClosed { .. }
         | Event::OperatorAnswered { .. }
+        | Event::TalkSaid { .. }
+        | Event::TalkAnswered { .. }
+        | Event::TalkFailed { .. }
+        | Event::TalkClosed { .. }
         | Event::PermissionAsked { .. }
         | Event::PermissionAnswered { .. }
         | Event::ControlRequested { .. }

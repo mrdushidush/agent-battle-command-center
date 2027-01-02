@@ -150,7 +150,9 @@ function feed(again = false) {
   if (!live) return;
   const order = orderOnTable(tasks, orders, looked, watchedOrder());
   const ready = prepare(only ?? seedOf(order, allEvents()[0]?.at_ms ?? 0));
-  battle.planning = ready && (status.running || replaying) && orders.some((o) => o.state === 'planning' && o.id === order);
+  const atWork = ready && (status.running || replaying);
+  battle.planning = atWork && orders.some((o) => o.state === 'planning' && o.id === order);
+  battle.looking = atWork && tasks.some((t) => t.order === order && t.talk?.state === 'thinking');
   if (!ready) return;
   // not before its land is there: until then the table shows the one before, and the wall tells about that
   mission = order;

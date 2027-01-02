@@ -78,6 +78,10 @@ export type Event =
   | { kind: 'rung_recorded'; attempt: number; outcome: Rung }
   | { kind: 'checked_before'; task: number; attempt: number; outcome: Rung }
   | { kind: 'operator_prompted'; task: number; question: string }
+  | { kind: 'talk_said'; task: number; text: string }
+  | { kind: 'talk_answered'; task: number; turn: number; text: string; proposal?: string }
+  | { kind: 'talk_failed'; task: number; turn: number; why: string }
+  | { kind: 'talk_closed'; task: number }
   | { kind: 'permission_asked'; task: number; command: string }
   | { kind: 'permission_answered'; task: number; asked: number; allowed: boolean }
   | { kind: 'control_requested'; task: number; control: Control }
@@ -132,6 +136,8 @@ export type Order =
   | { order: 'checks'; line: string }
   | { order: 'pause' | 'continue' | 'stop'; task: number }
   | { order: 'redirect'; task: number; prompt: string }
+  | { order: 'talk'; task: number; text: string }
+  | { order: 'agree' | 'leave'; task: number }
   | { order: 'answer'; asked: number; allowed: boolean }
   | { order: 'accept'; task: number; attempt: number; unchecked?: boolean }
   | { order: 'again' | 'discard' | 'review'; task: number }

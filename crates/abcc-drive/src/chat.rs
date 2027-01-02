@@ -98,7 +98,7 @@ impl Driver<'_> {
         deltas: &dyn Fn(&Delta),
     ) -> Result<Landed> {
         let row = self.row(task)?;
-        self.ordered = self.order_of(&row)?;
+        self.ordered = crate::order_of(self.store, &row)?;
         let onto_slot = match row.state {
             TaskState::Holding { .. } => Command::Resume { unit },
             _ => Command::Deploy { unit },

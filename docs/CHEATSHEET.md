@@ -78,6 +78,13 @@ abcc reject t42 --note "<why>"                           # drop it
 ⚠ `abcc run` alone will not restart it. A run starts from STANDING BY, and
 `take` then `release` is what puts it back there.
 
+In the war room a stuck task has three buttons. **Try again** sends the crew off
+once more, as it is. **Talk to the CTO** has the CTO read what the crew left and
+tell you in plain words what went wrong. You talk about it, and when it is clear
+what should be different, you see what the crew will be told. It goes on when you
+press *Yes, go on with this*, and not before. If you know better already, write it
+there and press *Tell the crew directly*. **Remove** takes the task off the board.
+
 ## Landing
 
 `abcc land t42` applies the diff to your branch and commits it. It refuses if

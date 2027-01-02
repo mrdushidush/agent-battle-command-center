@@ -605,6 +605,34 @@ pub enum Event {
         asked: Seq,
         allowed: bool,
     },
+
+    // -- the talk about a stuck task ---------------------------------------
+    // See [`crate::talk`]. `turn` is the number of the `TalkSaid` that it is an
+    // answer to, and the CTO's model calls are filed under an attempt with it.
+    /// The operator says something to the CTO. Empty: what went wrong?
+    TalkSaid {
+        task: TaskId,
+        text: String,
+    },
+    TalkAnswered {
+        task: TaskId,
+        turn: Seq,
+        text: String,
+        /// What the crew would be told. Empty as long as that is not clear. It is
+        /// a proposal, and nothing happens before the operator agrees to it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        proposal: String,
+    },
+    TalkFailed {
+        task: TaskId,
+        turn: Seq,
+        why: String,
+    },
+    /// The operator left it, and the task is as stuck as before.
+    TalkClosed {
+        task: TaskId,
+    },
+
     /// A control verb arriving from the console. It is written here first and the
     /// in-memory poke is a latency optimisation, never the truth (ADR-0006).
     ControlRequested {
@@ -918,6 +946,10 @@ impl Event {
             | Event::OperatorAnswered { task, .. }
             | Event::PermissionAsked { task, .. }
             | Event::PermissionAnswered { task, .. }
+            | Event::TalkSaid { task, .. }
+            | Event::TalkAnswered { task, .. }
+            | Event::TalkFailed { task, .. }
+            | Event::TalkClosed { task }
             | Event::ControlRequested { task, .. }
             | Event::ControlApplied { task, .. }
             | Event::ReviewAsked { task, .. }
@@ -1003,6 +1035,10 @@ impl Event {
             Event::OperatorSaid { .. } => "operator_said",
             Event::PermissionAsked { .. } => "permission_asked",
             Event::PermissionAnswered { .. } => "permission_answered",
+            Event::TalkSaid { .. } => "talk_said",
+            Event::TalkAnswered { .. } => "talk_answered",
+            Event::TalkFailed { .. } => "talk_failed",
+            Event::TalkClosed { .. } => "talk_closed",
             Event::ControlRequested { .. } => "control_requested",
             Event::ControlApplied { .. } => "control_applied",
             Event::LivenessMark { .. } => "liveness_mark",

@@ -1,0 +1,256 @@
+//! The CTO about a stuck task: it reads the work that was left and proposes what
+//! the crew should be told, and nothing else.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use abcc_core::attempt::{AttemptOutcome, Cause};
+use abcc_core::event::{Control, Event};
+use abcc_core::outcome::{Measurement, Outcome};
+use abcc_core::redact::Secrets;
+use abcc_core::seq::{AttemptId, MissionId, Seq, TaskId, UnitId};
+use abcc_core::talk::{Standing, Talk, talks};
+use abcc_drive::plan::Planner;
+use abcc_engine::control::ControlPoint;
+use abcc_engine::provider::Role;
+use abcc_engine::scripted::{Script, Scripted, Seen};
+use abcc_engine::turn::Limits;
+use abcc_store::Store;
+use abcc_vcs::Repo;
+
+const PROPOSES: &str = r#"{"notes": "", "to_the_operator": "It gives one and not two.",
+    "the_crew_should": ["Make  one() give 2.", " "], "must_hold": ["one() is even."], "examples": ["one() gives 2"]}"#;
+const ASKS: &str = r#"{"notes": "", "to_the_operator": "Two or three?",
+    "the_crew_should": [], "must_hold": ["It is a number."], "examples": []}"#;
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = Command::new("git").current_dir(cwd).args(args).output();
+    assert!(out.expect("git").status.success(), "git {args:?}");
+}
+
+struct Desk {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    worktrees: PathBuf,
+    store: Store,
+    task: TaskId,
+}
+
+/// A task that the crew left with a change that does not pass.
+fn desk() -> Desk {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("subject");
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    git(dir.path(), &["init", "-q", "-b", "main", "subject"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    git(&root, &["config", "user.name", "test"]);
+    fs::write(root.join("src/lib.rs"), "pub fn one() -> u32 { 0 }\n").expect("write");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "first"]);
+
+    let mut store = Store::in_memory().expect("store");
+    let title = "numbers".to_owned();
+    let born = store.append(Event::MissionCreated { title }).expect("log");
+    let born = store.append(Event::TaskCreated {
+        mission: MissionId::at(born.seq),
+        title: "one gives two".to_owned(),
+        prompt: "make one() give 2".to_owned(),
+    });
+    let task = TaskId::at(born.expect("log").seq);
+    let mut desk = Desk {
+        worktrees: dir.path().join("worktrees"),
+        _dir: dir,
+        root,
+        store,
+        task,
+    };
+    desk.snapshot("before");
+    let attempt = desk.log(Event::AttemptStarted {
+        task,
+        unit: UnitId(0),
+        cause: Cause::Fresh,
+        checkpoint_from: None,
+    });
+    let attempt = AttemptId::at(attempt);
+    fs::write(desk.root.join("src/lib.rs"), "pub fn one() -> u32 { 1 }\n").expect("write");
+    desk.snapshot("after");
+    git(&desk.root, &["checkout", "-q", "src/lib.rs"]);
+    desk.log(Event::RungRecorded {
+        attempt,
+        outcome: Outcome::Measured(Measurement {
+            rung: "acceptance".to_owned(),
+            sha: "0".repeat(40),
+            exit: 1,
+            counts: None,
+            detail: "left: 1, right: 2".to_owned(),
+        }),
+    });
+    desk.log(Event::AttemptEnded {
+        task,
+        attempt,
+        outcome: AttemptOutcome::Refused {
+            rung: "acceptance".to_owned(),
+            detail: "no".to_owned(),
+        },
+    });
+    desk.log(Event::ControlApplied {
+        task,
+        control: Control::Redirect {
+            prompt: "and keep it short".to_owned(),
+        },
+    });
+    desk.log(Event::OperatorPrompted {
+        task,
+        attempt,
+        question: "The tests do not pass.".to_owned(),
+    });
+    desk
+}
+
+impl Desk {
+    fn log(&mut self, event: Event) -> Seq {
+        self.store.append(event).expect("log").seq
+    }
+
+    fn snapshot(&mut self, name: &str) {
+        let git_ref = format!("refs/abcc/test/{name}");
+        let repo = Repo::open(&self.root).expect("repo");
+        let sha = repo.checkpoint(&git_ref, name).expect("checkpoint");
+        self.log(Event::CheckpointTaken {
+            task: self.task,
+            sha: sha.to_string(),
+            git_ref,
+        });
+    }
+
+    fn says(&mut self, text: &str) {
+        let (task, text) = (self.task, text.to_owned());
+        self.log(Event::TalkSaid { task, text });
+    }
+
+    fn talk(&self) -> Talk {
+        let log = self.store.read_from(Seq::ORIGIN, 1000).expect("log");
+        talks(&log).pop().expect("a talk")
+    }
+
+    fn answer(&mut self, scripts: Vec<Script>, press: Option<Control>) -> Vec<Seen> {
+        let talk = self.talk();
+        let provider = Scripted::new(scripts);
+        let repo = Repo::open(&self.root).expect("repo");
+        let (mut control, handle) = ControlPoint::new();
+        if let Some(press) = press {
+            handle.request(press).expect("a listener");
+        }
+        Planner {
+            store: &mut self.store,
+            repo: &repo,
+            provider: &provider,
+            model: "a-model".to_owned(),
+            worktrees: &self.worktrees,
+            limits: Limits::default(),
+            secrets: Secrets::default(),
+        }
+        .talk(&talk, &mut control)
+        .expect("talk");
+        provider.seen()
+    }
+}
+
+fn told(seen: &Seen) -> String {
+    let user = seen.messages.iter().filter(|m| m.role == Role::User);
+    let all: Vec<_> = user.map(|m| m.content.clone()).collect();
+    all.join("\n")
+}
+
+#[test]
+fn the_cto_reads_what_the_crew_left_and_proposes() {
+    let mut desk = desk();
+    desk.says("");
+    let seen = desk.answer(
+        vec![
+            Script::calls("1", "read_file", r#"{"path": "src/lib.rs"}"#),
+            Script::says("one() gives 1"),
+            Script::says(PROPOSES),
+        ],
+        None,
+    );
+    let first = told(&seen[0]);
+    for known in [
+        "make one() give 2",
+        "and keep it short",
+        "The tests do not pass.",
+        "left: 1, right: 2",
+        "+pub fn one() -> u32 { 1 }",
+        "The operator: What went wrong?",
+    ] {
+        assert!(first.contains(known), "{known} is not in {first}");
+    }
+    // The work of the crew, and not what is in the operator's folder.
+    let read = format!("{:?}", seen[1].messages);
+    assert!(read.contains("1: pub fn one() -> u32 { 1 }") || read.contains("{ 1 }"));
+    assert!(told(&seen[2]).contains("one() gives 1"));
+
+    let talk = desk.talk();
+    assert_eq!(talk.standing, Standing::Operator);
+    assert_eq!(talk.found, "one() gives 1");
+    assert_eq!(
+        talk.proposed(),
+        Some(
+            "What to do now:\n\n- Make one() give 2.\n\nWhat has to be true of it:\n\n\
+             - one() is even.\n\nExamples:\n\n- one() gives 2"
+        )
+    );
+    // Nothing of it is left on the disk.
+    assert_eq!(fs::read_dir(&desk.worktrees).expect("dir").count(), 0);
+}
+
+#[test]
+fn a_question_proposes_nothing_and_the_talk_goes_on() {
+    let mut desk = desk();
+    desk.says("What now?");
+    desk.answer(vec![Script::says("found it"), Script::says(ASKS)], None);
+    assert_eq!(desk.talk().standing, Standing::Operator);
+    assert_eq!(desk.talk().proposed(), None);
+
+    desk.says("Two");
+    let seen = desk.answer(vec![Script::says("same"), Script::says(PROPOSES)], None);
+    let first = told(&seen[0]);
+    let order = [
+        "The operator: What now?",
+        "You: Two or three?",
+        "The operator: Two",
+    ];
+    let places = order.map(|said| first.find(said).expect(said));
+    assert!(places.is_sorted(), "{first}");
+    assert!(first.contains("found it"));
+    assert!(desk.talk().proposed().is_some());
+}
+
+#[test]
+fn an_answer_that_is_none_is_asked_for_once_more_and_then_said() {
+    let mut desk = desk();
+    desk.says("");
+    let none = || Script::says(r#"{"to_the_operator": " "}"#);
+    desk.answer(vec![Script::says("x"), none(), Script::says(ASKS)], None);
+    assert_eq!(desk.talk().said.len(), 2);
+
+    desk.says("");
+    desk.answer(vec![Script::says("x"), none(), none()], None);
+    let said = format!("{:?}", desk.talk().said);
+    assert!(said.contains("The answer was empty."), "{said}");
+    assert_eq!(desk.talk().standing, Standing::Operator);
+
+    desk.says("");
+    let seen = desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
+    assert!(told(&seen[0]).contains("The operator: Please try that again."));
+}
+
+#[test]
+fn stopped_it_says_nothing() {
+    let mut desk = desk();
+    desk.says("");
+    desk.answer(vec![Script::says("x")], Some(Control::Kill));
+    assert_eq!(desk.talk().standing, Standing::Cto);
+    assert_eq!(desk.talk().said.len(), 1);
+}

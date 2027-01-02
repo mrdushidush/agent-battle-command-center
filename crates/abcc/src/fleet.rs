@@ -35,8 +35,9 @@ use abcc_core::event::Event;
 use abcc_core::run::Mode;
 use abcc_core::seq::TaskId;
 use abcc_core::task::TaskState;
+use abcc_drive::DriveError;
 use abcc_drive::plan::Planner;
-use abcc_engine::control::{ControlPoint, InFlight};
+use abcc_engine::control::InFlight;
 use abcc_engine::openai::OpenAiCompat;
 use abcc_engine::permit::Permit;
 use abcc_engine::provider::Provider;
@@ -163,17 +164,16 @@ fn limits(args: &cli::Run, evict_window: Option<usize>) -> Limits {
     }
 }
 
-/// Have the CTO make tasks of an order. They wait for the operator's yes.
-pub(crate) fn plan(
+/// Give the CTO something to do. Whatever it proposes waits for the operator's yes.
+pub(crate) fn cto(
     ground: &ops::Ground,
     args: &cli::Run,
     ready: &mut Ready,
     live: Arc<Live>,
-    order: &abcc_core::order::Order,
-    control: &mut ControlPoint,
+    work: impl FnOnce(&mut Planner<'_>) -> Result<(), DriveError>,
 ) -> Result<(), AppError> {
     let provider = provider(args, Some(live))?;
-    Planner {
+    let mut cto = Planner {
         store: &mut ready.store,
         repo: &ground.repo,
         provider: provider.as_ref(),
@@ -181,9 +181,8 @@ pub(crate) fn plan(
         worktrees: &ground.home.worktrees(),
         limits: limits(args, ready.model.evict_window),
         secrets: ops::secrets(),
-    }
-    .plan(order, control)?;
-    Ok(())
+    };
+    Ok(work(&mut cto)?)
 }
 
 pub(crate) fn fly(

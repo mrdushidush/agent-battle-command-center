@@ -118,7 +118,7 @@ function Tasks({ tasks, ready, onLook, onResult, onAll }: Waiting & { onAll: () 
             <span className="min-w-0 flex-1 truncate" title={t.title}>
               {t.title}
             </span>
-            <span className="max-w-[45%] shrink-0 truncate text-amber-200">{stuckWords(t)}</span>
+            <span className="max-w-[45%] shrink-0 truncate text-amber-200">{t.talk?.state === 'answered' ? 'The CTO has answered you.' : stuckWords(t)}</span>
           </Row>
         ))}
         {newest.slice(0, MOST - open.length).map((t, i) => (

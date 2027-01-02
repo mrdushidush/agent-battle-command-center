@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isReady, isRunning, latest, results } from './log/campaign';
 import { isLoaded } from './log/models';
-import { STAY, justEnded, leftStanding, saying, waitsForAnswer } from './log/moment';
+import { STAY, justEnded, leftStanding, saying, talkedAbout, waitsForAnswer } from './log/moment';
 import { reviewerName } from './log/reviewer';
 import { connect, feedOf, useCampaign } from './log/store';
 import { BarButton, Drop, Now } from './ui/Bar';
@@ -17,6 +17,7 @@ import { ReviewerPanel, useReviewers } from './ui/Reviewer';
 import { StatisticsPanel } from './ui/Statistics';
 import { TaskList } from './ui/TaskList';
 import { Sounds, useVolumes } from './ui/Sounds';
+import { TalkPanel } from './ui/Talk';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
 import { WarRoom } from './war/WarRoom';
@@ -50,6 +51,8 @@ export function App() {
   /** Writing an order, or the order that is open. `after`: the one that was just given has no number yet, only a higher one than this. */
   const [ordering, setOrdering] = useState<'new' | number | { after: number } | null>(null);
   const [counting, setCounting] = useState(false);
+  /** The stuck task that the operator and the CTO talk about */
+  const [talking, setTalking] = useState<number | null>(null);
   /** The box for a new order is one line at the bottom, and the land is free */
   const [folded, setFolded] = useState(false);
   /** The task that was at work last, until somebody closes it */
@@ -81,6 +84,8 @@ export function App() {
   );
   const planning = status.running || replaying ? orders.find((o) => o.state === 'planning') : undefined;
   const open = waitsForAnswer(orders);
+  /** A talk that is not over, also when its panel is closed */
+  const discussed = talkedAbout(tasks);
   useEffect(() => {
     if (replaying) document.title = 'Replay · ABCC';
     else document.title = running?.asks ? '(!) A command waits · ABCC' : running ? `${running.title} · ABCC` : needsYou ? `(${needsYou}) ABCC` : 'ABCC';
@@ -98,6 +103,12 @@ export function App() {
     if (reading !== null && !read) setReading(null);
   }, [reading, read]);
 
+  // the crew goes on with it, or it was removed
+  const talk = tasks.find((t) => t.id === talking && t.state === 'awaiting_orders');
+  useEffect(() => {
+    if (talking !== null && !talk) setTalking(null);
+  }, [talking, talk]);
+
   const look = (id: number | null) => {
     setSelected(id);
     lookAt(id);
@@ -107,6 +118,7 @@ export function App() {
     setReading(null);
     setOrdering(null);
     setCounting(false);
+    setTalking(null);
     setHanging(null);
   };
   const openResult = (id: number) => {
@@ -114,6 +126,11 @@ export function App() {
     close();
     setReading(id);
     hints.done('battle');
+  };
+  const talkAbout = (id: number) => {
+    look(id);
+    close();
+    setTalking(id);
   };
   const turnTo = (id: 'new' | number) => {
     close();
@@ -132,7 +149,7 @@ export function App() {
   const asked = running?.asks && status.running && !replaying ? running : undefined;
   // while the CTO plans there is something to watch, and nothing to decide
   const beside = !replaying && !running && status.running && order?.state === 'planning' ? order : undefined;
-  const large = !replaying && (read ?? (beside ? null : order) ?? (counting ? 'statistics' : null));
+  const large = !replaying && (read ?? (beside ? null : order) ?? talk ?? (counting ? 'statistics' : null));
   // the base has just fallen: nobody should have to look away from that
   const [, again] = useState(0);
   const ended = running || replaying ? undefined : justEnded(tasks, Date.now());
@@ -207,14 +224,15 @@ export function App() {
           </p>
         ) : live ? (
           <Now
-            of={saying({ running, planning, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, left, held: !!held, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
+            of={saying({ running, planning, talk: discussed, open, ended: ended ? word(ended.state === 'failed' ? 'lost' : 'won') : null, left, held: !!held, status, loading: status.loading && (model?.text.replace(/^Loading |…$/g, '') ?? status.loading) })}
             onLook={
-              running || planning || open
+              running || planning || open || discussed
                 ? () => {
                     const about = planning ?? open;
                     close();
                     if (running) look(running.id);
                     else if (about) turnTo(about.id);
+                    else if (discussed) talkAbout(discussed.id);
                   }
                 : undefined
             }
@@ -314,6 +332,7 @@ export function App() {
               other={running && running.id !== shown.id ? running : undefined}
               onOther={() => running && look(running.id)}
               onResult={() => openResult(shown.id)}
+              onTalk={() => talkAbout(shown.id)}
               onClose={(selected !== null || shown === left) && !replaying ? () => (setLast(null), look(running?.id ?? null)) : undefined}
             />
           )}
@@ -345,6 +364,7 @@ export function App() {
       {asked && <Question key={asked.asks?.seq} task={asked} mine hint={hints.hint('question')} />}
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
       {!asked && order && !beside && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
+      {!asked && talk && !replaying && <TalkPanel key={talk.id} task={talk} onClose={() => setTalking(null)} onGone={() => setTalking(null)} />}
       {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => openResult(nextReady.id))} />}
       {replaying && <ReplayBar sounds={sounds} />}
     </main>

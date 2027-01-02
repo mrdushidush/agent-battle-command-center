@@ -141,6 +141,16 @@ describe('what is played', () => {
     expect(band.src).toBe('/music/storm.mp3');
   });
 
+  it('does not begin to play again for a fight that ended while nobody was at the page', async () => {
+    const { players, sound } = await loud();
+    sound.band(true);
+    sound.rest();
+    sound.band(false); // and the clock of the sound stood still all the time
+    expect(players[0].paused).toBe(true);
+    sound.band(true);
+    expect(players[0].paused).toBe(false);
+  });
+
   it('stops the music at once when it is switched off or nobody is at the page, and lets its slider be heard', async () => {
     const { clock, players, sound } = await loud();
     sound.band(true);

@@ -4,6 +4,7 @@
  */
 import type { AttemptOutcome, AttemptPhase, Control, Event, Finding, Logged, Planned, Question, Spent, TaskState } from './events';
 import { type Line, tell } from './feed';
+import { stepOf } from './step';
 import { cutShort } from './stuck';
 
 export interface Check {
@@ -28,6 +29,18 @@ export interface ReviewView {
   leftOut: readonly string[];
   /** The crew got the work back with this */
   sentBack: boolean;
+}
+
+/** What the operator and the CTO say about a task that is stuck. The Rust side is `crates/abcc-core/src/talk.rs`. */
+export interface TalkView {
+  /** What the operator said last, by the number of its event */
+  turn: number;
+  state: 'waiting' | 'thinking' | 'answered' | 'failed';
+  said: readonly { who: 'you' | 'cto'; text: string }[];
+  /** What the crew would be told. Empty as long as that is not clear. */
+  proposal: string;
+  /** Why there is no answer */
+  trouble: string;
 }
 
 export interface TaskView {
@@ -55,6 +68,10 @@ export interface TaskView {
   /** What its tests came to */
   tests: { run: number; failed: number } | null;
   question: string;
+  /** As long as the task is stuck and somebody talks about it */
+  talk: TalkView | null;
+  /** The last check that said no in this try: after how many steps, and at whose work */
+  thrown: { steps: number; by: 'scout' | 'coder' | 'qa' | null } | null;
   /** A command that waits for a yes or no */
   asks: { seq: number; command: string } | null;
   /** What the operator pressed, until it has happened */
@@ -105,15 +122,25 @@ export interface Campaign {
   missions: Map<number, string>;
   /** Which task an attempt belongs to */
   attempts: Map<number, number>;
+  /** Which task the CTO's model calls in a talk are about, by what they answer to */
+  talks: Map<number, number>;
   /** What happened to each task and each order, oldest first. These grow in place. */
   feeds: Map<number, Line[]>;
 }
 
-export const newCampaign = (): Campaign => ({ seq: 0, tasks: new Map(), orders: new Map(), missions: new Map(), attempts: new Map(), feeds: new Map() });
+export const newCampaign = (): Campaign => ({ seq: 0, tasks: new Map(), orders: new Map(), missions: new Map(), attempts: new Map(), talks: new Map(), feeds: new Map() });
 
 const OVER: readonly TaskState['state'][] = ['accomplished', 'failed', 'aborted'];
 export const isOver = (t: TaskView) => OVER.includes(t.state);
 export const isRunning = (t: TaskView) => t.state === 'deployed' || t.state === 'engaged';
+/** Who is at work on a task right now */
+export function workerOf(task: TaskView): 'scout' | 'coder' | 'qa' | null {
+  if (!isRunning(task)) return null;
+  if (task.phase === 'change') return 'coder';
+  return task.phase === null || task.phase === 'localize' ? 'scout' : 'qa';
+}
+/** The CTO reads or writes an answer, or has to begin with it */
+export const isTalking = (t: TaskView) => t.talk?.state === 'waiting' || t.talk?.state === 'thinking';
 /** The work is good and nobody has put it on the branch yet */
 export const isReady = (t: TaskView) => t.state === 'accomplished' && !t.landed;
 /** The tasks of the same order that wait for this one, straight or through others */
@@ -178,7 +205,7 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
   if (event.kind === 'task_created') {
     campaign.tasks.set(seq, {
       id: seq, title: event.title, prompt: event.prompt, state: 'queued', reason: null, level: null, phase: null,
-      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, question: '', asks: null, ordered: null, landed: '', review: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null, cut: null,
+      tries: 0, model: '', steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, question: '', talk: null, thrown: null, asks: null, ordered: null, landed: '', review: null, mission: event.mission, order: campaign.orders.has(event.mission) ? event.mission : seq, after: null, createdAt: at_ms, startedAt: null, finishedAt: null, cut: null,
     });
     return null;
   }
@@ -189,13 +216,19 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
     planning(campaign, order, logged);
     return null;
   }
-  const id = 'task' in event ? event.task : 'attempt' in event ? campaign.attempts.get(event.attempt) : undefined;
+  const talk = 'attempt' in event && !('task' in event) ? campaign.talks.get(event.attempt) : undefined;
+  const id = talk ?? ('task' in event ? event.task : 'attempt' in event ? campaign.attempts.get(event.attempt) : undefined);
   const before = id === undefined ? undefined : campaign.tasks.get(id);
   if (!before) return null;
+  // the CTO's steps in a talk that is still wanted; they are no steps of the crew
+  if (talk !== undefined && !(before.talk && 'attempt' in event && before.talk.turn === event.attempt)) return null;
   // a new object for each change, so that a list can tell what to draw again
   const task = { ...before };
   campaign.tasks.set(task.id, task);
-  const written = change(campaign, task, seq, at_ms, event);
+  const written = talk !== undefined ? null : change(campaign, task, seq, at_ms, event);
+  if (talk !== undefined && event.kind === 'model_call_started') task.talk = { ...before.talk!, state: 'thinking' };
+  const step = talk === undefined ? stepOf(event) : null;
+  if (step?.ok === false && (step.deed === 'test' || step.deed === 'check')) task.thrown = { steps: task.steps, by: workerOf(task) };
   // ordered again: the new task stands where this one stood
   if (task.reason === 'superseded' && event.kind === 'task_transitioned' && event.to.state === 'aborted') {
     campaign.tasks.delete(task.id);
@@ -250,6 +283,7 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'task_transitioned':
       task.state = event.to.state;
+      task.talk = null;
       task.reason = event.to.state === 'aborted' && 'reason' in event.to ? event.to.reason.reason : null;
       if (task.state === 'deployed') Object.assign(task, { startedAt: now - (task.cut ?? 0), finishedAt: null, phase: null });
       if (task.state === 'queued') Object.assign(task, { startedAt: null, finishedAt: null });
@@ -259,7 +293,7 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'attempt_started':
       campaign.attempts.set(seq, task.id);
-      Object.assign(task, { tries: task.tries + (task.cut === null ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: null, phase: null, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
+      Object.assign(task, { tries: task.tries + (task.cut === null ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: null, phase: null, thrown: task.thrown && { ...task.thrown, steps: 0 }, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
       break;
     case 'attempt_phase_entered':
       task.phase = event.phase;
@@ -292,6 +326,20 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
     }
     case 'operator_prompted':
       task.question = event.question;
+      break;
+    case 'talk_said':
+      campaign.talks.set(seq, task.id);
+      task.talk = { turn: seq, state: 'waiting', said: [...(task.talk?.said ?? []), { who: 'you', text: event.text }], proposal: '', trouble: '' };
+      break;
+    case 'talk_answered':
+      // the operator left, or said something else in the meantime
+      if (task.talk?.turn === event.turn && isTalking(task)) task.talk = { ...task.talk, state: 'answered', said: [...task.talk.said, { who: 'cto', text: event.text }], proposal: event.proposal ?? '' };
+      break;
+    case 'talk_failed':
+      if (task.talk?.turn === event.turn && isTalking(task)) task.talk = { ...task.talk, state: 'failed', trouble: event.why };
+      break;
+    case 'talk_closed':
+      task.talk = null;
       break;
     case 'permission_asked':
       task.asks = { seq, command: event.command };

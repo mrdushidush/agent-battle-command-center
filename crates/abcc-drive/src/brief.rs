@@ -219,8 +219,8 @@ fn redirected(prompt: Option<&str>) -> String {
     prompt.map_or_else(String::new, |prompt| {
         format!(
             "\n## The operator has redirected this task\n\n{prompt}\n\n\
-             This was typed while an earlier attempt was running, and it stopped that \
-             attempt. Where it and the task above differ, this is the more recent \
+             This was said after an earlier attempt at it, or in the middle of one. \
+             Where it and the task above differ, this is the more recent \
              instruction and it wins. The tree you are looking at is the one that \
              attempt left behind, at its checkpoint - so work it already did is \
              there, and doing it again is not what was asked for.\n"

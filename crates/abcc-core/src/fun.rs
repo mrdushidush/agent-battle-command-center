@@ -536,6 +536,11 @@ pub const fn in_flight(event: &Event) -> bool {
         | Event::CommandRefused { .. }
         | Event::OperatorAnswered { .. }
         | Event::OperatorSaid { .. }
+        // The task stands still while they talk about it.
+        | Event::TalkSaid { .. }
+        | Event::TalkAnswered { .. }
+        | Event::TalkFailed { .. }
+        | Event::TalkClosed { .. }
         | Event::ReviewRecorded { .. }
         // An operator verb, typed long after the sortie it lands work from.
         | Event::ChangeLanded { .. }

@@ -69,6 +69,20 @@ pub enum Order {
         task: i64,
         prompt: String,
     },
+    /// Say something to the CTO about a task that is stuck. Empty: what went
+    /// wrong, or try once more when no answer came.
+    Talk {
+        task: i64,
+        text: String,
+    },
+    /// Yes to what the CTO wants to tell the crew. It goes on with that.
+    Agree {
+        task: i64,
+    },
+    /// Leave the talk. The task stays as it is.
+    Leave {
+        task: i64,
+    },
     /// Whether a command may run. `asked` is the number of the question.
     Answer {
         asked: i64,

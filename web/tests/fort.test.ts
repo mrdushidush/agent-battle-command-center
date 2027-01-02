@@ -184,7 +184,7 @@ describe('which target a task gets', () => {
 it('colours the ground of a target in its own colour, and the rest not at all', () => {
   const battle = new Battle(all[1]);
   const field = new Territory(all[1]);
-  const war = (phase: 'taken' | 'waiting') => [{ id: '1', title: 'a', level: 3, rated: true, phase, agentId: null, progress: 0, startedAt: null, finishedAt: null, createdAt: 0 }];
+  const war = (phase: 'taken' | 'waiting') => [{ id: '1', title: 'a', level: 3, rated: true, phase, agentId: null, progress: 0, thrown: null, startedAt: null, finishedAt: null, createdAt: 0 }];
   const sum = (which: number) => field.pixels.reduce((n, v, i) => (i % 4 === which ? n + v : n), 0);
   battle.update(war('waiting'), []);
   battle.step(1 / 60);

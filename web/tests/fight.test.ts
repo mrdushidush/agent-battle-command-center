@@ -49,7 +49,7 @@ describe('the fight', () => {
     }
   };
   const only = (agentId: SquadKind | null, phase: WarTask['phase'] = 'fighting') =>
-    battle.update([{ id: '1', title: '1', level: 5, rated: true, phase, agentId, progress: 0, startedAt: 1, finishedAt: null, createdAt: 0 }], crew);
+    battle.update([{ id: '1', title: '1', level: 5, rated: true, phase, agentId, progress: 0, thrown: null, startedAt: 1, finishedAt: null, createdAt: 0 }], crew);
   const squad = (kind: SquadKind) => battle.squads.get(kind)!;
   const standing = () => squad('coder').tanks.filter((t) => !t.down).length;
   /** How many shots were fired, of the fortress and of each weapon of the crew */
@@ -302,6 +302,37 @@ describe('the fight', () => {
     run(12);
     expect([battle.breached, left(true)]).toEqual([true, 0]);
     expect(battle.wrecks.filter((w) => w.model.startsWith('truck'))).toHaveLength(3);
+  });
+
+  it('sends new trucks when the gate has been repaired, and blows those up as well', () => {
+    const left = () => battle.convoy.trucks.filter((t) => t.inside && !t.gone).length;
+    only('coder');
+    only('qa', 'testing');
+    run(12);
+    expect([battle.breached, left()]).toEqual([true, 0]);
+    battle.act('1', { deed: 'check', over: true, ok: false });
+    only(null, 'help');
+    run(12);
+    expect([battle.breached, left()]).toEqual([false, 2]);
+    only('coder');
+    only('qa', 'testing');
+    run(14);
+    expect([battle.breached, left()]).toEqual([true, 0]);
+  });
+
+  it('still has whole guns when the page is opened after a failed check, and ruins as many as were lost since then', () => {
+    const open = (thrown: WarTask['thrown'], agentId: SquadKind | null = 'coder') => {
+      battle.cut();
+      battle.update([{ id: '1', title: '1', level: 5, rated: true, phase: 'fighting', agentId, progress: 0.7, thrown, startedAt: 1, finishedAt: null, createdAt: 0 }], crew);
+      return silent();
+    };
+    const before = open(null);
+    expect(before).toBeGreaterThan(1);
+    expect(open({ since: 0, by: 'coder' })).toBe(0);
+    expect(open({ since: 0, by: 'qa' }, null)).toBe(0);
+    const since = open({ since: 6, by: 'coder' });
+    expect(since).toBeGreaterThan(0);
+    expect(since).toBeLessThan(before);
   });
 
   it('shows no old battle again: what has fallen lies there without a bang', () => {

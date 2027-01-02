@@ -113,7 +113,7 @@ function said(text: string): string {
 }
 
 /** The CTO answers in a fixed form as well */
-const isPlan = (text: string) => /^\s*\{\s*"/.test(text) && /"(questions|tasks)"\s*:/.test(text);
+const isForm = (text: string) => /^\s*\{\s*"/.test(text) && /"(questions|tasks|to_the_operator)"\s*:/.test(text);
 
 /** A report can be long. Its beginning is enough in the feed, the rest is behind a click. */
 const SHORT = 180;
@@ -173,8 +173,13 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, of?: { task: T
       else if (event.finish.finish === 'truncated') add('say', 'The model broke off in the middle.');
       break;
     case 'claim_recorded':
-      // a plan is an event of its own
-      if (event.claim.text.trim() && !isPlan(event.claim.text)) {
+      // a plan and an answer are events of their own
+      if (event.claim.text.trim() && !isForm(event.claim.text)) {
+        // in a talk these are the CTO's notes, and the answer is what counts
+        if (of?.task.talk) {
+          feed.push({ seq, at: at_ms, kind: 'step', text: 'Made notes about it', more: event.claim.text.trim(), ok: null, quiet: true });
+          break;
+        }
         const { text, more } = report(said(event.claim.text));
         add('say', text, more);
       }
@@ -210,7 +215,28 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, of?: { task: T
       feed.push(line);
       break;
     }
+    case 'model_call_started':
+      if (of?.task.talk?.state === 'thinking' && of.before.talk?.state === 'waiting') add('part', 'CTO reads the work');
+      break;
+    case 'talk_said':
+      add('you', event.text ? `You to the CTO: ${event.text}` : of?.before.talk ? 'You asked the CTO once more' : 'You asked the CTO what went wrong');
+      break;
+    case 'talk_answered':
+      if (of?.before.talk?.turn !== event.turn) break;
+      add('say', `CTO: ${plainText(event.text)}`);
+      if (event.proposal) add('ask', 'The CTO wants to tell the crew something', event.proposal);
+      break;
+    case 'talk_failed':
+      if (of?.before.talk?.turn === event.turn) add('end', 'The CTO gave no answer', event.why, false);
+      break;
+    case 'talk_closed':
+      add('you', 'You left the talk');
+      break;
     case 'control_requested':
+      if (event.control.control === 'redirect' && event.control.prompt === of?.before.talk?.proposal) {
+        add('you', 'You agreed, and the crew goes on with that', event.control.prompt);
+        break;
+      }
       add('you', event.control.control === 'redirect' ? `You said: ${event.control.prompt}` : YOU[event.control.control]);
       break;
     case 'attempt_ended': {

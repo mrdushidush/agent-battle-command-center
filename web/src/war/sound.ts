@@ -192,6 +192,8 @@ export class WarSound {
   /** Silence at once, and the same song goes on later: nobody is at the page */
   rest() {
     this.player?.pause();
+    // the clock of the sound may stand still until then, so it would look as if somebody had fought just now
+    this.wanted = -99;
   }
 
   private next(on = true) {

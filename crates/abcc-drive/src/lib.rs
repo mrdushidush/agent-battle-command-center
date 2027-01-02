@@ -85,6 +85,7 @@ pub mod brief;
 pub mod chat;
 pub mod journal;
 pub mod plan;
+mod talk;
 
 pub use chat::{Operator, Said};
 pub use journal::StoreJournal;
@@ -369,7 +370,7 @@ impl<'a> Driver<'a> {
         control: &mut ControlPoint,
     ) -> Result<Landed> {
         let row = self.row(task)?;
-        self.ordered = self.order_of(&row)?;
+        self.ordered = order_of(self.store, &row)?;
         self.rescue(&row)?;
         // 🚨 **F646: the way onto a slot depends on where the task was.**
         // `Deploy` is `Queued -> Deployed` and `Resume` is `Holding -> Deployed`;
@@ -531,21 +532,6 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Everything the operator said about this task while it was worked on, the
-    /// oldest first.
-    fn said_since(&self, task: TaskId) -> Result<Vec<String>> {
-        let history = self.store.task_history(task)?.into_iter();
-        Ok(history
-            .filter_map(|logged| match logged.event {
-                Event::ControlApplied {
-                    control: Control::Redirect { prompt },
-                    ..
-                } => Some(prompt),
-                _ => None,
-            })
-            .collect())
-    }
-
     /// The files that were read in an attempt so far, each once.
     fn looked_at(&self, attempt: AttemptId) -> Result<Vec<String>> {
         let mut since = attempt.born();
@@ -587,30 +573,6 @@ impl<'a> Driver<'a> {
             review: self.review.as_deref(),
             refused,
         }
-    }
-
-    /// What the operator said before there was a task: the order this task came
-    /// out of, if it says more than the task does. A task that somebody added
-    /// under the same mission by hand came out of no order.
-    fn order_of(&self, row: &TaskRow) -> Result<Option<String>> {
-        let mission = row.mission;
-        let mut since = mission.born();
-        let mut log: Vec<Logged> = Vec::new();
-        loop {
-            let page = self.store.read_from(since, RUNGS_PAGE)?;
-            let Some(last) = page.last() else { break };
-            since = last.seq;
-            let closed = |l: &Logged| matches!(&l.event, Event::OrderClosed { mission: m, .. } if *m == mission);
-            let done = page.iter().any(closed);
-            log.extend(page);
-            // The order is the first thing in its mission, or there is none.
-            let given = |l: &Logged| matches!(&l.event, Event::OrderGiven { mission: m, .. } if *m == mission);
-            if done || !log.first().is_some_and(given) {
-                break;
-            }
-        }
-        let order = orders(&log).into_iter().find(|o| o.mission == mission);
-        Ok(order.filter(|o| o.planned(&row.prompt)).map(|o| o.words()))
     }
 
     /// Keep what an attempt left on the disk when the program ended under it.
@@ -1515,7 +1477,7 @@ impl<'a> Driver<'a> {
                 prompt: &brief::judged_by(
                     &row.prompt,
                     self.ordered.as_deref(),
-                    &self.said_since(row.id)?,
+                    &said_since(self.store, row.id)?,
                 ),
                 patch: &patch,
                 measured,
@@ -1766,6 +1728,47 @@ fn last_checkpoint(history: &[Logged]) -> Option<CheckpointId> {
         Event::CheckpointTaken { .. } => Some(CheckpointId::at(logged.seq)),
         _ => None,
     })
+}
+
+/// Everything the operator said about this task while it was worked on, the
+/// oldest first.
+pub(crate) fn said_since(store: &Store, task: TaskId) -> Result<Vec<String>> {
+    let history = store.task_history(task)?.into_iter();
+    Ok(history
+        .filter_map(|logged| match logged.event {
+            Event::ControlApplied {
+                control: Control::Redirect { prompt },
+                ..
+            } => Some(prompt),
+            _ => None,
+        })
+        .collect())
+}
+
+/// What the operator said before there was a task: the order this task came
+/// out of, if it says more than the task does. A task that somebody added
+/// under the same mission by hand came out of no order.
+pub(crate) fn order_of(store: &Store, row: &TaskRow) -> Result<Option<String>> {
+    let mission = row.mission;
+    let mut since = mission.born();
+    let mut log: Vec<Logged> = Vec::new();
+    loop {
+        let page = store.read_from(since, RUNGS_PAGE)?;
+        let Some(last) = page.last() else { break };
+        since = last.seq;
+        let closed =
+            |l: &Logged| matches!(&l.event, Event::OrderClosed { mission: m, .. } if *m == mission);
+        let done = page.iter().any(closed);
+        log.extend(page);
+        // The order is the first thing in its mission, or there is none.
+        let given =
+            |l: &Logged| matches!(&l.event, Event::OrderGiven { mission: m, .. } if *m == mission);
+        if done || !log.first().is_some_and(given) {
+            break;
+        }
+    }
+    let order = orders(&log).into_iter().find(|o| o.mission == mission);
+    Ok(order.filter(|o| o.planned(&row.prompt)).map(|o| o.words()))
 }
 
 /// The last checkpoint taken **inside** `parent`'s span — the tree that attempt

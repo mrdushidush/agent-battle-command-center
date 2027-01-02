@@ -8,7 +8,7 @@ import { clockText } from '../src/war/wallScreen';
 import { sameLuck } from './luck';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
-  id, title: id, level, rated: true, phase: 'waiting', agentId: null, progress: 0, startedAt: null, finishedAt: null, createdAt: 0, ...over,
+  id, title: id, level, rated: true, phase: 'waiting', agentId: null, progress: 0, thrown: null, startedAt: null, finishedAt: null, createdAt: 0, ...over,
 });
 const coder: WarAgent = { id: 'coder-01', name: 'Coder', kind: 'coder' };
 const allFinite = (list: ArrayLike<number>) => {

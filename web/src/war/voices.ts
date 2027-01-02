@@ -75,6 +75,12 @@ export function callFor(event: Event): Call | null {
     case 'tool_call_ended':
       if (event.output?.startsWith('abcc: duplicate tool result')) return { who: 'coder', cue: 'loop' };
       return event.tool === 'run_tests' && event.exit === 0 ? { who: 'coder', cue: 'progress' } : null;
+    case 'talk_said':
+      return { who: 'cto', cue: 'check' };
+    case 'talk_answered':
+      return { who: 'cto', cue: 'progress' };
+    case 'talk_failed':
+      return { who: 'cto', cue: 'lost' };
     case 'permission_asked':
       return { who: 'coder', cue: 'stuck' };
     case 'operator_prompted':

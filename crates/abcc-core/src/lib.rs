@@ -38,6 +38,7 @@ pub mod replay;
 pub mod review;
 pub mod run;
 pub mod seq;
+pub mod talk;
 pub mod task;
 
 pub use attempt::{Attempt, AttemptOutcome, Cause, NextAction};

@@ -282,6 +282,21 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
         Event::OperatorAnswered { prompt, answer, .. } => {
             format!("operator answered {prompt} · {}", clip(answer))
         }
+        Event::TalkSaid { text, .. } if text.is_empty() => {
+            "operator asks the CTO what went wrong".to_owned()
+        }
+        Event::TalkSaid { text, .. } => format!("operator to the CTO · {}", clip(text)),
+        Event::TalkAnswered { text, proposal, .. } => format!(
+            "CTO{} · {}",
+            if proposal.is_empty() {
+                ""
+            } else {
+                ", with a proposal"
+            },
+            clip(text)
+        ),
+        Event::TalkFailed { why, .. } => format!("the CTO has no answer · {}", clip(why)),
+        Event::TalkClosed { .. } => "operator left the talk with the CTO".to_owned(),
         Event::OperatorSaid { attempt, text } => {
             format!("{attempt} · operator said · {}", clip(text.as_str()))
         }

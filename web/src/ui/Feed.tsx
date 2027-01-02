@@ -12,7 +12,7 @@ import { Words } from './Words';
 import { useNow } from './useNow';
 
 /** What the buttons for one task are, from what is happening to it */
-function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
+function Orders({ task, mine, onTalk }: { task: TaskView; mine: boolean; onTalk: () => void }) {
   const { busy, trouble, press } = useOrder();
   const [asking, setAsking] = useState<'stop' | 'redirect' | null>(null);
   const running = isRunning(task);
@@ -28,7 +28,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   if (asking === 'redirect') {
     return (
       <Words
-        label={`${asks ? 'What should the crew do?' : 'What should it do instead?'} ${running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}`}
+        label={`What should it do instead? ${running ? 'It stops now and goes on with your words.' : 'It goes on from its last work, with your words.'}`}
         busy={busy}
         trouble={trouble}
         onCancel={() => setAsking(null)}
@@ -52,7 +52,7 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
   }
   return (
     <div className="space-y-2">
-      {asks && <p className="font-sans leading-snug text-amber-200">{stuckWords(task)}</p>}
+      {asks && <p className="font-sans leading-snug text-amber-200">{task.talk?.state === 'answered' ? 'The CTO has answered you.' : stuckWords(task)}</p>}
       <div className="flex flex-wrap gap-2">
         {running && (
           <Button disabled={busy || task.ordered !== null} onClick={() => void press({ order: 'pause', task: task.id })}>
@@ -65,11 +65,16 @@ function Orders({ task, mine }: { task: TaskView; mine: boolean }) {
           </Button>
         )}
         {asks && (
-          <Button strong disabled={busy} onClick={() => void press({ order: 'continue', task: task.id })}>
-            Try again
-          </Button>
+          <>
+            <Button disabled={busy} onClick={() => void press({ order: 'continue', task: task.id })}>
+              Try again
+            </Button>
+            <Button strong onClick={onTalk}>
+              Talk to the CTO
+            </Button>
+          </>
         )}
-        {(running || held || asks) && <Button onClick={() => setAsking('redirect')}>{asks ? 'Tell it what to do' : 'Redirect'}</Button>}
+        {(running || held) && <Button onClick={() => setAsking('redirect')}>Redirect</Button>}
         <Button onClick={() => setAsking('stop')}>{running ? 'Stop' : 'Remove'}</Button>
       </div>
       {trouble && <p className="text-rose-300">{trouble}</p>}
@@ -140,7 +145,7 @@ export function Question({ task, mine, hint }: { task: TaskView; mine: boolean; 
 }
 
 /** One task from close up: its buttons, what happened to it, and what happens right now */
-export function Feed({ task, brief, other, onOther, onResult, onClose }: { task: TaskView; /** There is little room: leave out what the model says */ brief: boolean; other: TaskView | undefined; onOther: () => void; onResult: () => void; onClose: (() => void) | undefined }) {
+export function Feed({ task, brief, other, onOther, onResult, onTalk, onClose }: { task: TaskView; /** There is little room: leave out what the model says */ brief: boolean; other: TaskView | undefined; onOther: () => void; onResult: () => void; onTalk: () => void; onClose: (() => void) | undefined }) {
   const { status, tasks, replaying } = useCampaign();
   const running = isRunning(task);
   const now = useNow(running);
@@ -163,7 +168,7 @@ export function Feed({ task, brief, other, onOther, onResult, onClose }: { task:
           {task.tries > 1 && <span>try {task.tries}</span>}
           {took !== null && <span className="ml-auto tabular-nums">{clockText(took)}</span>}
         </p>
-        {!replaying && <Orders task={task} mine={status.running} />}
+        {!replaying && <Orders task={task} mine={status.running} onTalk={onTalk} />}
         {!replaying && task.tries > 0 && !running && task.state !== 'queued' && (
           <div className="flex gap-2">
             <Button strong={ready} onClick={onResult}>

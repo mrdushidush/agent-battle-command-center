@@ -147,6 +147,12 @@ module.
 
 ## When it stalls
 
+In the war room, start with **Talk to the CTO**: it reads the work as the crew left
+it, the change and what the checks said, and tells you what went wrong. It can be
+wrong too, and it can't run anything. What it wants to tell the crew is a proposal
+until you agree, and the crew gets your answer as new words for the same task. The
+rest of this section is for the terminal.
+
 * `abcc replay t42` — the after-action read: every attempt under that task and how
   each one ended. This is the first thing to look at, always.
 * `abcc take t42` — take the keyboard. You get a worktree cut at the attempt's

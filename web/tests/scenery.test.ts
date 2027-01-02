@@ -5,7 +5,7 @@ import { Effects, FILM, MAX_SPRITES, SPRITE_STRIDE } from '../src/war/effects';
 import { LIGHTS } from '../src/war/surface';
 
 const war = (over: Partial<WarTask> = {}): WarTask => ({
-  id: '1', title: 'a', level: 3, rated: true, phase: 'fighting', agentId: 'coder-01', progress: 0, startedAt: null, finishedAt: null, createdAt: 0, ...over,
+  id: '1', title: 'a', level: 3, rated: true, phase: 'fighting', agentId: 'coder-01', progress: 0, thrown: null, startedAt: null, finishedAt: null, createdAt: 0, ...over,
 });
 const coder: WarAgent = { id: 'coder-01', name: 'Coder', kind: 'coder' };
 

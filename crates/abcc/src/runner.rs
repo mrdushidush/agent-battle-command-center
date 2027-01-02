@@ -12,6 +12,7 @@ use std::thread;
 use abcc_core::event::{Control, Event, Logged};
 use abcc_core::order::{Order as Waiting, Planned, Said, Standing, orders};
 use abcc_core::seq::{CheckpointId, MissionId, Seq, TaskId};
+use abcc_core::talk::{self, Talk};
 use abcc_core::task::{AbortReason, Command, TaskState};
 use abcc_engine::control::{ControlHandle, ControlPoint, InFlight};
 use abcc_fleet::StandDown;
@@ -41,8 +42,9 @@ pub(crate) struct Inner {
     in_flight: InFlight,
     /// Ends the run after the task it is on. Every run has its own.
     stand_down: Mutex<StandDown>,
-    /// The order that is being planned, and how to stop that.
-    planning: Mutex<Option<(MissionId, ControlHandle)>>,
+    /// What the CTO is at work on, an order or a talk, by the number of the
+    /// mission or the task.
+    planning: Mutex<Option<(Seq, ControlHandle)>>,
     questions: Arc<Questions>,
     pub(crate) live: Arc<Live>,
     pub(crate) reviews: Reviews,
@@ -74,6 +76,9 @@ pub(crate) struct Now {
     again: bool,
     /// The operator stopped the crew. It starts when they say so and not before.
     pub(crate) rests: bool,
+    /// Somebody wants to talk to the CTO and nothing else. Whoever asks what went
+    /// wrong has not said that the crew should go on.
+    only_talks: bool,
 }
 
 impl Runner {
@@ -113,7 +118,7 @@ impl Runner {
     }
 
     fn start(&self) -> Result<(), AppError> {
-        self.start_with(locked(&self.0.now))
+        self.start_with(locked(&self.0.now), false)
     }
 
     /// Start, for work that came back by itself. Somebody who stopped the crew in
@@ -121,20 +126,24 @@ impl Runner {
     pub(crate) fn start_unless_it_rests(&self) {
         let now = locked(&self.0.now);
         if !now.rests {
-            self.start_after_loading(now);
+            self.start_after_loading(now, false);
         }
     }
 
-    fn start_with(&self, mut now: MutexGuard<'_, Now>) -> Result<(), AppError> {
+    /// `talk`: only the CTO, unless the crew is at work already. Then it goes on
+    /// after that.
+    fn start_with(&self, mut now: MutexGuard<'_, Now>, talk: bool) -> Result<(), AppError> {
         let inner = &self.0;
         if now.doing == Doing::Running {
-            now.rests = false;
+            now.rests &= talk;
+            now.only_talks &= talk;
             now.again = true;
             return Ok(());
         }
         let lock = inner.free(&now)?;
         // Not before: a Start that was refused changes nothing.
-        now.rests = false;
+        now.rests &= talk;
+        now.only_talks = talk;
         now.doing = Doing::Running;
         now.again = false;
         inner.live.status(Status {
@@ -165,15 +174,16 @@ impl Runner {
     /// that is still being loaded is no reason to press it: the crew sets off as
     /// soon as the model is there.
     pub(crate) fn start_soon(&self) {
-        self.start_after_loading(locked(&self.0.now));
+        self.start_after_loading(locked(&self.0.now), false);
     }
 
-    fn start_after_loading(&self, mut now: MutexGuard<'_, Now>) {
+    fn start_after_loading(&self, mut now: MutexGuard<'_, Now>, talk: bool) {
         if now.doing == Doing::Loading {
+            now.only_talks = talk && (now.only_talks || !now.again);
             now.again = true;
             return;
         }
-        let _ = self.start_with(now);
+        let _ = self.start_with(now, talk);
     }
 
     /// Loads a model as the only one. It takes a while, so this only begins it,
@@ -199,7 +209,8 @@ impl Runner {
             let waits = std::mem::take(&mut now.again) && trouble.is_none();
             over.end(&mut now, trouble.map(|e| in_words(&e)));
             if waits {
-                let _ = Runner::of(&inner).start_with(now);
+                let talk = now.only_talks;
+                let _ = Runner::of(&inner).start_with(now, talk);
             }
         });
         Ok(())
@@ -249,7 +260,9 @@ impl Runner {
             Some("removed on the web page"),
             ops::Finish::Reject,
             &mut io::sink(),
-        )
+        )?;
+        self.hush(id.born());
+        Ok(())
     }
 
     fn go_on(&self, task: i64) -> Result<(), AppError> {
@@ -274,6 +287,7 @@ impl Runner {
                 ));
             }
         }
+        self.hush(id.born());
         locked(&self.0.desk).request(id, Control::Resume)?;
         self.start_soon();
         Ok(())
@@ -281,12 +295,13 @@ impl Runner {
 
     fn redirect(&self, task: i64, prompt: &str) -> Result<(), AppError> {
         let id = TaskId::at(Seq::new(task));
-        let prompt = prompt.trim();
+        // Without the keys that are in it: it goes on the log in three places.
+        let prompt = ops::said(prompt.trim());
         if prompt.is_empty() {
             return Err(AppError::Refused("Say what to do instead.".to_owned()));
         }
         let control = Control::Redirect {
-            prompt: prompt.to_owned(),
+            prompt: prompt.clone(),
         };
         // The new words may ask for what was refused before.
         self.0.questions.forget_refusals(id);
@@ -301,7 +316,7 @@ impl Runner {
                 store.append(Event::OperatorAnswered {
                     task: id,
                     prompt: asked,
-                    answer: prompt.to_owned(),
+                    answer: prompt,
                 })?;
                 Some(Command::Hold { checkpoint })
             }
@@ -326,8 +341,76 @@ impl Runner {
         if let Some(command) = onto_hold {
             ops::command(&mut store, id, command)?;
         }
+        self.hush(id.born());
         self.start_soon();
         Ok(())
+    }
+
+    /// Something for the CTO, about a task that is stuck.
+    fn talk(&self, task: i64, text: &str) -> Result<(), AppError> {
+        let id = TaskId::at(Seq::new(task));
+        let (mut store, state) = self.row(id)?;
+        if !matches!(state, TaskState::AwaitingOrders { .. }) {
+            return Err(AppError::Refused(
+                "That task is not stuck any more, so there is nothing to talk about.".to_owned(),
+            ));
+        }
+        let text = ops::said(text.trim());
+        if text.len() > LONGEST_ORDER {
+            return Err(AppError::Refused(
+                "That is too long. Say it in fewer words.".to_owned(),
+            ));
+        }
+        let waits = open_talk(&store, id)?.is_some_and(|t| t.standing == talk::Standing::Cto);
+        if waits && (!text.is_empty() || self.at_work()) {
+            return Err(AppError::Refused(
+                "The CTO is still at work on an answer.".to_owned(),
+            ));
+        }
+        // No model, or the program ended in the middle: it was said already.
+        if !waits {
+            store.append(Event::TalkSaid { task: id, text })?;
+        }
+        locked(&self.0.stand_down).order();
+        self.start_after_loading(locked(&self.0.now), true);
+        Ok(())
+    }
+
+    /// The operator read what the crew would be told, and wants it.
+    fn agree(&self, task: i64) -> Result<(), AppError> {
+        let id = TaskId::at(Seq::new(task));
+        let (store, _) = self.row(id)?;
+        let open = open_talk(&store, id)?;
+        let Some(proposal) = open.as_ref().and_then(Talk::proposed) else {
+            return Err(AppError::Refused(
+                "The CTO has not said what the crew should do yet.".to_owned(),
+            ));
+        };
+        self.redirect(task, proposal)
+    }
+
+    fn leave(&self, task: i64) -> Result<(), AppError> {
+        let id = TaskId::at(Seq::new(task));
+        let (mut store, _) = self.row(id)?;
+        if open_talk(&store, id)?.is_some() {
+            store.append(Event::TalkClosed { task: id })?;
+            self.hush(id.born());
+        }
+        Ok(())
+    }
+
+    /// Stop the CTO, if it is at work on this. It may be done in this very moment,
+    /// and then there is nothing to stop.
+    fn hush(&self, about: Seq) {
+        if let Some((at, handle)) = &*locked(&self.0.planning)
+            && *at == about
+        {
+            let _ = handle.request(Control::Kill);
+        }
+    }
+
+    fn at_work(&self) -> bool {
+        locked(&self.0.now).doing != Doing::Nothing
     }
 
     /// The same order once more, for work that does not fit on the branch any
@@ -500,12 +583,7 @@ impl Runner {
             mission,
             begun: false,
         })?;
-        if let Some((planned, handle)) = &*locked(&self.0.planning)
-            && *planned == mission
-        {
-            // It may be done in this very moment. Then there is nothing to stop.
-            let _ = handle.request(Control::Kill);
-        }
+        self.hush(mission.born());
         Ok(())
     }
 
@@ -553,6 +631,9 @@ impl Crew for Runner {
             Order::Continue { task } => self.go_on(task),
             Order::Stop { task } => self.stop(task),
             Order::Redirect { task, prompt } => self.redirect(task, &prompt),
+            Order::Talk { task, text } => self.talk(task, &text),
+            Order::Agree { task } => self.agree(task),
+            Order::Leave { task } => self.leave(task),
             Order::Answer { asked, allowed } => self.answer(asked, allowed),
             Order::Accept {
                 task,
@@ -620,7 +701,14 @@ impl Inner {
         *locked(&self.stand_down) = stand_down.clone();
         let args = self.with_model()?;
         let mut ready = fleet::prepare(&ground, &args, &mut out)?;
+        self.talk(&ground, &args, &mut ready)?;
         self.plan(&ground, &args, &mut ready)?;
+        {
+            let now = locked(&self.now);
+            if now.only_talks || now.rests {
+                return Ok(());
+            }
+        }
         let edge = Edge {
             in_flight: self.in_flight.clone(),
             stand_down,
@@ -655,16 +743,55 @@ impl Inner {
                 break;
             }
             let (mut control, handle) = ControlPoint::new();
-            *locked(&self.planning) = Some((order.mission, handle));
+            *locked(&self.planning) = Some((order.mission.born(), handle));
             // Dropped while the model was being loaded.
             if waiting()?.is_none_or(|o| o.mission != order.mission) {
                 *locked(&self.planning) = None;
                 continue;
             }
             let live = Arc::clone(&self.live);
-            let planned = fleet::plan(ground, args, ready, live, &order, &mut control);
+            let planned = fleet::cto(ground, args, ready, live, |cto| {
+                cto.plan(&order, &mut control)
+            });
             *locked(&self.planning) = None;
             planned?;
+        }
+        Ok(())
+    }
+
+    /// Answer everybody who waits for the CTO in a talk about a stuck task.
+    fn talk(
+        &self,
+        ground: &ops::Ground,
+        args: &cli::Run,
+        ready: &mut fleet::Ready,
+    ) -> Result<(), AppError> {
+        let store = ops::open_log(&ground.home)?;
+        let waiting = || -> Result<Option<Talk>, AppError> {
+            let all = talk::talks(&read_all(&store)?);
+            let mut all = all.into_iter();
+            Ok(all.find(|t| t.standing == talk::Standing::Cto))
+        };
+        let mut last = None;
+        while let Some(talk) = waiting()? {
+            // Each of them ends up answered, failed or left. If one does not,
+            // going on here would never end.
+            if last.replace(talk.turn) == Some(talk.turn) {
+                break;
+            }
+            let (mut control, handle) = ControlPoint::new();
+            *locked(&self.planning) = Some((talk.task.born(), handle));
+            // Left in the meantime.
+            if waiting()?.is_none_or(|t| t.turn != talk.turn) {
+                *locked(&self.planning) = None;
+                continue;
+            }
+            let live = Arc::clone(&self.live);
+            let answered = fleet::cto(ground, args, ready, live, |cto| {
+                cto.talk(&talk, &mut control)
+            });
+            *locked(&self.planning) = None;
+            answered?;
         }
         Ok(())
     }
@@ -754,6 +881,13 @@ impl Drop for Over {
             self.end(&mut locked(&inner.now), Some(why.to_owned()));
         }
     }
+}
+
+/// The talk about this task, if there is one that is not over.
+fn open_talk(store: &Store, task: TaskId) -> Result<Option<Talk>, AppError> {
+    let all = talk::talks(&store.task_history(task)?);
+    let mut all = all.into_iter();
+    Ok(all.find(|t| t.standing != talk::Standing::Closed))
 }
 
 /// This task and those it builds on whose work nobody has decided on, the first

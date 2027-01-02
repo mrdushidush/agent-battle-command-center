@@ -36,9 +36,17 @@ export const leftStanding = (tasks: readonly TaskView[], last: number | null): T
 /** An order that can't go on before the operator has answered */
 export const waitsForAnswer = (orders: readonly OrderView[]): OrderView | undefined => orders.findLast((o) => o.state === 'asks' || o.state === 'planned');
 
+/** The task of the last talk with the CTO that is not over */
+export const talkedAbout = (tasks: readonly TaskView[]): TaskView | undefined => {
+  const all = tasks.filter((t) => t.talk);
+  return all.reduce<TaskView | undefined>((last, t) => (last && last.talk!.turn > t.talk!.turn ? last : t), undefined);
+};
+
 interface Now {
   running: TaskView | undefined;
   planning: OrderView | undefined;
+  /** The stuck task that somebody talks about with the CTO */
+  talk?: TaskView | undefined;
   /** An order that waits for an answer */
   open: OrderView | undefined;
   /** How the task ended that has just ended, in one word */
@@ -53,19 +61,21 @@ interface Now {
 }
 
 /** What happens right now, in one line */
-export function saying({ running, planning, open, ended, left, held, status, loading }: Now): Saying {
+export function saying({ running, planning, talk, open, ended, left, held, status, loading }: Now): Saying {
   if (running?.asks) return { who: null, text: 'A command waits for your answer', tone: 'ask', since: null };
   if (running) {
     const [who, does] = WORK[running.phase ?? 'localize'] ?? WORK.localize;
     return { who, text: who === 'coder' && running.wrote ? `works on ${running.wrote}` : does, tone: 'busy', since: running.startedAt };
   }
   if (planning) return { who: 'cto', text: 'makes a plan', tone: 'busy', since: null };
+  if (talk?.talk?.state === 'thinking' && status.running) return { who: 'cto', text: 'finds out what went wrong', tone: 'busy', since: null };
   if (ended) return { who: null, text: ended, tone: 'busy', since: null };
   if (loading) return { who: null, text: `Loading ${loading}…`, tone: 'busy', since: null };
   if (status.running) return { who: null, text: 'Getting the model ready…', tone: 'busy', since: null };
   const reader = status.reviewing[0]?.by;
   if (reader) return { who: null, text: `${reader} reads the result`, tone: 'busy', since: null };
   if (open) return { who: null, text: open.state === 'asks' ? 'The CTO has a question for you' : 'A plan waits for your answer', tone: 'ask', since: null };
+  if (talk?.talk?.state === 'answered') return { who: null, text: 'The CTO has answered you', tone: 'ask', since: null };
   if (left?.state === 'awaiting_orders') return { who: null, text: 'The crew waits for your answer', tone: 'ask', since: null };
   if (left?.state === 'aborted') return { who: null, text: 'Stopped', tone: 'plain', since: null };
   if (held) return { who: null, text: 'Paused', tone: 'ask', since: null };

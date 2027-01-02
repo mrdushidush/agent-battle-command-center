@@ -12,7 +12,7 @@ ABCC is one program. No Docker, no database server, no account. The model runs i
 
 1. **You say what you want.** For something bigger, the CTO reads your repository, asks a question or two if it has to, and shows you the tasks. You start them, or you ask for another plan.
 2. **The crew goes to work** in a copy of your repository. The Scout looks around, the Coder writes, and your own tests decide whether the work is good. Then QA reads it. A model's opinion never counts as a pass.
-3. **You can step in.** Pause, redirect with a sentence, or stop. A command that ABCC doesn't know waits for your click.
+3. **You can step in.** Pause, redirect with a sentence, or stop. A command that ABCC doesn't know waits for your click. And when the crew gets stuck, ask the CTO what went wrong: you talk about it, you see what the crew will be told, and it goes on when you say so.
 4. **Somebody else can read it once more,** if you want that: Grok or Claude. Something serious goes back to the crew, once. This is off until you turn it on, because your code leaves the computer for it.
 5. **You read the change and accept it.** It becomes one commit on your branch. Or you send it back with a sentence, or throw it away.
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { type TaskView, editedCode, writtenFile, isReady, isRunning, newCampaign, take } from '../src/log/campaign';
+import { type TaskView, editedCode, writtenFile, isReady, isRunning, newCampaign, take, workerOf } from '../src/log/campaign';
 import type { Event, Logged } from '../src/log/events';
 import { reader } from '../src/log/follow';
-import { type Phase, selectTasks, taskPhase, warTask, workerOf } from '../src/war/board';
+import { type Phase, selectTasks, taskPhase, warTask } from '../src/war/board';
 import realRun from './real-run.json';
 
 const run = realRun as unknown as Logged[];

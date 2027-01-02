@@ -17,7 +17,7 @@ use abcc_core::event::Event;
 use abcc_core::order::{Order, Planned, Question, Said};
 use abcc_core::redact::Secrets;
 use abcc_core::run::MissionPhase;
-use abcc_core::seq::AttemptId;
+use abcc_core::seq::{AttemptId, MissionId};
 use abcc_engine::control::ControlPoint;
 use abcc_engine::head::Head;
 use abcc_engine::provider::{Body, Provider, Schema, Thinking};
@@ -25,7 +25,7 @@ use abcc_engine::tools::Tier;
 use abcc_engine::turn::{Limits, NoTools, PhaseEnded, Tools, TurnLoop};
 use abcc_engine::workspace::Workspace;
 use abcc_store::Store;
-use abcc_vcs::{Repo, checkpoint_ref};
+use abcc_vcs::{Repo, Sha, checkpoint_ref};
 
 use crate::{DriveError, Result, StoreJournal};
 
@@ -275,7 +275,7 @@ fn joined(tasks: Vec<Task>) -> Vec<Task> {
 }
 
 /// A text on one line.
-fn line(text: &str) -> String {
+pub(crate) fn line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -338,15 +338,35 @@ impl Planner<'_> {
             &checkpoint_ref(&name, at),
             &format!("abcc plan {name} {at}"),
         )?;
+        let open = (format!("plan-{name}-{at}"), sha);
+        let ended = self.read_in(open, by(order.mission), looking(order), control)?;
+        Ok(match ended {
+            PhaseEnded::Answered { text, .. } => Some(text),
+            PhaseEnded::Stopped { .. } => None,
+            // It was still reading, or said nothing. It can plan all the same.
+            PhaseEnded::Unmeasured { .. } => Some(order.found.clone()),
+        })
+    }
+
+    /// One call with the read-only tools, in a folder of its own with the files as
+    /// they are in that snapshot.
+    pub(crate) fn read_in(
+        &mut self,
+        (folder, sha): (String, Sha),
+        attempt: AttemptId,
+        text: String,
+        control: &mut ControlPoint,
+    ) -> Result<PhaseEnded> {
         fs::create_dir_all(self.worktrees).map_err(|source| DriveError::Io {
             what: "creating the worktree directory",
             source,
         })?;
-        let path = self.worktrees.join(format!("plan-{name}-{at}"));
-        let worktree = self.repo.open_worktree(&path, &sha)?;
+        let worktree = self
+            .repo
+            .open_worktree(&self.worktrees.join(folder), &sha)?;
         let ended = Workspace::open(worktree.path())
             .map_err(|source| DriveError::Io {
-                what: "opening the planner's workspace",
+                what: "opening the CTO's workspace",
                 source,
             })
             .and_then(|workspace| {
@@ -355,16 +375,10 @@ impl Planner<'_> {
                     rounds: self.limits.rounds.min(ROUNDS),
                     ..crate::reads(self.limits)
                 };
-                let text = looking(order);
-                self.call(order, text, &workspace, Tier::Read, None, limits, control)
+                self.call(attempt, text, &workspace, Tier::Read, None, limits, control)
             });
         worktree.close()?;
-        Ok(match ended? {
-            PhaseEnded::Answered { text, .. } => Some(text),
-            PhaseEnded::Stopped { .. } => None,
-            // It was still reading, or said nothing. It can plan all the same.
-            PhaseEnded::Unmeasured { .. } => Some(order.found.clone()),
-        })
+        ended
     }
 
     fn ask(
@@ -376,10 +390,22 @@ impl Planner<'_> {
     ) -> Result<PhaseEnded> {
         let schema = if may_ask(order) { FIRST } else { SECOND };
         let text = planning(order, found);
+        self.fill_in(schema, by(order.mission), text, thinking, control)
+    }
+
+    /// One call without tools, whose answer has this shape.
+    pub(crate) fn fill_in(
+        &mut self,
+        schema: Schema,
+        attempt: AttemptId,
+        text: String,
+        thinking: Option<Thinking>,
+        control: &mut ControlPoint,
+    ) -> Result<PhaseEnded> {
         let mut limits = self.limits;
         limits.sampling.thinking = thinking;
         self.call(
-            order,
+            attempt,
             text,
             &NoTools::for_head(Head::Engineering),
             Tier::NoTools,
@@ -392,7 +418,7 @@ impl Planner<'_> {
     #[expect(clippy::too_many_arguments, reason = "two callers, a few lines away")]
     fn call(
         &mut self,
-        order: &Order,
+        attempt: AttemptId,
         text: String,
         tools: &dyn Tools,
         ceiling: Tier,
@@ -400,7 +426,6 @@ impl Planner<'_> {
         limits: Limits,
         control: &mut ControlPoint,
     ) -> Result<PhaseEnded> {
-        let attempt = AttemptId::at(order.mission.born());
         let said = self.secrets.scrub(text);
         let mut body = Body::opening(said.text.as_str());
         self.store.append(Event::BriefRecorded {
@@ -423,6 +448,11 @@ impl Planner<'_> {
         journal.into_result()?;
         Ok(ended)
     }
+}
+
+/// What the CTO's calls about an order are filed under.
+fn by(mission: MissionId) -> AttemptId {
+    AttemptId::at(mission.born())
 }
 
 /// Once per order, and not about a plan the operator has seen already.

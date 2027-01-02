@@ -2,7 +2,7 @@
  * From the campaign to what stands on the war room's table.
  * Pure functions: the same input always gives the same board.
  */
-import { type OrderView, type TaskView, isRunning, isWon } from '../log/campaign';
+import { type OrderView, type TaskView, isRunning, isWon, workerOf } from '../log/campaign';
 
 /** What is happening to a task, as the war room shows it */
 export type Phase = 'waiting' | 'moving' | 'fighting' | 'testing' | 'paused' | 'help' | 'taken' | 'lost' | 'stopped';
@@ -18,6 +18,8 @@ export interface WarTask {
   agentId: string | null;
   /** How far the crew is, 0 to 1 */
   progress: number;
+  /** A check has said no in this try: how many steps ago, and at whose work. Everything broken was repaired then. */
+  thrown: { since: number; by: string | null } | null;
   startedAt: number | null;
   finishedAt: number | null;
   createdAt: number;
@@ -65,13 +67,6 @@ export function taskPhase(task: TaskView): Phase {
   }
 }
 
-/** Who is at work on a task right now */
-export function workerOf(task: TaskView): SquadKind | null {
-  if (!isRunning(task)) return null;
-  if (task.phase === 'change') return 'coder';
-  return task.phase === null || task.phase === 'localize' ? 'scout' : 'qa';
-}
-
 function progress(task: TaskView): number {
   if (task.phase === 'localize') return 0.1;
   if (task.phase === 'change') return Math.min(0.7, 0.2 + task.steps * 0.05);
@@ -86,6 +81,7 @@ export const warTask = (task: TaskView): WarTask => ({
   phase: taskPhase(task),
   agentId: workerOf(task),
   progress: progress(task),
+  thrown: task.thrown && { since: task.steps - task.thrown.steps, by: task.thrown.by },
   startedAt: task.startedAt,
   finishedAt: task.finishedAt,
   createdAt: task.createdAt,

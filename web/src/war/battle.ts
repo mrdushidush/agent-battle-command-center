@@ -240,6 +240,8 @@ export class Battle {
   calm = false;
   /** The CTO makes a plan: its helicopters look at the whole land */
   planning = false;
+  /** The CTO finds out why a task is stuck */
+  looking = false;
   onEvent: ((e: BattleEvent) => void) | null = null;
 
   private hand = 0;
@@ -349,7 +351,10 @@ export class Battle {
       if (t.agentId && t.agentId !== attack.held) attack.held = null;
       attack.base = Math.min(attack.base, t.progress);
       // a page that is opened in the middle of it only knows about how far it is
-      if (!this.started) attack.steps = Math.round(t.progress * 14);
+      if (!this.started) {
+        attack.steps = t.thrown?.since ?? Math.round(t.progress * 14);
+        if (t.thrown && (!t.agentId || t.agentId === t.thrown.by)) attack.held = t.thrown.by;
+      }
       attack.stage = Math.max(attack.stage, t.phase === 'taken' ? 2 : attack.held ? 0 : (STAGE[t.agentId ?? ''] ?? 0));
     }
     let rebuilt = next.size !== this.tasks.size;
@@ -945,7 +950,7 @@ export class Battle {
   private drive(q: Squad, dt: number) {
     const { length, height, spots } = this.theatre;
     q.idle = q.slot < 0 ? q.idle + dt : 0;
-    const looks = this.planning && q.kind === 'cto' && q.slot < 0;
+    const looks = (this.planning || this.looking) && q.kind === 'cto' && q.slot < 0;
     if (q.slot < 0 && q.idle > 8) q.to = q.home;
     q.v = follow(q.v, clamp((q.to - q.s) * 2.4, -FASTEST, FASTEST), 9, dt);
     q.s = clamp(q.s + q.v * Math.min(dt, 0.1), 0, length);

@@ -260,6 +260,17 @@ impl Brain {
 /// What a CTO answers when it is asked for a plan.
 fn planned(asked: &Value) -> Value {
     let text = asked.to_string();
+    if text.contains("to_the_operator") {
+        let clear = text.contains("The operator: Make it three");
+        let crew = if clear {
+            vec!["Write a third line."]
+        } else {
+            vec![]
+        };
+        return json!({"notes": "", "to_the_operator": "A line is missing. Two or three?",
+                      "the_crew_should": crew, "must_hold": ["There are three lines."],
+                      "examples": []});
+    }
     if text.contains("plan_or_questions") && text.contains("ASK ME") {
         let question = json!({"question": "Which one?", "suggestions": ["this", "that"]});
         return json!({"questions": [question], "summary": "", "tasks": []});
@@ -1371,6 +1382,99 @@ fn a_file_of_the_operators_own_is_not_written_over() {
     fs::remove_file(&own).expect("remove");
     page.do_press(&accept);
     assert_eq!(fs::read_to_string(&own).expect("read").trim(), "the crew's");
+}
+
+// ---------------------------------------------------------------------------
+// the talk about a stuck task
+// ---------------------------------------------------------------------------
+
+fn stuck(page: &Page, task: TaskId) -> bool {
+    matches!(page.state(task), TaskState::AwaitingOrders { .. })
+}
+
+#[test]
+fn the_cto_says_what_went_wrong_and_the_crew_waits_for_the_yes() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Plans);
+    let page = Page::open(&base);
+    let (task, _) = worked_on(&page, 1);
+    let other = page.task("something else");
+    let id = task.born().get();
+    let (status, why) =
+        page.press(&json!({"order": "talk", "task": other.born().get(), "text": ""}));
+    assert_eq!(status, 409);
+    assert!(why.contains("not stuck"), "{why}");
+
+    page.do_press(&json!({"order": "talk", "task": id, "text": ""}));
+    hears(&page, "talk_answered");
+    assert_eq!(page.over(), None);
+    // It read what the crew had changed, and what the check said of it.
+    assert!(brain.was_told("+two") && brain.was_told("what acceptance said"));
+    // Nobody said that the crew should go on, with this task or with another.
+    assert!(stuck(&page, task));
+    assert_eq!(page.state(other), TaskState::Queued);
+    let (status, why) = page.press(&json!({"order": "agree", "task": id}));
+    assert_eq!(status, 409);
+    assert!(why.contains("has not said"), "{why}");
+
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
+    let text = format!("Make it three, with {key}");
+    page.do_press(&json!({"order": "talk", "task": id, "text": text}));
+    let proposed = |e: &Event| matches!(e, Event::TalkAnswered { proposal, .. } if proposal.contains("- Write a third line."));
+    wait("the proposal", || {
+        page.events().iter().any(|(_, e)| proposed(e)).then_some(())
+    });
+    assert_eq!(page.over(), None);
+    assert!(stuck(&page, task));
+
+    page.do_press(&json!({"order": "agree", "task": id}));
+    wait("the crew to hear it", || {
+        let told = |a: &Value| {
+            let text = a.to_string();
+            text.contains("redirected this task") && text.contains("Write a third line.")
+        };
+        brain.asked().iter().any(told).then_some(())
+    });
+    assert_eq!(page.over(), None);
+    assert_ne!(page.state(other), TaskState::Queued);
+    let log = format!("{:?}", page.events());
+    assert!(
+        log.contains("Make it three") && !log.contains(&key),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_talk_is_left_while_the_cto_still_thinks() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Thinks);
+    let page = Page::open(&base);
+    let (task, _) = worked_on(&page, 1);
+    let id = task.born().get();
+    page.do_press(&json!({"order": "talk", "task": id, "text": "Why?"}));
+    wait("the CTO to think", || {
+        brain.was_told("The operator: Why?").then_some(())
+    });
+    let (status, why) = page.press(&json!({"order": "talk", "task": id, "text": "And?"}));
+    assert_eq!(status, 409);
+    assert!(why.contains("still at work"), "{why}");
+    page.do_press(&json!({"order": "leave", "task": id}));
+    assert_eq!(page.over(), None);
+    assert!(stuck(&page, task));
+    hears(&page, "talk_closed");
+    let answers = |e: &Event| matches!(e, Event::TalkAnswered { .. } | Event::TalkFailed { .. });
+    assert!(!page.events().iter().any(|(_, e)| answers(e)));
+}
+
+/// What the operator types goes on the log in three places.
+#[test]
+fn a_key_in_the_words_for_a_stuck_task_stays_out_of_the_log() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (task, _) = worked_on(&page, 1);
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
+    let prompt = format!("log in with {key}");
+    page.do_press(&json!({"order": "redirect", "task": task.born().get(), "prompt": prompt}));
+    let log = format!("{:?}", page.events());
+    assert!(log.contains("log in with") && !log.contains(&key), "{log}");
 }
 
 // ---------------------------------------------------------------------------

@@ -84,6 +84,8 @@ export class Convoy {
   step(b: Battle, dt: number) {
     const now = b.clock;
     this.trucks.forEach((t, i) => {
+      // the gate stands again, and so the supplies roll again
+      if (t.gone && !this.lost(b, t) && now - t.gone > 6) Object.assign(t, { due: 0, hit: 0, gone: 0, v: t.inside ? 1.2 : 1.7, s: t.s + 6 });
       if (t.gone) return;
       if (!t.due && this.lost(b, t)) t.due = now + 0.35 + this.trucks.slice(0, i).filter((o) => o.inside === t.inside).length * 0.55;
       // whoever is fired at stands on the brakes
