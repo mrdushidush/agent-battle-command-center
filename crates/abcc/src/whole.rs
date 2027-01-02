@@ -54,13 +54,15 @@ really there and not what should be.
 
 `there_and_back` is about work in which one part writes something down and \
 another part reads it. Take one thing with a name of three words, \"read a \
-book\", and do something with it first: change it, tick it, cross it out, \
-whatever this is about.
+book\".
 
 - `name`: \"read a book\", and nothing else. All the other fields are about the \
 thing with this name.
-- `stored`: everything that is kept about it now, field by field with the \
-values.
+- `done_to_it`: what somebody does with it before it is written down, one step \
+each. The first step puts it in. Then comes one step for every other thing that \
+the order lets them do with it: change it, tick it, cross it out.
+- `stored`: everything that is kept about it after the last step, field by field \
+with the values.
 - `written`: the exact line or text that the code writes for it. Only what the \
 code writes.
 - `pieces`: the exact pieces that the reading code cuts this line into, and \
@@ -126,9 +128,15 @@ const FORM: Schema = Schema {
     "there_and_back": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "stored", "written", "pieces", "stored_again", "same"],
+      "required": ["name", "done_to_it", "stored", "written", "pieces", "stored_again", "same"],
       "properties": {
         "name": { "type": "string", "enum": ["read a book"] },
+        "done_to_it": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "items": { "type": "string" }
+        },
         "stored": { "type": "string" },
         "written": { "type": "string" },
         "pieces": { "type": "string" },

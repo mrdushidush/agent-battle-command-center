@@ -108,17 +108,21 @@ abcc land t42                                           # it becomes a commit
 abcc review t42 <minutes>                               # what it cost you to read
 ```
 
-`abcc run` prints as it goes and takes a few minutes. When it ends, `board` shows
-the task at one of two words:
+`abcc run` prints as it goes and takes a few minutes. When it ends, `board` mostly
+shows the task at one of two words:
 
 | board says | what it means | what you do |
 |---|---|---|
 | `MISSION ACCOMPLISHED` | the gate measured every rung green | `abcc land t42` |
 | `INTERVENTION REQUIRED` | it stopped and is asking you | read `abcc replay t42`, then retry, `take` or `reject` |
 
+A task that you paused is `ON HOLD`. One that could not go on at all, because the model
+server was gone for instance, is finished and no longer on the board: `abcc board --all`
+shows it, and `abcc replay t42` says why.
+
 🚨 **`MISSION ACCOMPLISHED` is a measurement, never the model's opinion.** It
 means the gate ran the project's checks over the before/after pair and all of them
-exited 0. For Rust that is the test suite, and with a `clippy.toml` in the project also
+exited 0. For Rust that is the test suite, and with a `clippy.toml` or `.clippy.toml` in the project also
 `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`. For Python, JavaScript
 and TypeScript it is what the project has. `abcc checks` shows it for yours. What the model said about its own work is a `Claim` and cannot reach that
 word.
