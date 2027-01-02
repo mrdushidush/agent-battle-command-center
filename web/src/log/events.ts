@@ -143,7 +143,7 @@ export type Order =
   | { order: 'answer'; asked: number; allowed: boolean }
   | { order: 'accept'; task: number; attempt: number; unchecked?: boolean }
   | { order: 'again' | 'discard' | 'review'; task: number }
-  | { order: 'skip'; mission: number }
+  | { order: 'skip' | 'skip_whole'; mission: number }
   | { order: 'reviewer'; setting: { who: Who; model?: string } }
   | { order: 'give'; text: string; plan: boolean }
   | { order: 'reply'; mission: number; text: string }

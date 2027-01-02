@@ -191,7 +191,7 @@ impl Inner {
             findings,
             spent,
         } = match said {
-            Ok(review) => review.scrubbed(),
+            Ok(review) => review,
             Err(why) => {
                 store.append(Event::ReviewFailed {
                     mission,

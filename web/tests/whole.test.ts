@@ -36,6 +36,9 @@ describe('QA on a whole order', () => {
     expect(whole(asked, read([], 'It was stopped.'))).toMatchObject({ state: 'failed', why: 'It was stopped.' });
     expect(whole(asked, read([wrong]), { kind: 'attempt_started', task: TWO })).toBeNull();
     expect(fold(asked).tasks.get(ONE)!.whole).toBeNull();
+    // the program was closed in the middle, and the next run reads it again
+    expect(whole(asked, { kind: 'run_started' })).toBeNull();
+    expect(whole(asked, read([]), { kind: 'run_started' })?.state).toBe('read');
   });
 
   it('is what the bar tells about while the crew is at it, and not after the program broke off', () => {

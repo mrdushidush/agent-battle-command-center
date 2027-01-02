@@ -129,6 +129,9 @@ All major changes are written down here, the newest version first.
   - **It is the crew's own model**, so nothing leaves the computer. That is the difference to the reviewer, which stays off until somebody picks one.
   - **It decides nothing.** The report stands beside the result, and a button sends the work back with what it found. Nobody has to wait for it: whatever the operator orders next comes first, and QA reads after that.
   - **Two new events**, `whole_asked` and `whole_read`. A change that is too long for one go is not read in parts: a part can look wrong only because the rest is missing.
+  - **Found by Grok and fixed:** "Skip the review" stopped QA instead of the reviewer when both read the same order; each has its own button and its own order now. A reading that the end of the program had broken off was never done, and the page went on saying that QA reads; the log now says what is still to be read, and the next run reads it. What a reader says was shortened before it was cleaned, so a key on the cut stayed in part. And in the talk with the CTO, a try that had been paused hid what the tests had said before it; now those words come with a note on whether the files have changed since.
+  - **The first wording found nothing, and that was wrong.** The crew's score list crashed on a name with a space in it and named the wrong leader in one kind of tie, and QA called it complete. Several wordings were tried, with five changes to read, three of them with a fault. QA now makes up its own examples and follows the code with them, with thinking. That finds a part that is missing, and a list that forgets on loading what was crossed out. It gets only the titles of the tasks: it had taken the CTO's texts for the operator's words and called good work wrong. ⚠ It still misses the fault in that kind of tie. A local model is no second opinion from outside.
+  - **Found on the way:** an outside reviewer never heard what the operator had said during a battle when the order was a single task. Now it does.
 - **Room for the model, measured again (2027-01-02).** Every earlier measurement had the page open long before the model. Opened beside a loaded model (13.9 of 16 GB) at 3440x1440, it drew 5 pictures a second and then gave up, and right after loading a model it needed 24 seconds to recover. The model wrote 6 tokens a second in that time instead of 70. Windows kept moving pictures in and out of the card.
   - **It starts small** (`share.ts`): until the first answer about the model, and the large surfaces are only fetched when there is room for them. They are made smaller before they go to the card, not on it.
   - **It takes less beside a model:** 540 instead of 780 MB. Four million pixels at most, two samples for each, and the films of fire in half the size. Side by side nobody sees it.
@@ -756,7 +759,7 @@ not executable code. The agent uses its own built-in tools (bash, curl, file wri
 
 ### File Inventory (v2)
 
-**OpenClaw Skill (`D:\dev\battle-claw\`, 9 files, 553 lines):**
+**OpenClaw Skill (`battle-claw`, 9 files, 553 lines):**
 
 | File | Lines | Purpose | Status |
 |------|-------|---------|--------|

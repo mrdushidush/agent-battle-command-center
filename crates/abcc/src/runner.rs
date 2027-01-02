@@ -658,8 +658,8 @@ impl Crew for Runner {
             Order::Whole { mission } => self.whole(mission),
             Order::Drop { mission } => self.drop_order(mission),
             Order::Review { task } => self.0.review(TaskId::at(Seq::new(task)), true),
-            Order::Skip { mission } if self.0.wholes.skip(mission) => Ok(()),
             Order::Skip { mission } => self.0.reviews.skip(mission),
+            Order::SkipWhole { mission } => self.0.wholes.skip(mission),
             Order::Reviewer { setting } => serde_json::from_value::<Setting>(setting)
                 .map_err(|e| AppError::Refused(format!("Not a reviewer: {e}.")))
                 .and_then(|setting| setting.keep()),

@@ -141,6 +141,10 @@ pub enum Order {
     Skip {
         mission: i64,
     },
+    /// Don't wait for QA, which reads this whole order.
+    SkipWhole {
+        mission: i64,
+    },
     /// Who reads finished work from now on. Who there is, is the crew's business.
     Reviewer {
         setting: serde_json::Value,

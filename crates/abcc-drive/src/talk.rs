@@ -186,11 +186,11 @@ impl Planner<'_> {
             .filter(|l| matches!(l.event, Event::AttemptStarted { .. }))
             .map(|l| AttemptId::at(l.seq))
             .collect();
-        text += &self.last_try(&tries)?;
-
         let shas: Vec<&str> = history.iter().filter_map(taken).collect();
         let sha = |raw: &&str| Sha::parse(raw).ok();
         let (from, to) = (shas.first().and_then(sha), shas.last().and_then(sha));
+        text += &self.last_try(&tries, to.as_ref())?;
+
         if let (Some(from), Some(to)) = (from, to) {
             let patch = self.repo.patch_between(&from, &to)?;
             let patch = match patch.trim() {
@@ -216,7 +216,7 @@ impl Planner<'_> {
     }
 
     /// What the crew did last, what it said, and what the checks said.
-    fn last_try(&self, tries: &[AttemptId]) -> Result<String> {
+    fn last_try(&self, tries: &[AttemptId], now: Option<&Sha>) -> Result<String> {
         let Some(last) = tries.last() else {
             return Ok(String::new());
         };
@@ -245,7 +245,7 @@ impl Planner<'_> {
                 "What the coder said at the end, which can be wrong",
                 clipped(&report, MOST_OF_A_CHECK),
             ),
-            ("Checks that said no", self.checks(tries)?),
+            ("What the checks said", self.checks(tries, now)?),
         ] {
             if !what.trim().is_empty() {
                 let _ = write!(text, "\n## {head}\n\n{}\n", what.trim());
@@ -254,40 +254,58 @@ impl Planner<'_> {
         Ok(text)
     }
 
-    /// What the checks said to the work as it is now. They stop at the first one
-    /// that says no, and for a try that changed nothing that is the one which looks
-    /// for a change. What the others said before that still holds then.
-    fn checks(&self, tries: &[AttemptId]) -> Result<String> {
+    /// What the checks said last, and whether that was about the files as they are
+    /// now. They stop at the first one that says no, and for a try that changed
+    /// nothing that is the one which looks for a change. What the others said
+    /// before that still counts then. In a try that was stopped none of them ran.
+    fn checks(&self, tries: &[AttemptId], now: Option<&Sha>) -> Result<String> {
         let mut text = String::new();
-        for (back, attempt) in tries.iter().rev().enumerate() {
+        for attempt in tries.iter().rev() {
             let mut all: Vec<Outcome> = Vec::new();
             self.within(*attempt, |event| {
                 if let Event::RungRecorded { outcome, .. } = event {
                     all.push(outcome);
                 }
             })?;
-            if all.is_empty() {
-                break;
-            }
-            if back > 0 {
-                text += "The files have not changed since the try before that one. ";
-            }
-            let mut faults = all.iter().filter_map(|o| Some((o.rung(), o.fault()?)));
-            let Some((rung, fault)) = faults.next() else {
-                text += "There, no check said no.";
-                return Ok(text);
+            let Some(files) = all.iter().find_map(|o| match o {
+                Outcome::Measured(m) => Some(&m.sha),
+                Outcome::Unmeasured { .. } => None,
+            }) else {
+                continue;
             };
-            let fault = clipped(fault, MOST_OF_A_CHECK);
-            let _ = write!(text, "{}\n\n{fault}\n\n", asks(rung));
-            if rung != CHANGED {
+            let (rung, fault) = all
+                .iter()
+                .find_map(|o| Some((o.rung(), o.fault()?)))
+                .unzip();
+            if rung != Some(CHANGED) || !text.is_empty() {
+                text += if self.is_still(files, now) {
+                    "This is about the files as they are now. "
+                } else {
+                    "The files were changed after this, so it may not be true any more. "
+                };
+            }
+            match rung.zip(fault) {
+                None => text += "No check said no.",
+                Some((rung, fault)) => {
+                    let fault = clipped(fault, MOST_OF_A_CHECK);
+                    let _ = write!(text, "{}\n\n{fault}\n\n", asks(rung));
+                }
+            }
+            if rung != Some(CHANGED) {
                 return Ok(text);
             }
         }
-        if !text.is_empty() {
-            text += "The project's tests have never run on this work, so nobody knows yet \
-                     whether it is right.";
-        }
+        text += "The project's tests have never run on this work, so nobody knows yet whether \
+                 it is right.";
         Ok(text)
+    }
+
+    /// Whether nothing was changed since this snapshot.
+    fn is_still(&self, then: &str, now: Option<&Sha>) -> bool {
+        let (Ok(then), Some(now)) = (Sha::parse(then), now) else {
+            return false;
+        };
+        then == *now || matches!(self.repo.changed_between(&then, now), Ok(c) if c.is_empty())
     }
 
     /// Everything that is on the log about this try.

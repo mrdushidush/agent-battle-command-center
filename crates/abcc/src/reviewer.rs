@@ -134,25 +134,6 @@ pub(crate) struct Review {
     pub spent: Spent,
 }
 
-impl Review {
-    /// For the log: without passwords and keys.
-    pub(crate) fn scrubbed(mut self) -> Review {
-        self.verdict = ops::said(&self.verdict);
-        for Finding {
-            place,
-            problem,
-            shows,
-            ..
-        } in &mut self.findings
-        {
-            for text in [place, problem, shows] {
-                *text = ops::said(text);
-            }
-        }
-        self
-    }
-}
-
 /// The form as Claude's server wants it, which then holds Claude to it.
 fn schema() -> Value {
     let text = json!({ "type": "string" });
@@ -180,7 +161,9 @@ fn schema() -> Value {
     })
 }
 
-/// Reads the form, also with a sentence or a code fence around it.
+/// Reads the form, also with a sentence or a code fence around it. What comes out
+/// can go on the log: passwords and keys are gone, and it is cut after that,
+/// because half a key looks like none.
 pub(crate) fn read(text: &str) -> Result<Review, String> {
     let form = text
         .find('{')
@@ -193,7 +176,10 @@ pub(crate) fn read(text: &str) -> Result<Review, String> {
     // The serious ones first, and as they came otherwise.
     review.findings.sort_by_key(|f| !f.serious);
     review.findings.truncate(MOST_FINDINGS);
-    let cut = |text: &mut String| text.truncate(text.floor_char_boundary(LONG_TEXT));
+    let cut = |text: &mut String| {
+        *text = ops::said(text);
+        text.truncate(text.floor_char_boundary(LONG_TEXT));
+    };
     cut(&mut review.verdict);
     for finding in &mut review.findings {
         cut(&mut finding.place);
@@ -203,12 +189,21 @@ pub(crate) fn read(text: &str) -> Result<Review, String> {
     Ok(review)
 }
 
+/// One of the tasks that were made of an order.
+pub(crate) struct Part {
+    pub title: String,
+    /// What the crew was told, and that is the CTO's text.
+    pub words: String,
+    /// What the operator said while it ran.
+    pub later: Vec<String>,
+}
+
 /// The work of an order, as somebody gets it to read who knows nothing of it.
 pub(crate) struct Work<'a> {
     /// What the operator said.
     pub order: &'a str,
-    /// The tasks that were made of it, first to last: the title and the words.
-    pub tasks: &'a [(String, String)],
+    /// The tasks that were made of it, first to last.
+    pub tasks: &'a [Part],
     /// The checks that ran, with what came out.
     pub checks: &'a [String],
     pub patch: &'a str,
@@ -224,6 +219,8 @@ pub(crate) struct Reader {
     pub asked: &'static str,
     pub answer: &'static str,
     pub most: usize,
+    /// Whether they get the CTO's text for each task, and not only its title.
+    pub in_full: bool,
 }
 
 /// What goes out, and the changed files that are not all in it.
@@ -249,10 +246,19 @@ impl Work<'_> {
         let mut pages = (Vec::new(), Vec::new());
         let mut new = Vec::new();
         let _ = write!(text, "\n## What was ordered\n\n{}\n", self.order.trim());
-        if let [_, _, ..] = self.tasks {
+        let several = self.tasks.len() > 1;
+        if several {
             text.push_str("\n## The tasks that were made of it\n");
-            for (at, (title, words)) in self.tasks.iter().enumerate() {
-                let _ = write!(text, "\n### {}. {title}\n\n{}\n", at + 1, words.trim());
+        }
+        for (at, part) in self.tasks.iter().enumerate() {
+            if several {
+                let _ = write!(text, "\n### {}. {}\n", at + 1, part.title);
+                if reader.in_full {
+                    let _ = write!(text, "\n{}\n", part.words.trim());
+                }
+            }
+            for more in &part.later {
+                let _ = write!(text, "\nThe operator said later: {}\n", more.trim());
             }
         }
         text.push_str("\n## The checks that ran on this computer\n\n");
@@ -333,6 +339,7 @@ pub(crate) const OUTSIDE: Reader = Reader {
     asked: ASKED,
     answer: ANSWER,
     most: MOST,
+    in_full: true,
 };
 
 const ASKED: &str = "\
@@ -440,6 +447,37 @@ diff --git a/package-lock.json b/package-lock.json
         assert!(pages.left_out.is_empty());
     }
 
+    /// Also with one task, which is the order itself.
+    #[test]
+    fn what_the_operator_said_while_the_crew_ran_is_always_there() {
+        let part = |title: &str, later: &[&str]| Part {
+            title: title.to_owned(),
+            words: format!("{title} in the words of the CTO"),
+            later: later.iter().map(|&l| l.to_owned()).collect(),
+        };
+        let short = Reader {
+            in_full: false,
+            ..OUTSIDE
+        };
+        let one = [part("first", &["and wave"])];
+        let two = [part("first", &["and wave"]), part("second", &[])];
+        let text = |tasks, reader: &Reader| {
+            let work = Work {
+                tasks,
+                ..work("", &[])
+            };
+            work.pages(reader).text
+        };
+        assert!(text(&one, &OUTSIDE).contains("The operator said later: and wave"));
+        assert!(!text(&one, &OUTSIDE).contains("### 1."));
+        for reader in [&OUTSIDE, &short] {
+            let text = text(&two, reader);
+            assert!(text.contains("### 1. first\n"), "{text}");
+            assert!(text.contains("The operator said later: and wave\n\n### 2. second"));
+            assert_eq!(text.contains("words of the CTO"), reader.in_full);
+        }
+    }
+
     #[test]
     fn a_new_file_is_there_once() {
         let patch = "diff --git a/n.js b/n.js\nnew file mode 100644\n+all of it\n";
@@ -467,6 +505,10 @@ diff --git a/package-lock.json b/package-lock.json
         let found: Vec<&str> = review.findings.iter().map(|f| f.problem.as_str()).collect();
         assert_eq!(found, ["big", "small"]);
         assert_eq!(points(&review.findings), "1. a:1: big");
+        // A key that would be cut in the middle.
+        let long = format!("{} AKIA{}", "x".repeat(LONG_TEXT - 12), "A1B2C3D4E5F6G7H8");
+        let text = json!({"verdict": long, "findings": []}).to_string();
+        assert!(!read(&text).expect("a review").verdict.contains("AKIA"));
         for text in ["", "All good!", "{}", "}{", "{\"verdict\": \"x\"}"] {
             assert!(read(text).is_err(), "{text}");
         }

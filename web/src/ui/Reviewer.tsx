@@ -119,7 +119,7 @@ export function Whole({ task, status, open, onSent }: { task: TaskView; status: 
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-300 motion-reduce:animate-none" />
           QA reads the whole order. You don&apos;t have to wait for it.
         </p>
-        <Button disabled={busy} onClick={() => void press({ order: 'skip', mission: task.mission })}>
+        <Button disabled={busy} onClick={() => void press({ order: 'skip_whole', mission: task.mission })}>
           Skip it
         </Button>
         {wrong}

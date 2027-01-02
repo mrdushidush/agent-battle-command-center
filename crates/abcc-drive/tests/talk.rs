@@ -7,7 +7,7 @@ use std::process::Command;
 
 use abcc_core::attempt::{AttemptOutcome, Cause};
 use abcc_core::event::{Control, Event};
-use abcc_core::outcome::{Measurement, Outcome};
+use abcc_core::outcome::{Measurement, Outcome, Why};
 use abcc_core::redact::Secrets;
 use abcc_core::seq::{AttemptId, MissionId, Seq, TaskId, UnitId};
 use abcc_core::talk::{Standing, Talk, talks};
@@ -35,6 +35,8 @@ struct Desk {
     worktrees: PathBuf,
     store: Store,
     task: TaskId,
+    /// The newest snapshot.
+    files: String,
 }
 
 /// A task that the crew left with a change that does not pass.
@@ -64,6 +66,7 @@ fn desk() -> Desk {
         root,
         store,
         task,
+        files: String::new(),
     };
     desk.snapshot("before");
     let attempt = desk.begins();
@@ -106,7 +109,7 @@ impl Desk {
             attempt,
             outcome: Outcome::Measured(Measurement {
                 rung: rung.clone(),
-                sha: "0".repeat(40),
+                sha: self.files.clone(),
                 exit: 1,
                 counts: None,
                 detail: detail.clone(),
@@ -123,6 +126,7 @@ impl Desk {
         let git_ref = format!("refs/abcc/test/{name}");
         let repo = Repo::open(&self.root).expect("repo");
         let sha = repo.checkpoint(&git_ref, name).expect("checkpoint");
+        self.files = sha.to_string();
         self.log(Event::CheckpointTaken {
             task: self.task,
             sha: sha.to_string(),
@@ -224,13 +228,51 @@ fn what_the_tests_said_still_counts_after_a_try_that_changed_nothing() {
     let order = [
         "Did the last try change any file?",
         "it changed no file",
-        "The files have not changed since the try before",
+        "This is about the files as they are now",
         "Do the project's tests pass?",
         "left: 1, right: 2",
     ];
     let places = order.map(|said| first.find(said).expect(said));
     assert!(places.is_sorted(), "{first}");
     assert!(!first.contains("have never run"));
+}
+
+/// Somebody paused the crew or told it something else. No check ran then, and the
+/// words of the tests from before that are the newest there are.
+#[test]
+fn a_try_that_was_stopped_hides_nothing_from_the_cto() {
+    for changes in [false, true] {
+        let mut desk = desk();
+        let paused = desk.begins();
+        let gives = if changes { 3 } else { 1 };
+        let text = format!("pub fn one() -> u32 {{ {gives} }}\n");
+        fs::write(desk.root.join("src/lib.rs"), text).expect("write");
+        desk.snapshot("paused");
+        let (task, outcome) = (desk.task, AttemptOutcome::Uncertain { why: stopped() });
+        desk.log(Event::AttemptEnded {
+            task,
+            attempt: paused,
+            outcome,
+        });
+        let idle = desk.begins();
+        desk.is_refused(idle, "structural", "it changed no file");
+        git(&desk.root, &["checkout", "-q", "src/lib.rs"]);
+        desk.says("");
+        let seen = desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
+        let first = told(&seen[0]);
+        assert!(first.contains("left: 1, right: 2"), "{first}");
+        assert_eq!(first.contains("The files were changed after this"), changes);
+        assert_eq!(
+            first.contains("This is about the files as they are now"),
+            !changes
+        );
+    }
+}
+
+fn stopped() -> Why {
+    Why::Cancelled {
+        by: "the operator".to_owned(),
+    }
 }
 
 #[test]

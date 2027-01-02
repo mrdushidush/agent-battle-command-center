@@ -135,12 +135,55 @@ fn qa_steps_aside_for_an_order() {
         Event::WholeRead { why, .. } => why,
         _ => unreachable!(),
     });
-    assert_eq!(whys.collect::<Vec<_>>(), ["It was stopped.", ""]);
+    let whys: Vec<String> = whys.collect();
+    assert!(whys[0].contains("QA reads it after that"), "{whys:?}");
+    assert_eq!(whys[1], "");
     // The new task was won in between.
     let events = page.events();
     let at = |kind: &str| events.iter().rposition(|(_, e)| e.kind() == kind);
     assert!(at("attempt_ended") < at("whole_asked"));
     assert_eq!(heard(&events, "attempt_ended"), 3);
+}
+
+/// The program was closed while QA read, or before it got around to it again.
+#[test]
+fn what_was_not_finished_is_read_by_the_next_run() {
+    for broke_off in [true, false] {
+        let (brain, page) = winners();
+        let [(_, _), (second, attempt)] = two_parts(&page);
+        let mission = ordered(&page);
+        let attempt = AttemptId::at(Seq::new(attempt));
+        let mut store = page.log();
+        let task = second;
+        let asked = Event::WholeAsked {
+            mission,
+            task,
+            attempt,
+        };
+        store.append(asked).expect("asked");
+        if !broke_off {
+            let put_off = Event::WholeRead {
+                mission,
+                task,
+                attempt,
+                verdict: String::new(),
+                findings: Vec::new(),
+                why: "Something else came first. QA reads it after that.".to_owned(),
+            };
+            store.append(put_off).expect("put off");
+        }
+        page.do_press(&json!({"order": "start"}));
+        assert_eq!(page.over(), None);
+        let Some(Event::WholeRead { why, findings, .. }) = reports(&page).pop() else {
+            panic!("no report")
+        };
+        assert_eq!((why.as_str(), findings.len()), ("", 1));
+        assert!(brain.was_told("the first file"));
+
+        page.do_press(&json!({"order": "start"}));
+        assert_eq!(page.over(), None);
+        assert_eq!(brain.times_told("An order is done"), 1);
+    }
 }
 
 /// Somebody who has seen enough does not have to wait for it, nor does it come later.
@@ -160,7 +203,9 @@ fn nobody_has_to_wait_for_qa() {
             page.do_press(&json!({"order": "accept", "task": last, "attempt": attempt}));
         } else {
             let mission = ordered(&page).born().get();
-            page.do_press(&json!({"order": "skip", "mission": mission}));
+            let skip = json!({"order": "skip", "mission": mission});
+            assert_eq!(page.press(&skip).0, 409, "that is the reviewer's");
+            page.do_press(&json!({"order": "skip_whole", "mission": mission}));
         }
         assert_eq!(page.over(), None);
         page.do_press(&json!({"order": "start"}));

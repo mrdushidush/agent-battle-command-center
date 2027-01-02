@@ -221,6 +221,11 @@ export function take(campaign: Campaign, logged: Logged): Written | null {
     return null;
   }
   if (event.kind === 'mission_created') campaign.missions.set(seq, event.title);
+  // the program was closed while QA read, and this is the next one
+  if (event.kind === 'run_started') {
+    for (const t of campaign.tasks.values()) if (t.whole?.state === 'reading') campaign.tasks.set(t.id, { ...t, whole: null });
+    return null;
+  }
   // the CTO's words are filed under the number of the mission
   const order = 'mission' in event && !('task' in event) ? event.mission : 'attempt' in event && !('task' in event) && campaign.orders.has(event.attempt) ? event.attempt : undefined;
   if (order !== undefined) {

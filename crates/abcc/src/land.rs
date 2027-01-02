@@ -539,20 +539,24 @@ pub(crate) fn for_review(
     let mut tasks = Vec::new();
     for (id, _) in &parts {
         let part = traced(&replay, *id)?;
-        let mut words = part.prompt.clone();
+        let mut later = Vec::new();
         for logged in store.task_history(*id)? {
             if let Event::ControlApplied {
                 control: Control::Redirect { prompt },
                 ..
             } = logged.event
             {
-                let _ = write!(words, "\n\nLater: {prompt}");
+                later.push(prompt);
             }
         }
-        tasks.push((part.title.clone(), words));
+        tasks.push(reviewer::Part {
+            title: part.title.clone(),
+            words: part.prompt.clone(),
+            later,
+        });
     }
     // The order itself as the only task: once is enough.
-    tasks.retain(|(_, words)| *words != order);
+    tasks.retain(|part| part.words != order || !part.later.is_empty());
 
     let rungs = trace.attempts.last().map_or(&[][..], |a| &a.rungs);
     let checks: Vec<String> = rungs.iter().map(in_short).collect();
