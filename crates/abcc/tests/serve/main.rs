@@ -388,15 +388,16 @@ impl Page {
         more: impl FnOnce(&Path) -> Vec<(&'static str, OsString)>,
     ) -> Page {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().join("subject");
-        git(dir.path(), &["init", "-q", "-b", "main", "subject"]);
+        let place = long(dir.path());
+        let root = place.join("subject");
+        git(&place, &["init", "-q", "-b", "main", "subject"]);
         git(&root, &["config", "user.email", "test@example.invalid"]);
         git(&root, &["config", "user.name", "test"]);
         fs::write(root.join("notes.txt"), "one\n").expect("write");
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "first"]);
 
-        let home = dir.path().join("home");
+        let home = place.join("home");
         // The real program, with its own output: a run that waits for something
         // only `main` holds is a thing a call into the library can't show.
         let mut serve = OsCommand::new(env!("CARGO_BIN_EXE_abcc"));
@@ -1154,6 +1155,14 @@ fn left(
     started.seq.get()
 }
 
+/// The folder by its full name, as the program says it. On Windows the one for
+/// temporary files can come with a short one, like `RUNNER~1`.
+fn long(path: &Path) -> PathBuf {
+    let path = fs::canonicalize(path).expect("a folder");
+    let text = path.display().to_string();
+    text.strip_prefix(r"\\?\").map_or(path, PathBuf::from)
+}
+
 fn commits(root: &Path) -> Vec<String> {
     let out = OsCommand::new("git")
         .current_dir(root)
@@ -1200,10 +1209,9 @@ fn the_operator_reads_the_work_and_accepts_it() {
     fs::write(page.root().join("notes.txt"), "one\n").expect("write");
 
     page.do_press(&accept(attempt));
-    assert_eq!(
-        fs::read_to_string(page.root().join("notes.txt")).expect("read"),
-        "one\ntwo\n"
-    );
+    // By lines: how they end is up to git's settings on this computer.
+    let notes = fs::read_to_string(page.root().join("notes.txt")).expect("read");
+    assert_eq!(notes.lines().collect::<Vec<_>>(), ["one", "two"]);
     assert_eq!(commits(&page.root()).len(), 2);
     assert!(commits(&page.root())[0].starts_with("add a line\n"));
     let after = page.result(id).1;

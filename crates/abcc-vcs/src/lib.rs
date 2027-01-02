@@ -582,15 +582,27 @@ impl Repo {
     /// was `normal` until 2027-01-01, and one stray note in a repository kept
     /// every landing away from it.
     ///
+    /// It refuses too much in one case that is common on Windows: with
+    /// `core.autocrlf`, which the installer of git suggests, a file that is written
+    /// again with the other line ends counts as changed, although `git diff` finds
+    /// nothing in it. Then git is told to look at it again. That changes no content,
+    /// neither in the files nor in what is staged, and the patch applies after it.
+    ///
     /// # Errors
     ///
     /// Fails if git will not answer.
     pub fn is_clean(&self) -> Result<bool> {
-        let out = run(
-            &self.root,
-            ["status", "--porcelain", "--untracked-files=no"],
-        )?;
-        Ok(out.trim().is_empty())
+        let empty = |args: &[&str]| run(&self.root, args).map(|out| out.trim().is_empty());
+        let status = ["status", "--porcelain", "--untracked-files=no"];
+        if empty(&status)? {
+            return Ok(true);
+        }
+        let same = empty(&["diff", "--cached", "--name-only"])? && empty(&["diff", "--name-only"])?;
+        if !same {
+            return Ok(false);
+        }
+        run(&self.root, ["add", "--update"])?;
+        empty(&status)
     }
 
     /// Apply a patch to the working tree **and the index**, three-way where the

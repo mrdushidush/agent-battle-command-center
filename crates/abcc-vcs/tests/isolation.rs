@@ -531,3 +531,36 @@ fn checkpoint_refs_live_in_one_namespace() {
         "refs/abcc/checkpoints/m17/4242"
     );
 }
+
+/// 2027-01-02, seen on a Windows machine of GitHub: with the line ends that the
+/// installer of git suggests, a file saved with the others counted as somebody's
+/// uncommitted work, although nothing in it was different.
+#[test]
+fn a_file_with_other_line_ends_and_the_same_text_is_no_work_of_the_operator() {
+    let (_dir, root) = fixture();
+    git(&root, &["config", "core.autocrlf", "true"]);
+    let file = root.join("notes.txt");
+    let save = |text: &str| {
+        // In the same moment git would look into the file by itself.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(&file, text).expect("write");
+    };
+    save("one\n");
+    git(&root, &["add", "notes.txt"]);
+    git(&root, &["commit", "-qm", "notes"]);
+    fs::remove_file(&file).expect("remove");
+    git(&root, &["checkout", "-q", "--", "notes.txt"]);
+    assert_eq!(fs::read_to_string(&file).expect("read"), "one\r\n");
+    let repo = Repo::open(&root).expect("repo");
+
+    save("one\n");
+    assert!(repo.is_clean().expect("clean"));
+    // What really is different still counts, and also when it is only staged.
+    save("mine\n");
+    assert!(!repo.is_clean().expect("clean"));
+    git(&root, &["add", "notes.txt"]);
+    save("one\n");
+    assert!(!repo.is_clean().expect("clean"));
+    git(&root, &["add", "notes.txt"]);
+    assert!(repo.is_clean().expect("clean"));
+}
