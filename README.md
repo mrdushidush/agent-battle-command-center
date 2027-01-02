@@ -6,7 +6,11 @@
 
 Every order is an attack on one enemy fortress, and every one looks different: outposts and cannons outside, a wall with a gate, radar, factory and power plant behind it, and the headquarters deepest inside. Your tasks are the targets, from the outside in. With the right mouse button you turn the land and look at it from above or from the side. The machines on the road are your crew: scout cars, the Coder's tanks, QA's rocket launchers, the CTO's helicopters. The tanks fire while the model's code comes in, and faster when it writes more; the code itself runs across the wall screen. The story is real: who is at work, what is under attack, what failed and what fell all comes from the program's log. Only which tank or cannon gets hit in between is for show.
 
-![Out in the field: seven of 63 tests failed, so the tanks burn while QA's rockets are still in the air. The next wave comes with the next try](docs/images/field.jpg)
+![The battle from the side: tanks burn in front of the gate, rockets fly into the fortress, and the headquarters stands behind the wall](docs/images/battle.jpg)
+
+Every order gets a fortress of its own, in one of eight landscapes. Six of them:
+
+![Six fortresses: in the woods, in the snow, in a canyon, between streams of lava, by the sea, and in a ruined city](docs/images/landscapes.jpg)
 
 ABCC is one program. No Docker, no database server, no account. The model runs in [LM Studio](https://lmstudio.ai) on your graphics card.
 
@@ -21,6 +25,8 @@ ABCC is one program. No Docker, no database server, no account. The model runs i
 | The plan | The result | The statistics |
 |---|---|---|
 | ![The CTO's plan, and the button that starts it](docs/images/plan.jpg) | ![All tests pass, and QA still found a name that can't be read back. Below it the change, line by line](docs/images/result.jpg) | ![Won and lost by level and by model, and the orders to watch again](docs/images/statistics.jpg) |
+
+![Out in the field: seven of 63 tests failed, so the tanks burn while QA's rockets are still in the air. The next wave comes with the next try](docs/images/field.jpg)
 
 Every order can be watched again like a film. You hear real guns, 96 radio voices comment on the battle, and a metal band plays as long as somebody fights. Each of them has its own volume, and one switch turns everything off. If "under attack" is not your language, another switch says "in work".
 
