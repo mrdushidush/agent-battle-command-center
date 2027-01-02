@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use abcc_core::event::{Control, Event, Logged};
+use abcc_core::review::Finding;
 use abcc_core::seq::{MissionId, TaskId};
 use abcc_core::task::{Command, TaskState};
 use abcc_engine::control::{ControlHandle, ControlPoint, Watch};
@@ -187,7 +188,7 @@ impl Inner {
         };
         let Review {
             verdict,
-            findings,
+            mut findings,
             spent,
         } = match said {
             Ok(review) => review,
@@ -197,11 +198,23 @@ impl Inner {
                     task,
                     attempt,
                     by,
-                    why,
+                    // its first line can be anything that its program printed
+                    why: ops::said(&why),
                 })?;
                 return Ok(());
             }
         };
+        for Finding {
+            place,
+            problem,
+            shows,
+            ..
+        } in &mut findings
+        {
+            for text in [place, problem, shows] {
+                *text = ops::said(text);
+            }
+        }
         let points = points(&findings);
         // Asked before the new review is on the log, and while no button works.
         let _one = locked(&self.orders);
@@ -211,7 +224,7 @@ impl Inner {
             task,
             attempt,
             by: by.clone(),
-            verdict,
+            verdict: ops::said(&verdict),
             findings,
             spent,
         })?;

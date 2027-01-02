@@ -331,6 +331,29 @@ fn a_red_suite_stops_the_ladder_at_the_acceptance_rung() {
     assert_eq!(rungs(&measured), vec!["structural", "acceptance"]);
 }
 
+/// What a check prints goes onto the log, to the operator and to the model.
+#[test]
+fn a_key_that_a_test_prints_stays_out_of_the_result() {
+    let (_dir, root) = fixture();
+    let repo = Repo::open(&root).expect("open");
+    let before = snapshot(&repo, 1);
+    fs::write(root.join("src/lib.rs"), "pub fn one() -> u32 { 2 }\n").expect("write");
+    let after = snapshot(&repo, 2);
+
+    // Put together here, so that nobody takes this file for a leak.
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
+    let prints = if cfg!(windows) {
+        format!("echo test result: FAILED. 1 passed; 1 failed; {key} & exit 101")
+    } else {
+        format!("echo 'test result: FAILED. 1 passed; 1 failed; {key}'; exit 101")
+    };
+    let suite: Vec<&'static str> = vec![RED_SUITE[0], RED_SUITE[1], prints.leak()];
+    let gate = Gate::open(&repo, &root).with_toolchain(scripted(suite.leak()));
+    let said = format!("{:?}", gate.measure(&before, &after));
+    assert!(said.contains("1 failed"), "{said}");
+    assert!(!said.contains(&key), "{said}");
+}
+
 // ---------------------------------------------------------------------------
 // the veto
 // ---------------------------------------------------------------------------

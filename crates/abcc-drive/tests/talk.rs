@@ -66,34 +66,11 @@ fn desk() -> Desk {
         task,
     };
     desk.snapshot("before");
-    let attempt = desk.log(Event::AttemptStarted {
-        task,
-        unit: UnitId(0),
-        cause: Cause::Fresh,
-        checkpoint_from: None,
-    });
-    let attempt = AttemptId::at(attempt);
+    let attempt = desk.begins();
     fs::write(desk.root.join("src/lib.rs"), "pub fn one() -> u32 { 1 }\n").expect("write");
     desk.snapshot("after");
     git(&desk.root, &["checkout", "-q", "src/lib.rs"]);
-    desk.log(Event::RungRecorded {
-        attempt,
-        outcome: Outcome::Measured(Measurement {
-            rung: "acceptance".to_owned(),
-            sha: "0".repeat(40),
-            exit: 1,
-            counts: None,
-            detail: "left: 1, right: 2".to_owned(),
-        }),
-    });
-    desk.log(Event::AttemptEnded {
-        task,
-        attempt,
-        outcome: AttemptOutcome::Refused {
-            rung: "acceptance".to_owned(),
-            detail: "no".to_owned(),
-        },
-    });
+    desk.is_refused(attempt, "acceptance", "left: 1, right: 2");
     desk.log(Event::ControlApplied {
         task,
         control: Control::Redirect {
@@ -111,6 +88,35 @@ fn desk() -> Desk {
 impl Desk {
     fn log(&mut self, event: Event) -> Seq {
         self.store.append(event).expect("log").seq
+    }
+
+    fn begins(&mut self) -> AttemptId {
+        let attempt = self.log(Event::AttemptStarted {
+            task: self.task,
+            unit: UnitId(0),
+            cause: Cause::Fresh,
+            checkpoint_from: None,
+        });
+        AttemptId::at(attempt)
+    }
+
+    fn is_refused(&mut self, attempt: AttemptId, rung: &str, detail: &str) {
+        let (rung, detail) = (rung.to_owned(), detail.to_owned());
+        self.log(Event::RungRecorded {
+            attempt,
+            outcome: Outcome::Measured(Measurement {
+                rung: rung.clone(),
+                sha: "0".repeat(40),
+                exit: 1,
+                counts: None,
+                detail: detail.clone(),
+            }),
+        });
+        self.log(Event::AttemptEnded {
+            task: self.task,
+            attempt,
+            outcome: AttemptOutcome::Refused { rung, detail },
+        });
     }
 
     fn snapshot(&mut self, name: &str) {
@@ -203,6 +209,45 @@ fn the_cto_reads_what_the_crew_left_and_proposes() {
     );
     // Nothing of it is left on the disk.
     assert_eq!(fs::read_dir(&desk.worktrees).expect("dir").count(), 0);
+}
+
+/// A try that changes nothing is refused for that, and no test runs. The words of
+/// the last test are still true then, and without them wrong work looks done.
+#[test]
+fn what_the_tests_said_still_counts_after_a_try_that_changed_nothing() {
+    let mut desk = desk();
+    let idle = desk.begins();
+    desk.is_refused(idle, "structural", "it changed no file");
+    desk.says("");
+    let seen = desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
+    let first = told(&seen[0]);
+    let order = [
+        "Did the last try change any file?",
+        "it changed no file",
+        "The files have not changed since the try before",
+        "Do the project's tests pass?",
+        "left: 1, right: 2",
+    ];
+    let places = order.map(|said| first.find(said).expect(said));
+    assert!(places.is_sorted(), "{first}");
+    assert!(!first.contains("have never run"));
+}
+
+#[test]
+fn what_the_operator_wants_is_not_lost_when_an_answer_fails() {
+    let mut desk = desk();
+    desk.says("Round it up");
+    let none = || Script::says("nothing");
+    desk.answer(vec![Script::says("x"), none(), none()], None);
+    desk.says("");
+    let seen = desk.answer(vec![Script::says("x"), Script::says(PROPOSES)], None);
+    for call in &seen {
+        assert!(told(call).contains("> Round it up\n"), "{}", told(call));
+    }
+    // Answered, it is not said as if it were new.
+    desk.says("");
+    let seen = desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
+    assert!(!told(&seen[0]).contains("> Round it up\n"));
 }
 
 #[test]

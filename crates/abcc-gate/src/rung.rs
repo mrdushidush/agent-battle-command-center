@@ -12,6 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use abcc_core::outcome::{Measurement, Outcome, Reading, Why};
+use abcc_core::redact::Secrets;
 use abcc_engine::child::{Spawn, ToolChild};
 use abcc_engine::control::Watch;
 use abcc_vcs::{Change, VcsError};
@@ -121,6 +122,14 @@ pub(crate) fn structural(sha: &str, diff: Result<&Vec<Change>, &VcsError>) -> Ou
     })
 }
 
+/// Where a check runs, for how long at most, and what must not get out of it.
+pub(crate) struct Place<'a> {
+    pub root: &'a Path,
+    pub watch: &'a Watch,
+    pub budget: Duration,
+    pub secrets: &'a Secrets,
+}
+
 /// The two rungs that run a program, which is the only honest probe there is.
 ///
 /// ⚠ **A name that resolves is not a working interpreter** (F312), and a non-zero
@@ -135,14 +144,16 @@ pub(crate) fn structural(sha: &str, diff: Result<&Vec<Change>, &VcsError>) -> Ou
 /// the same killability from the control thread (F491) that a tool call gets. A
 /// gate with its own process code is a gate where those three facts can quietly
 /// stop being true.
+///
+/// 🚨 The output goes through the scrubber here and before anything is cut from
+/// it. From here it goes onto the log, into the question to the operator, and to
+/// the model, and a test that prints a key would leave it in all three.
 pub(crate) fn spawned(
     rung: Rung,
     sha: &str,
-    root: &Path,
     argv: &[&str],
     reading: Reading,
-    watch: &Watch,
-    budget: Duration,
+    at: &Place<'_>,
 ) -> Outcome {
     let name = rung.name().to_owned();
     let Some((program, rest)) = argv.split_first() else {
@@ -153,15 +164,15 @@ pub(crate) fn spawned(
             },
         };
     };
-    let spawn = Spawn::new(*program, root)
+    let spawn = Spawn::new(*program, at.root)
         .args(rest.iter().map(OsString::from))
-        .budget(budget);
+        .budget(at.budget);
 
     let child = match ToolChild::spawn(&spawn) {
         Ok(child) => child,
         Err(why) => return Outcome::Unmeasured { rung: name, why },
     };
-    let finished = child.finish_watching(watch);
+    let finished = child.finish_watching(at.watch);
 
     // A timeout or an operator's halt is an absence, not a red suite: the
     // process may still be alive, and `TerminateProcess` hands back exit 1
@@ -181,6 +192,7 @@ pub(crate) fn spawned(
     // cargo puts diagnostics on stderr and the test summary on stdout, and the
     // evidence a rung reports has to be able to come from either.
     let out = format!("{}\n{}", finished.stdout, finished.stderr);
+    let out = at.secrets.scrub(out).text.into_string();
     reading.classify(&name, sha, exit, &out)
 }
 
@@ -208,14 +220,7 @@ pub(crate) fn spawned(
 /// the rest of the ladder cannot be reported as passed once a command in it
 /// could not be run. That is the same rule [`crate::Gate::measure`] applies one
 /// level up.
-pub(crate) fn standard(
-    rung: Rung,
-    sha: &str,
-    root: &Path,
-    commands: &[&[&str]],
-    watch: &Watch,
-    budget: Duration,
-) -> Outcome {
+pub(crate) fn standard(rung: Rung, sha: &str, commands: &[&[&str]], at: &Place<'_>) -> Outcome {
     let name = rung.name().to_owned();
     if commands.is_empty() {
         return Outcome::Unmeasured {
@@ -232,7 +237,7 @@ pub(crate) fn standard(
         // `ExitOnly`: a standard's verdict is its exit status. There is no
         // `test result:` line to read and deriving a count from a linter's prose
         // is what ADR-0009 §5 exists to forbid.
-        let outcome = spawned(rung, sha, root, argv, Reading::ExitOnly, watch, budget);
+        let outcome = spawned(rung, sha, argv, Reading::ExitOnly, at);
         match outcome {
             Outcome::Measured(m) if m.exit == 0 => passed.push(spelled),
             Outcome::Measured(m) => {

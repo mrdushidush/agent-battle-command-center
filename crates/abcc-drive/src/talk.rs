@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 
 use abcc_core::event::{Event, Logged};
+use abcc_core::outcome::Outcome;
 use abcc_core::seq::{AttemptId, TaskId};
 use abcc_core::talk::{Line, Talk};
 use abcc_engine::control::ControlPoint;
@@ -179,13 +180,12 @@ impl Planner<'_> {
                 clipped(question, MOST_OF_A_CHECK)
             );
         }
-        let last = history.iter().rev().find_map(|l| match l.event {
-            Event::AttemptStarted { .. } => Some(AttemptId::at(l.seq)),
-            _ => None,
-        });
-        if let Some(last) = last {
-            text += &self.last_try(last)?;
-        }
+        let tries: Vec<AttemptId> = history
+            .iter()
+            .filter(|l| matches!(l.event, Event::AttemptStarted { .. }))
+            .map(|l| AttemptId::at(l.seq))
+            .collect();
+        text += &self.last_try(&tries)?;
 
         let shas: Vec<&str> = history.iter().filter_map(taken).collect();
         let sha = |raw: &&str| Sha::parse(raw).ok();
@@ -199,7 +199,7 @@ impl Planner<'_> {
             let _ = write!(
                 text,
                 "\n## What all tries together have changed for this task so far\n\n\
-                 This is done: it is in the files in front of you, and the next try goes on from \
+                 It is in the files in front of you, right or wrong, and the next try goes on from \
                  there.\n\n{patch}\n"
             );
             return Ok((text, to));
@@ -214,50 +214,28 @@ impl Planner<'_> {
         Ok((text, sha))
     }
 
-    /// What the crew did last in this try, what it said, and what the checks said.
-    fn last_try(&self, attempt: AttemptId) -> Result<String> {
+    /// What the crew did last, what it said, and what the checks said.
+    fn last_try(&self, tries: &[AttemptId]) -> Result<String> {
+        let Some(last) = tries.last() else {
+            return Ok(String::new());
+        };
         let mut steps: Vec<String> = Vec::new();
-        let mut checks = String::new();
         let mut report = String::new();
-        let mut since = attempt.born();
-        'log: loop {
-            let page = self.store.read_from(since, RUNGS_PAGE)?;
-            let Some(last) = page.last() else { break };
-            since = last.seq;
-            for logged in page {
-                match logged.event {
-                    Event::ToolCallEnded {
-                        attempt: of,
-                        tool,
-                        exit,
-                        output,
-                        ..
-                    } if of == attempt => {
-                        let output = output.as_ref().map_or("", |o| o.as_str());
-                        let first = clipped(output.lines().next().unwrap_or_default(), 200);
-                        let failed = exit.is_some_and(|exit| exit != 0);
-                        let failed = if failed { " (it failed)" } else { "" };
-                        steps.push(format!("- {tool}: {first}{failed}"));
-                    }
-                    Event::ClaimRecorded { attempt: of, claim }
-                        if of == attempt && claim.by == Head::Builders.to_string() =>
-                    {
-                        report = claim.text;
-                    }
-                    Event::RungRecorded {
-                        attempt: of,
-                        outcome,
-                    } if of == attempt => {
-                        if let Some(fault) = outcome.fault() {
-                            let fault = clipped(fault, MOST_OF_A_CHECK);
-                            let _ = write!(checks, "{}\n\n{fault}\n\n", asks(outcome.rung()));
-                        }
-                    }
-                    Event::AttemptEnded { attempt: of, .. } if of == attempt => break 'log,
-                    _ => {}
-                }
+        self.within(*last, |event| match event {
+            Event::ToolCallEnded {
+                tool, exit, output, ..
+            } => {
+                let output = output.as_ref().map_or("", |o| o.as_str());
+                let first = clipped(output.lines().next().unwrap_or_default(), 200);
+                let failed = exit.is_some_and(|exit| exit != 0);
+                let failed = if failed { " (it failed)" } else { "" };
+                steps.push(format!("- {tool}: {first}{failed}"));
             }
-        }
+            Event::ClaimRecorded { claim, .. } if claim.by == Head::Builders.to_string() => {
+                report = claim.text;
+            }
+            _ => {}
+        })?;
         let mut text = String::new();
         let steps = &steps[steps.len().saturating_sub(LAST_STEPS)..];
         for (head, what) in [
@@ -266,13 +244,70 @@ impl Planner<'_> {
                 "What the coder said at the end, which can be wrong",
                 clipped(&report, MOST_OF_A_CHECK),
             ),
-            ("Checks that said no", checks),
+            ("Checks that said no", self.checks(tries)?),
         ] {
             if !what.trim().is_empty() {
                 let _ = write!(text, "\n## {head}\n\n{}\n", what.trim());
             }
         }
         Ok(text)
+    }
+
+    /// What the checks said to the work as it is now. They stop at the first one
+    /// that says no, and for a try that changed nothing that is the one which looks
+    /// for a change. What the others said before that still holds then.
+    fn checks(&self, tries: &[AttemptId]) -> Result<String> {
+        let mut text = String::new();
+        for (back, attempt) in tries.iter().rev().enumerate() {
+            let mut all: Vec<Outcome> = Vec::new();
+            self.within(*attempt, |event| {
+                if let Event::RungRecorded { outcome, .. } = event {
+                    all.push(outcome);
+                }
+            })?;
+            if all.is_empty() {
+                break;
+            }
+            if back > 0 {
+                text += "The files have not changed since the try before that one. ";
+            }
+            let mut faults = all.iter().filter_map(|o| Some((o.rung(), o.fault()?)));
+            let Some((rung, fault)) = faults.next() else {
+                text += "There, no check said no.";
+                return Ok(text);
+            };
+            let fault = clipped(fault, MOST_OF_A_CHECK);
+            let _ = write!(text, "{}\n\n{fault}\n\n", asks(rung));
+            if rung != CHANGED {
+                return Ok(text);
+            }
+        }
+        if !text.is_empty() {
+            text += "The project's tests have never run on this work, so nobody knows yet \
+                     whether it is right.";
+        }
+        Ok(text)
+    }
+
+    /// Everything that is on the log about this try.
+    fn within(&self, attempt: AttemptId, mut each: impl FnMut(Event)) -> Result<()> {
+        let mut since = attempt.born();
+        loop {
+            let page = self.store.read_from(since, RUNGS_PAGE)?;
+            let Some(last) = page.last() else {
+                return Ok(());
+            };
+            since = last.seq;
+            for logged in page {
+                if logged.event.attempt() != Some(attempt) {
+                    continue;
+                }
+                if matches!(logged.event, Event::AttemptEnded { .. }) {
+                    return Ok(());
+                }
+                each(logged.event);
+            }
+        }
     }
 }
 
@@ -283,15 +318,18 @@ fn taken(logged: &Logged) -> Option<&str> {
     }
 }
 
+/// The check that looks for a change.
+const CHANGED: &str = "structural";
+
 /// What a check is about. The names mean nothing to somebody who did not build it.
 fn asks(rung: &str) -> &str {
     match rung {
         // 2027-01-02: the work was done in the first try, the second found nothing left to
         // do, and the CTO took the refusal for work that was never saved.
-        "structural" => {
-            "Did the last try change any file? It only compares the files before and after the \
-             last try. When an earlier try had done everything already, it says no although \
-             nothing is wrong with the work:"
+        CHANGED => {
+            "Did the last try change any file? This only compares the files before and after the \
+             last try, and what earlier tries did is still there. So it does not say whether the \
+             work is right or wrong:"
         }
         "acceptance" => "Do the project's tests pass?",
         "standard" => "Does the work follow the project's own rules?",
@@ -361,12 +399,15 @@ fn said_so_far(talk: &Talk) -> String {
 /// What the operator said last, once more and at the very end. 2027-01-02: asked for
 /// something new, the champion answered that everything in the task was done.
 fn wish(talk: &Talk) -> String {
-    let last = talk.said.iter().rev().find_map(|said| match said {
-        Line::Operator(words) => Some(words.trim()),
+    // Without words they only want the last ones tried again.
+    let open = talk.said.iter().rev();
+    let mut open = open.take_while(|said| !matches!(said, Line::Cto { .. }));
+    let last = open.find_map(|said| match said {
+        Line::Operator(words) if !words.trim().is_empty() => Some(words.trim()),
         _ => None,
     });
     match last {
-        None | Some("") => String::new(),
+        None => String::new(),
         Some(words) => format!(
             "\nThe last thing the operator said is this:\n\n> {}\n\n\
              It is about this task and what was made for it, unless they name something else. \
@@ -395,8 +436,9 @@ fn looking(so_far: &str, talk: &Talk) -> String {
          What stands above is only a report, and a guess from it is often wrong. Then work it out \
          with the real values. The code can be wrong, and so can a test that the crew wrote \
          itself, and so can the task: it may ask for two things that can't both be true, or leave \
-         out the one thing that matters. And it can be that nothing is wrong any more, because \
-         everything that was asked for is there. Read no more than you need for that, and then \
+         out the one thing that matters. It can also be that the last try had nothing left to do. \
+         Say that only if everything that was asked for is in the files, comes out right with \
+         real values, and no test above says no. Read no more than you need for that, and then \
          stop asking for tools.\n\n\
          Write down in 20 lines at most what goes wrong, in which file and function, how you know, \
          and what has to be different. If the operator asked something, find the answer to that, \
@@ -423,8 +465,9 @@ fn answering(so_far: &str, talk: &Talk, found: &str) -> String {
          Two answers leave the three lists empty. When only the operator can decide something, \
          like which one of two things is right that can't both be true, ask them that one \
          question, and wait for what they say. And when everything that was asked \
-         for is there and right, in the task and in this talk, there is nothing to tell the crew: \
-         say that the work is done, and that they can look at what it changed and accept it.\n\n\
+         for is there and right, in the task and in this talk, and no test says no, there is \
+         nothing to tell the crew: say that the work is done, and that they can look at what it \
+         changed and accept it.\n\n\
          The other three are what the crew is told when it goes on. The operator reads them first \
          and then says yes or no, so they have to fit to your answer. The crew also sees the task \
          from above, and where the two differ, this counts. What it was told since then it does \

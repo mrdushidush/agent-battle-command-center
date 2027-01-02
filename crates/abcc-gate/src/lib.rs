@@ -96,6 +96,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use abcc_core::outcome::{Headline, Outcome, Report, Why};
+use abcc_core::redact::Secrets;
 use abcc_engine::Standard;
 use abcc_engine::control::Watch;
 use abcc_engine::workspace::Toolchain;
@@ -173,6 +174,7 @@ pub struct Gate<'a> {
     toolchain: Option<Toolchain>,
     watch: Watch,
     budget: Duration,
+    secrets: Secrets,
 }
 
 impl<'a> Gate<'a> {
@@ -192,6 +194,7 @@ impl<'a> Gate<'a> {
             toolchain,
             watch: Watch::detached(),
             budget: RUNG_BUDGET,
+            secrets: Secrets::default(),
         }
     }
 
@@ -208,6 +211,13 @@ impl<'a> Gate<'a> {
     #[must_use]
     pub fn with_toolchain(mut self, toolchain: Toolchain) -> Gate<'a> {
         self.toolchain = Some(toolchain);
+        self
+    }
+
+    /// What to take out of the output of a check, besides what looks like a key.
+    #[must_use]
+    pub fn secrets(mut self, secrets: Secrets) -> Gate<'a> {
+        self.secrets = secrets;
         self
     }
 
@@ -310,6 +320,12 @@ impl<'a> Gate<'a> {
                 },
             };
         };
+        let at = rung::Place {
+            root: &self.root,
+            watch: &self.watch,
+            budget: self.budget,
+            secrets: &self.secrets,
+        };
         let (argv, reading) = match rung {
             Rung::Acceptance => (toolchain.test, toolchain.reading),
             // 🚨 The standard is a **conjunction** and has its own walk (F555):
@@ -318,14 +334,7 @@ impl<'a> Gate<'a> {
             // `cargo fmt --check` refuses reach MISSION ACCOMPLISHED.
             Rung::Standard => match self.standard() {
                 Some(standard) => {
-                    return rung::standard(
-                        rung,
-                        sha,
-                        &self.root,
-                        standard.commands,
-                        &self.watch,
-                        self.budget,
-                    );
+                    return rung::standard(rung, sha, standard.commands, &at);
                 }
                 // Unreachable through `ladder`, and answered rather than
                 // asserted: a rung nobody declared has nothing to measure.
@@ -333,15 +342,7 @@ impl<'a> Gate<'a> {
             },
             Rung::Structural | Rung::Veto => return rung::undeclared(rung),
         };
-        rung::spawned(
-            rung,
-            sha,
-            &self.root,
-            argv,
-            reading,
-            &self.watch,
-            self.budget,
-        )
+        rung::spawned(rung, sha, argv, reading, &at)
     }
 }
 

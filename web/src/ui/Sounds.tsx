@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { SILENCE, type Volumes, warSound } from '../war/sound';
 
 const KEY = 'abcc-volumes';
-const USUAL: Volumes = { all: 0.8, weapons: 0.8, voices: 0.8, music: 0.6 };
+const USUAL: Volumes = { all: 0.8, weapons: 0.8, voices: 0.8, music: 0.7 };
 const SLIDERS = [
   ['all', 'Everything'],
   ['weapons', 'Weapons'],

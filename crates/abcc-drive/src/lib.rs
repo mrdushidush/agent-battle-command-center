@@ -1309,7 +1309,9 @@ impl<'a> Driver<'a> {
         // it shares the git directory, so both snapshot shas resolve, and every
         // path the gate touches is inside the attempt's own tree.
         let inner = Repo::open(opened.worktree.path())?;
-        let mut gate = Gate::open(&inner, opened.worktree.path()).watching(opened.watch.clone());
+        let mut gate = Gate::open(&inner, opened.worktree.path())
+            .watching(opened.watch.clone())
+            .secrets(self.secrets.clone());
         if let Some(toolchain) = self.toolchain {
             gate = gate.with_toolchain(toolchain);
         }

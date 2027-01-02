@@ -294,10 +294,15 @@ fn a_review_that_fails_says_why() {
     pick(&page, "grok");
     let (task, _) = worked_on(&page, 0);
     let review = json!({"order": "review", "task": task.born().get()});
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
     for (said, expected) in [
         (
             json!({"text": "All good!", "is_error": false}).to_string(),
             "not in the form",
+        ),
+        (
+            json!({"text": format!("{key} is no key."), "is_error": true}).to_string(),
+            "is no key",
         ),
         (
             json!({"text": "You have used it up.", "is_error": true}).to_string(),
@@ -315,6 +320,13 @@ fn a_review_that_fails_says_why() {
         let why = why.expect("a reason");
         assert!(why.contains(expected), "{expected} in {why}");
     }
+    let mut found = finding(false);
+    found["shows"] = json!(format!("Anybody can read {key}."));
+    grok.says(&json!({"verdict": format!("{key} is in it."), "findings": [found]}));
+    page.do_press(&review);
+    quiet(&page);
+    assert_eq!(kinds(&page, "review_made"), 1);
+    assert!(!format!("{:?}", page.events()).contains(&key));
     assert!(matches!(page.state(task), TaskState::Accomplished { .. }));
 }
 
