@@ -29,7 +29,7 @@ Every order can be watched again like a film. You hear real guns, 96 radio voice
 You need:
 
 - [LM Studio](https://lmstudio.ai) with a model that can use tools. ABCC is built and tried with Qwen 3.6 35B-A3B on a graphics card with 16 GB.
-- [Git](https://git-scm.com) 2.40 or newer, [Rust](https://rustup.rs), and [Node.js](https://nodejs.org) 22 or newer to build it.
+- [Git](https://git-scm.com) 2.40 or newer, [Rust](https://rustup.rs), and [Node.js](https://nodejs.org) 22 or newer to build it. From version 25 on, Node.js comes without `corepack`: run `npm install -g corepack` once.
 
 ```sh
 git clone https://github.com/mrdushidush/agent-battle-command-center

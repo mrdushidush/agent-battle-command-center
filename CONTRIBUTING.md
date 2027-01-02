@@ -35,7 +35,7 @@ corepack pnpm lint
 corepack pnpm test
 ```
 
-The last two are for the war room in `web/`. `CLAUDE.md` says how the two parts
+The last two are for the war room in `web/`. Node.js 25 and newer need `npm install -g corepack` once before them. `CLAUDE.md` says how the two parts
 fit together, and it is as useful for people as it is for models.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
