@@ -47,8 +47,13 @@ describe('the size of the picture', () => {
     expect(pace.pixels).toBe(Infinity);
     draw(pace, 5, 0.4); // everything finds its place again
     draw(pace, 300, 0.033);
-    draw(pace, 4, 20); // a page that was behind another window
+    for (let i = 0; i < 9; i++) {
+      draw(pace, 1, 3600); // a computer that slept
+      draw(pace, 60, 0.033);
+    }
     expect(pace.pixels).toBe(Infinity);
+    draw(pace, 3, 1.3); // and a card that needs more than a second for each
+    expect(pace.pixels).toBe(3e6);
   });
 });
 

@@ -14,14 +14,24 @@ describe('sharing the card with a model', () => {
 
   it('starts small, until it knows that no model is there', () => {
     const sharing = new Sharing();
-    const unknown = { ...none, loaded: null };
-    expect(sharing.step(0.01, unknown)).toEqual({ tight: true, spare: false });
-    expect(sharing.step(0.5, none).tight).toBe(false);
-    // nobody ever answers: then it does not wait for ever
+    const [asked, unknown] = [{ ...none, loaded: undefined }, { ...none, loaded: null }];
+    // however long the answer takes
+    for (let i = 0; i < 300; i++) expect(sharing.step(0.1, asked)).toEqual({ tight: true, spare: false });
+    expect(sharing.step(0.1, none).tight).toBe(false);
+    // the answer is that nobody can tell
     const alone = new Sharing();
-    for (let i = 0; i < 40; i++) expect(alone.step(0.1, unknown).tight).toBe(true);
-    for (let i = 0; i < 20; i++) alone.step(0.1, unknown);
+    for (let i = 0; i < 60; i++) alone.step(0.1, unknown);
     expect(alone.step(0.1, unknown).tight).toBe(false);
+  });
+
+  it('believes the last answer when there is none for a while', () => {
+    const sharing = new Sharing();
+    sharing.step(0.1, { ...none, loaded: true });
+    for (let i = 0; i < 300; i++) expect(sharing.step(0.1, { ...none, loaded: null }).tight).toBe(true);
+    // a model that wrote is there, also when nobody can say so
+    const other = new Sharing();
+    other.step(0.1, { loaded: null, loading: false, writing: true });
+    for (let i = 0; i < 300; i++) expect(other.step(0.1, { ...none, loaded: null }).tight).toBe(true);
   });
 
   it('makes room before the model is there, and through the moment between loading and loaded', () => {
@@ -61,7 +71,7 @@ describe('sharing the card with a model', () => {
 
   it('knows whether a model is there, and says when it does not', () => {
     const model = { loaded: null } as never;
-    expect(isLoaded(null)).toBeNull();
+    expect(isLoaded(null)).toBeUndefined();
     expect(isLoaded('LM Studio does not answer.')).toBeNull();
     expect(isLoaded({ managed: false })).toBeNull();
     expect(isLoaded({ managed: true, models: [model] })).toBe(false);
@@ -90,8 +100,12 @@ describe('how often the land is drawn', () => {
     expect(run(0.4, 3)).toBe(true);
     expect(run(0.033, 5)).toBe(true);
     expect(page.step(0.033, true)).toBe(false);
-    for (let i = 0; i < 20; i++) page.step(30, false); // woken up again and again
+    for (let i = 0; i < 20; i++) {
+      page.step(3600, false); // a computer that slept
+      run(0.033, 1);
+    }
     expect(page.back).toBe(false);
+    expect(run(1.4, 6)).toBe(true);
   });
 });
 

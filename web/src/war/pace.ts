@@ -24,9 +24,8 @@ export class Pace {
 
   /** One more picture: the time since the last one, and how many pixels it had */
   step(dt: number, drawn: number) {
-    // a page that was behind another window wakes up with one very long picture
-    if (dt > 1) return;
-    this.late = dt > SLOW ? this.late + dt : Math.max(Math.min(this.late, 0), this.late - 2 * dt);
+    // one very long picture is a computer that slept. Many of them are a card that is much too full
+    this.late = dt > SLOW ? this.late + Math.min(dt, 1) : Math.max(Math.min(this.late, 0), this.late - 2 * dt);
     if (this.late < TOO_LONG) return;
     this.late = 0;
     this.pixels = Math.max(SMALLEST, Math.min(this.pixels, drawn) * 0.6);

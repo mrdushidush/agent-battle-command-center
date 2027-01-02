@@ -42,9 +42,9 @@ export class Retreat {
 
   /** `dt`: seconds since the last picture, `used`: the keyboard and the mouse are here */
   step(dt: number, used: boolean): boolean {
-    // a page that was behind another window wakes up with one very long picture
+    // one very long picture is a computer that slept. Many of them are a card that is much too full
     if (used) Object.assign(this, { late: 0, back: false });
-    else if (dt < 1) this.late = Math.max(0, this.late + (dt > LATE ? dt : -2 * dt));
+    else this.late = Math.max(0, this.late + (dt > LATE ? Math.min(dt, 1) : -2 * dt));
     if (this.late > TOO_LONG) this.back = true;
     return this.back;
   }
@@ -53,18 +53,21 @@ export class Retreat {
 export class Sharing {
   private rested = Infinity;
   private free = 0;
-  private asked = false;
+  /** What was known last */
+  private there: boolean | undefined;
 
   /**
-   * `dt`: seconds since the last look. `loaded` null: nobody knows, so only a model that writes is
-   * surely there. Until the first answer the page stays small: large pictures beside a model that
-   * is there already would push each other out of the card.
+   * `dt`: seconds since the last look. `loaded` undefined: no answer yet. Until then the page stays
+   * small, because large pictures beside a model that is there already push each other out of the
+   * card. `loaded` null: nobody can tell, so what was known last still counts.
    */
-  step(dt: number, { loaded, loading, writing }: { loaded: boolean | null; loading: boolean; writing: boolean }): Share {
+  step(dt: number, { loaded, loading, writing }: { loaded: boolean | null | undefined; loading: boolean; writing: boolean }): Share {
     this.rested = writing ? 0 : this.rested + dt;
-    if (writing || loading || loaded) this.free = 0;
-    else this.free = loaded === false && !this.asked ? Infinity : this.free + dt;
-    this.asked ||= loaded !== null || loading || writing;
+    const first = this.there === undefined;
+    if (writing || loading) this.there ??= true;
+    this.there = loaded ?? this.there;
+    if (writing || loading || this.there || loaded === undefined) this.free = 0;
+    else this.free = first && loaded === false ? Infinity : this.free + dt;
     return { tight: this.free < FREE, spare: this.rested < REST };
   }
 }

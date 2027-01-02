@@ -112,7 +112,8 @@ All major changes are written down here, the newest version first.
   - **It takes less beside a model:** 540 instead of 780 MB. Four million pixels at most, two samples for each, and the films of fire in half the size. Side by side nobody sees it.
   - **Out in the field it threw all its buffers away** each time the model began or stopped writing. Sizes depend on the memory only, as it was meant.
   - **The brake counts seconds, not pictures** (`pace.ts`): at four pictures a second it took twelve seconds to notice. It forgets what it learned when a model comes or goes. The page only stops drawing when the smallest picture is still too much.
-  - **Now:** 48 pictures a second three seconds after opening, and right after loading.
+  - **Found by Grok and fixed:** the page grew after five seconds without an answer about the model, also when there was one; and pictures that took longer than a second counted as a page that had been asleep, so the worst case never braked.
+  - **Now:** 48 pictures a second three seconds after opening, and right after loading. In a live battle Qwen 3.6 writes 70 tokens a second with the page open and 69 without it.
 
 ---
 

@@ -23,10 +23,10 @@ const TILT = Math.PI * 0.55;
  * The war room: an order is a mission against one fortress, every task of it a
  * target there, and every member of the crew a squad of its own machines. They fire while code gets
  * written, faster when more of it comes. `quiet`: something else is on top,
- * `loaded`: a local model is on the card, null when nobody can tell, `onGrab`: somebody
+ * `loaded`: a local model is on the card, null when nobody can tell, undefined before the first answer, `onGrab`: somebody
  * takes the land into the hand.
  */
-export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; loaded: boolean | null; onGrab: () => void; onSelect: (task: number | null) => void }) {
+export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; loaded: boolean | null | undefined; onGrab: () => void; onSelect: (task: number | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
   /** Whether the camera is on a part of the land, and whether it has left the room */
@@ -77,9 +77,13 @@ export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; l
     let frame = 0;
     let stopped = false;
     let unstage = () => {};
+    // behind another window nothing is drawn, and that is no slow picture
+    const woken = () => void (last = performance.now());
+    document.addEventListener('visibilitychange', woken);
     const stop = (reason?: unknown) => {
       stopped = true;
       cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', woken);
       unstage();
       renderer?.dispose();
       canvas.remove();
