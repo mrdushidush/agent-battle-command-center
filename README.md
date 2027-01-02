@@ -56,9 +56,12 @@ LM Studio's server has to be on (in LM Studio under *Developer*). ABCC never loa
 The same crew works without the browser:
 
 ```sh
+export ABCC_MODEL="<the name from lms ps>"  # once per terminal; in PowerShell: $env:ABCC_MODEL = "…"
 abcc chat "add a --port flag to serve"     # you talk, it edits, you accept
 abcc board                                 # every task, and what it waits for
 ```
+
+In the terminal you name the model yourself, there is no default. `lms ps` shows what LM Studio has loaded.
 
 All of it on one page: [the cheat sheet](docs/CHEATSHEET.md). With the reasons, and what to do when a task gets stuck: [the long version](docs/USING.md).
 

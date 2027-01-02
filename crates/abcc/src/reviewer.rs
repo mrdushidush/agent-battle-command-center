@@ -134,6 +134,17 @@ pub(crate) struct Review {
     pub spent: Spent,
 }
 
+impl Review {
+    /// Nobody read it.
+    pub(crate) fn nothing() -> Review {
+        Review {
+            verdict: String::new(),
+            findings: Vec::new(),
+            spent: Spent::default(),
+        }
+    }
+}
+
 /// The form as Claude's server wants it, which then holds Claude to it.
 fn schema() -> Value {
     let text = json!({ "type": "string" });

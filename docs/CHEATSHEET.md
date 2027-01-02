@@ -178,6 +178,10 @@ lms ps
 abcc check
 ```
 
+`abcc` has to know which model you mean: `$env:ABCC_MODEL = "<the name from lms ps>"`
+(in bash `export ABCC_MODEL="…"`), or `--model` behind the command. [USING.md](USING.md#once-ever)
+shows how to set it once for good.
+
 `lms ps` shows what is loaded. **Never load a second model:** two don't fit on
 the card, and the PC freezes. When nothing is loaded, `abcc` loads the model you
 name, for one job at a time. When another model is loaded, `abcc` refuses instead

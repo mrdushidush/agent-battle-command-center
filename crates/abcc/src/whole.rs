@@ -12,7 +12,6 @@
 use std::sync::{Arc, Mutex};
 
 use abcc_core::event::{Control, Event, Logged};
-use abcc_core::review::Spent;
 use abcc_core::seq::{AttemptId, MissionId, TaskId};
 use abcc_drive::DriveError;
 use abcc_drive::plan::Planner;
@@ -77,7 +76,8 @@ field, or the error.
 again, and both end up equal,
 - one where the same thing is put in a second time after something was done with \
 it,
-- one for each wish in the order that has a condition in it.
+- one for each wish in the order that has a condition in it, three at most. When \
+there is none, take the wish that is the easiest to get wrong.
 
 In each of them, `does` is what somebody does, with real values and from an \
 empty start. `wanted` is what has to come out by the operator's words. `steps` \
@@ -104,8 +104,8 @@ const ANSWER: &str = "
 ## Your answer
 
 `there_and_back`, `tried` and `missing` are for you, and nobody else reads them. \
-When nothing in this order is written down and read back, write \"does not \
-apply\" there, and `same` is true.
+When nothing in this order is written down and read back, `stored`, `written`, \
+`pieces` and `stored_again` are \"does not apply\", and `same` is true.
 
 `verdict` is for the operator, who does not program: one or two short sentences \
 in everyday words, without names of functions. Say whether everything they \
@@ -181,6 +181,9 @@ const FORM: Schema = Schema {
 /// Why there is no report yet. It is the sign on the log that one is to come.
 const LATER: &str = "Something else came first. QA reads it after that.";
 
+/// The other one: the operator took it off the list.
+const NEVER: &str = "You did not wait for it.";
+
 /// The orders that QA still has to read.
 #[derive(Default)]
 pub(crate) struct Wholes {
@@ -197,6 +200,10 @@ impl Wholes {
         if !waiting.contains(&task) {
             waiting.push(task);
         }
+    }
+
+    fn is_waiting(&self, task: TaskId) -> bool {
+        locked(&self.waiting).contains(&task)
     }
 
     fn done(&self, task: TaskId) {
@@ -221,7 +228,7 @@ impl Wholes {
             return Ok(());
         }
         Err(AppError::Refused(
-            "QA does not read that order any more.".to_owned(),
+            "QA is not reading that order right now.".to_owned(),
         ))
     }
 
@@ -305,38 +312,30 @@ impl Inner {
                 let said_now = ask(qa, AttemptId::at(asked.seq), &pages.text, control)?;
                 stopped = said_now.is_none();
                 said = said_now.unwrap_or_else(|| {
-                    // From here on a "skip it" comes too late and is told so, or it
-                    // would be lost between this look at the list and the log.
-                    *locked(&self.wholes.now) = None;
-                    // Whoever does not want it any more has taken it off the list.
-                    let later = locked(&self.wholes.waiting).contains(&task);
-                    Err(if later {
-                        LATER
-                    } else {
-                        "You did not wait for it."
-                    }
-                    .to_owned())
+                    let later = self.wholes.is_waiting(task);
+                    Err(if later { LATER } else { NEVER }.to_owned())
                 });
             }
             let (review, why) = match said {
                 Ok(review) => (review, String::new()),
-                Err(why) => {
-                    let nothing = Review {
-                        verdict: String::new(),
-                        findings: Vec::new(),
-                        spent: Spent::default(),
-                    };
-                    (nothing, ops::said(&why))
-                }
+                Err(why) => (Review::nothing(), ops::said(&why)),
             };
-            qa.store.append(Event::WholeRead {
+            let later = why == LATER;
+            let read = |review: Review, why: String| Event::WholeRead {
                 mission,
                 task,
                 attempt,
                 verdict: review.verdict,
                 findings: review.findings,
                 why,
-            })?;
+            };
+            qa.store.append(read(review, why))?;
+            // Nobody can skip it from here on. Whoever did since the look at the
+            // list is not on the log yet, and it would be read after all.
+            *locked(&self.wholes.now) = None;
+            if later && !self.wholes.is_waiting(task) {
+                qa.store.append(read(Review::nothing(), NEVER.to_owned()))?;
+            }
             Ok(())
         })?;
         Ok(!stopped)
