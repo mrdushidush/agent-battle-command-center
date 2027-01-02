@@ -17,7 +17,7 @@ A new program under the old name. The first ABCC (TypeScript, Python, Docker) is
 - **Work in your own repositories**, each try in a git worktree of its own. Your tests decide. What you accept becomes one commit on your branch.
 - **Rust, Python, JavaScript and TypeScript**, or a check command of your own. New projects from a template.
 - **Pause, redirect, stop**, and a question before a command that ABCC doesn't know.
-- **Talk to the CTO about a stuck task**: it says in plain words what went wrong, you see what the crew will be told, and it goes on when you agree.
+- **Talk to the CTO about a stuck task**: it says in plain words what went wrong, you see what the crew will be told, and it goes on when you agree. If nothing is left to do, *Close it as done* lets the checks run once more and wins the mission.
 - **QA reads an order with several tasks as a whole** at the end, with your own model. It reports and decides nothing.
 - **Models and their settings** on the page: pick, load, unload, context length, longest answer, thinking, temperature, and more. Never more than one loaded model.
 - **A reviewer if you want one**: Grok or Claude reads a finished order once. Off until you turn it on.

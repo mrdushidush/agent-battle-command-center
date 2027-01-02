@@ -640,6 +640,10 @@ pub enum Event {
         /// a proposal, and nothing happens before the operator agrees to it.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         proposal: String,
+        /// The CTO holds the work for done. The checks have the last word on that,
+        /// and they run when the operator closes the task.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
     TalkFailed {
         task: TaskId,
@@ -943,6 +947,8 @@ pub enum Control {
     Redirect { prompt: String },
     /// Resume from `Holding`.
     Resume,
+    /// It is done: run the checks over it once more, and win it if they agree.
+    Close,
 }
 
 impl Event {

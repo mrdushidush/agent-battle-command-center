@@ -728,6 +728,7 @@ const fn cause(cause: &Cause) -> &'static str {
         Cause::Rescope { .. } => "rescope",
         Cause::Edit { .. } => "edit",
         Cause::Review { .. } => "review",
+        Cause::Close { .. } => "close",
         Cause::Replay { .. } => "replay",
     }
 }

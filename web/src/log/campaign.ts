@@ -48,6 +48,8 @@ export interface TalkView {
   said: readonly { who: 'you' | 'cto'; text: string }[];
   /** What the crew would be told. Empty as long as that is not clear. */
   proposal: string;
+  /** The CTO holds the work for done */
+  done: boolean;
   /** Why there is no answer */
   trouble: string;
 }
@@ -190,6 +192,9 @@ export function latest(tasks: readonly TaskView[], feedOf: (task: number) => rea
 /** Won, by the crew or by the operator's own hand */
 export const isWon = (t: TaskView) => t.state === 'accomplished' || (t.state === 'aborted' && t.reason === 'completed_by_operator');
 
+/** The operator said that it is done: nobody tries anything, the checks run over what is there */
+export const onlyChecks = (event: Event) => event.kind === 'attempt_started' && event.cause?.cause === 'close';
+
 const EDIT = /^edited (.+?): .*\nlines \d+-\d+ now read:\n/;
 
 /** What a tool that writes files says when it worked: "edited a.rs: …", "created a.rs (…", "applied 2 hunks to 1 file: a.rs (2)" */
@@ -309,7 +314,7 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'attempt_started':
       campaign.attempts.set(seq, task.id);
-      Object.assign(task, { tries: task.tries + (task.cut === null ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: null, phase: null, whole: null, thrown: task.thrown && { ...task.thrown, steps: 0 }, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
+      Object.assign(task, { tries: task.tries + (task.cut === null && !onlyChecks(event) ? 1 : 0), steps: 0, wrote: '', checks: [], trouble: '', ended: null, tests: null, asks: null, ordered: onlyChecks(event) ? 'close' : null, phase: null, whole: null, thrown: task.thrown && { ...task.thrown, steps: 0 }, startedAt: now - (task.cut ?? 0), finishedAt: null, cut: null });
       break;
     case 'attempt_phase_entered':
       task.phase = event.phase;
@@ -345,11 +350,11 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       break;
     case 'talk_said':
       campaign.talks.set(seq, task.id);
-      task.talk = { turn: seq, state: 'waiting', said: [...(task.talk?.said ?? []), { who: 'you', text: event.text }], proposal: '', trouble: '' };
+      task.talk = { turn: seq, state: 'waiting', said: [...(task.talk?.said ?? []), { who: 'you', text: event.text }], proposal: '', done: false, trouble: '' };
       break;
     case 'talk_answered':
       // the operator left, or said something else in the meantime
-      if (task.talk?.turn === event.turn && isTalking(task)) task.talk = { ...task.talk, state: 'answered', said: [...task.talk.said, { who: 'cto', text: event.text }], proposal: event.proposal ?? '' };
+      if (task.talk?.turn === event.turn && isTalking(task)) task.talk = { ...task.talk, state: 'answered', said: [...task.talk.said, { who: 'cto', text: event.text }], proposal: event.proposal ?? '', done: event.done ?? false };
       break;
     case 'talk_failed':
       if (task.talk?.turn === event.turn && isTalking(task)) task.talk = { ...task.talk, state: 'failed', trouble: event.why };
@@ -364,7 +369,8 @@ function change(campaign: Campaign, task: TaskView, seq: number, now: number, ev
       if (task.asks?.seq === event.asked) task.asks = null;
       break;
     case 'control_requested':
-      if (isRunning(task)) task.ordered = event.control.control;
+      // the checks run for a close although nobody was at work
+      if (isRunning(task) || event.control.control === 'close') task.ordered = event.control.control;
       break;
     case 'change_landed':
       task.landed = event.change;

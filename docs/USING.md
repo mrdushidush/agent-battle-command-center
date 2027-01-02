@@ -153,8 +153,10 @@ module.
 In the war room, start with **Talk to the CTO**: it reads the work as the crew left
 it, the change and what the checks said, and tells you what went wrong. It can be
 wrong too, and it can't run anything. What it wants to tell the crew is a proposal
-until you agree, and the crew gets your answer as new words for the same task. The
-rest of this section is for the terminal.
+until you agree, and the crew gets your answer as new words for the same task. When
+nothing is left to do, *Close it as done* runs the checks once more over everything the
+crew did, and they decide. If other work went into the same place since then, the page
+says so and offers *Do it again*. The rest of this section is for the terminal.
 
 * `abcc replay t42` — the after-action read: every attempt under that task and how
   each one ended. This is the first thing to look at, always.

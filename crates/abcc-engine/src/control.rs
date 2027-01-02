@@ -355,7 +355,7 @@ impl ControlPoint {
 #[must_use]
 pub fn urgency(control: &Control) -> Urgency {
     match control {
-        Control::Pause | Control::Resume => Urgency::AtStepBoundary,
+        Control::Pause | Control::Resume | Control::Close => Urgency::AtStepBoundary,
         Control::Halt | Control::Kill | Control::Redirect { .. } => Urgency::Now,
     }
 }
@@ -369,6 +369,7 @@ fn disposition(control: &Control) -> Option<Keep> {
         Control::Redirect { prompt } => Some(Keep::AndFork {
             prompt: prompt.clone(),
         }),
-        Control::Resume => None,
+        // Both are about a task that stands still.
+        Control::Resume | Control::Close => None,
     }
 }

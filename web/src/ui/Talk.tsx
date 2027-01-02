@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { type TaskView, isRunning } from '../log/campaign';
-import { currentPlace } from '../log/follow';
+import { askResult, currentPlace } from '../log/follow';
 import { useCampaign } from '../log/store';
 import { stuckWords } from '../log/stuck';
 import { Button, useOrder } from './Button';
+import { CloseIt, DoItAgain, closeWords } from './Close';
 import { Panel } from './Order';
 import { Prose } from './Prose';
 import { Speech } from './Story';
@@ -27,6 +28,14 @@ export function TalkPanel({ task, onClose, onResult, onGone }: { task: TaskView;
     sessionStorage.setItem(DRAFT(task.id), words);
   };
   const { talk } = task;
+  // other work may have gone into the project since then, in the same place
+  const [work, setWork] = useState<{ moved: readonly string[]; nothing: boolean } | null>(null);
+  const moved = work?.moved ?? [];
+  useEffect(() => {
+    let here = true;
+    void askResult(task.id).then((result) => here && typeof result === 'object' && setWork({ moved: result.in_the_way, nothing: !result.patch.trim() }));
+    return () => void (here = false);
+  }, [task.id, talk?.state]);
   const words = text.trim();
   const waits = talk?.state === 'waiting' || talk?.state === 'thinking';
   // it was said, but no model was there, or the program was closed in the middle
@@ -85,7 +94,12 @@ export function TalkPanel({ task, onClose, onResult, onGone }: { task: TaskView;
           </div>
         ) : (
           <>
-            {proposal && (
+            {moved.length > 0 ? (
+              <DoItAgain moved={moved} told={!!proposal} busy={busy} onPress={() => void goOn({ order: 'again', task: task.id })} />
+            ) : (
+              work && talk?.state === 'answered' && talk.done && <CloseIt strong={!words} busy={busy} nothing={work.nothing} onPress={() => void goOn({ order: 'close', task: task.id })} />
+            )}
+            {proposal && !moved.length && (
               <div className="flex flex-wrap items-center gap-3">
                 <Button strong disabled={busy} onClick={() => void goOn({ order: 'agree', task: task.id })}>
                   Yes, go on with this
@@ -126,6 +140,11 @@ export function TalkPanel({ task, onClose, onResult, onGone }: { task: TaskView;
                 </Button>
               )}
               <span className="ml-auto" />
+              {work && !moved.length && !talk?.done && (
+                <Button disabled={busy} title={closeWords(work.nothing)} onClick={() => void goOn({ order: 'close', task: task.id })}>
+                  Close it as done
+                </Button>
+              )}
               <Button onClick={onResult}>See what it changed</Button>
             </div>
           </>

@@ -501,6 +501,35 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
     }))
 }
 
+/// Whether there is anything to check before this task is closed: not when all that
+/// was done for it has changed nothing.
+///
+/// Work that does not fit any more is refused here. It could be won and then never
+/// be accepted.
+pub(crate) fn to_check(
+    ground: &ops::Ground,
+    store: &Store,
+    task: TaskId,
+) -> Result<bool, AppError> {
+    let log = crate::fun::read_all(store)?;
+    let replay = Replay::over(&log);
+    let Landing { from, to, .. } = work(&log, traced(&replay, task)?)?.landing;
+    let (from, to) = (sha(&from)?, sha(&to)?);
+    fits(ground, &from, &to)?;
+    Ok(!ground.repo.changed_between(&from, &to)?.is_empty())
+}
+
+fn fits(ground: &ops::Ground, from: &Sha, to: &Sha) -> Result<(), AppError> {
+    let in_the_way = ground.repo.conflicts(from, to)?;
+    if in_the_way.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::Refused(format!(
+        "That work does not fit any more: {} was changed in the same place since it began.",
+        in_the_way.join(", ")
+    )))
+}
+
 /// What a reviewer gets to read: the work that one click on Accept would take.
 pub(crate) struct ForReview {
     pub attempt: AttemptId,
@@ -655,13 +684,7 @@ pub(crate) fn accept(
             untracked.join(", ")
         ));
     }
-    let in_the_way = ground.repo.conflicts(&from, &to)?;
-    if !in_the_way.is_empty() {
-        return refuse(&format!(
-            "That work does not fit any more: {} was changed in the same place since it began.",
-            in_the_way.join(", ")
-        ));
-    }
+    fits(&ground, &from, &to)?;
     let words = match &parts[..] {
         [_] => message(&trace.title, "", &landing, despite.as_deref()),
         several => {
@@ -725,7 +748,7 @@ fn sent_on(store: &Store, task: TaskId) -> Result<bool, AppError> {
             Event::AttemptEnded { .. }
                 | Event::SentBack { .. }
                 | Event::ControlRequested {
-                    control: Control::Redirect { .. } | Control::Resume,
+                    control: Control::Redirect { .. } | Control::Resume | Control::Close,
                     ..
                 }
         )

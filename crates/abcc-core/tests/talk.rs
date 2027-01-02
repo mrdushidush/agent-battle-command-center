@@ -30,6 +30,7 @@ fn answers(turn: i64, proposal: &str) -> Event {
         turn: Seq::new(turn),
         text: "Because.".to_owned(),
         proposal: proposal.to_owned(),
+        done: false,
     }
 }
 

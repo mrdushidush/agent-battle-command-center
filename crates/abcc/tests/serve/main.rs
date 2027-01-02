@@ -1462,6 +1462,204 @@ fn the_cto_says_what_went_wrong_and_the_crew_waits_for_the_yes() {
     );
 }
 
+/// A stuck task, and a check that looks for the line the crew has written.
+fn to_close(page: &Page, line: &str) -> TaskId {
+    let (task, _) = worked_on(page, 1);
+    page.do_press(&json!({"order": "checks", "line": line}));
+    page.do_press(&json!({"order": "close", "task": task.born().get()}));
+    task
+}
+
+/// 2027-01-02: the CTO said three times that a task can be closed, and nothing
+/// could close it. The checks decide, and nobody needs a model for that.
+#[test]
+fn a_task_that_is_done_is_closed_when_the_checks_agree() {
+    let (brain, base) = Brain::start(&[], Mood::Thinks);
+    let page = Page::open(&base);
+    let other = page.task("something else");
+    let (task, _) = worked_on(&page, 1);
+    // Nothing of its order is left to do, so no model is needed for that either.
+    let all = page.log().tasks().expect("tasks");
+    let mission = all.iter().find(|t| t.id == task).expect("task").mission;
+    let won = after(&page, mission, "won before", None);
+    left(&page, won, None, ("other.txt", "x\n"), 0);
+    let line = "echo '1 passed' && grep -q two notes.txt";
+    page.do_press(&json!({"order": "checks", "line": line}));
+    page.do_press(&json!({"order": "close", "task": task.born().get()}));
+    assert_eq!(page.over(), None);
+    let TaskState::Accomplished { attempt } = page.state(task) else {
+        panic!("{:?}", page.state(task));
+    };
+    assert!(brain.asked().is_empty());
+    assert_eq!(brain.most.load(Ordering::SeqCst), 0);
+    // It is about this task, and nobody said that the crew should go on.
+    assert_eq!(page.state(other), TaskState::Queued);
+
+    // The work is that of the whole task, although this try changed nothing.
+    let id = task.born().get();
+    let result = page.result(id).1;
+    assert_eq!(result["despite"], Value::Null, "{result}");
+    assert!(result["patch"].as_str().expect("patch").contains("+two"));
+    let attempt = attempt.born().get();
+    page.do_press(&json!({"order": "accept", "task": id, "attempt": attempt}));
+    assert_eq!(commits(&page.root()).len(), 2);
+    let (status, why) = page.press(&json!({"order": "close", "task": id}));
+    assert_eq!(status, 409);
+    assert!(why.contains("not stuck"), "{why}");
+}
+
+#[test]
+fn a_task_stays_open_when_the_checks_say_no() {
+    let (brain, base) = Brain::start(&[], Mood::Thinks);
+    let page = Page::open(&base);
+    let task = to_close(&page, "echo it is wrong; exit 1");
+    assert_eq!(page.over(), None);
+    assert!(stuck(&page, task), "{:?}", page.state(task));
+    assert!(brain.asked().is_empty());
+    assert!(page.events().iter().any(
+        |(_, e)| matches!(e, Event::AttemptEnded { outcome: AttemptOutcome::Refused { rung, .. }, .. } if rung == "acceptance")
+    ));
+}
+
+/// The project had it all along, so there is nothing that a check could measure.
+#[test]
+fn a_task_that_had_nothing_to_change_is_closed_at_once() {
+    let (_brain, base) = Brain::start(&[], Mood::Thinks);
+    let page = Page::open(&base);
+    let task = page.task("leave it as it is");
+    left(&page, task, None, ("notes.txt", "one\n"), 1);
+    page.do_press(&json!({"order": "close", "task": task.born().get()}));
+    assert!(matches!(
+        page.state(task),
+        TaskState::Aborted {
+            reason: AbortReason::CompletedByOperator { .. },
+            ..
+        }
+    ));
+}
+
+/// The last task of an order is won like this, and then QA reads all of it.
+#[test]
+fn qa_reads_the_whole_order_after_its_last_task_is_closed() {
+    let (brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (first, _) = worked_on(&page, 0);
+    let all = page.log().tasks().expect("tasks");
+    let mission = all.iter().find(|t| t.id == first).expect("task").mission;
+    let last = after(&page, mission, "the last part", Some(first));
+    left(&page, last, Some(first), ("b.txt", "x\n"), 1);
+    page.do_press(&json!({"order": "checks", "line": "echo '1 passed'"}));
+    page.do_press(&json!({"order": "close", "task": last.born().get()}));
+    wait("the report", || {
+        let mut all = page.events().into_iter();
+        all.find(|(_, e)| matches!(e, Event::WholeRead { task, .. } if *task == last))
+    });
+    assert_eq!(brain.times_told("An order is done"), 1);
+}
+
+/// The checks are the last thing there is, so a pause has nothing to stop.
+#[test]
+fn a_pause_does_not_lose_what_the_checks_said() {
+    let (_brain, base) = Brain::start(&[], Mood::Thinks);
+    let page = Page::open(&base);
+    let task = to_close(&page, "sleep 2; echo '1 passed'");
+    page.goes_on(task);
+    page.do_press(&json!({"order": "pause", "task": task.born().get()}));
+    assert_eq!(page.over(), None);
+    let state = page.state(task);
+    assert!(matches!(state, TaskState::Accomplished { .. }), "{state:?}");
+}
+
+/// The program can end before the checks run, or in the middle of them. Whoever goes
+/// on after that gets the task closed, and not a crew that begins again.
+#[test]
+fn closing_goes_on_after_the_program_was_ended() {
+    for in_the_middle in [false, true] {
+        let (brain, base) = Brain::start(&[], Mood::Thinks);
+        let page = Page::open(&base);
+        let (task, of) = worked_on(&page, 1);
+        let id = task.born().get();
+        page.do_press(&json!({"order": "checks", "line": "echo '1 passed'"}));
+        let mut store = page.log();
+        let control = Control::Close;
+        let checkpoint = CheckpointId::at(
+            page.events()
+                .into_iter()
+                .rev()
+                .find(|(_, e)| matches!(e, Event::CheckpointTaken { .. }))
+                .expect("work")
+                .0,
+        );
+        store.apply(task, Step::Hold { checkpoint }).expect("hold");
+        store
+            .append(Event::ControlRequested { task, control })
+            .expect("close");
+        if in_the_middle {
+            let unit = UnitId(0);
+            store.apply(task, Step::Resume { unit }).expect("resume");
+            let of = AttemptId::at(Seq::new(of));
+            let started = store.append(Event::AttemptStarted {
+                task,
+                unit,
+                cause: Cause::Close { of },
+                checkpoint_from: Some(checkpoint),
+            });
+            let attempt = AttemptId::at(started.expect("attempt").seq);
+            store.apply(task, Step::Engage { attempt }).expect("engage");
+            page.do_press(&json!({"order": "start"}));
+        } else {
+            page.do_press(&json!({"order": "continue", "task": id}));
+        }
+        wait("the end", || {
+            matches!(page.state(task), TaskState::Accomplished { .. }).then_some(())
+        });
+        page.over();
+        // Start looks for a model after that, for whatever else waits.
+        assert!(!brain.was_told("add a line"));
+    }
+}
+
+/// It would be won, and then nobody could accept it.
+#[test]
+fn work_that_does_not_fit_any_more_is_not_closed() {
+    let (_brain, base) = Brain::start(&[], Mood::Thinks);
+    let page = Page::open(&base);
+    let (first, attempt) = added(&page, "two", 0);
+    let (second, _) = added(&page, "three", 1);
+    page.do_press(&json!({"order": "accept", "task": first.born().get(), "attempt": attempt}));
+    let (status, why) = page.press(&json!({"order": "close", "task": second.born().get()}));
+    assert_eq!(status, 409);
+    assert!(why.contains("does not fit any more: notes.txt"), "{why}");
+    assert!(stuck(&page, second));
+}
+
+/// What waited for the closed task goes on, like after any other that is won.
+#[test]
+fn the_rest_of_the_order_goes_on_after_a_task_is_closed() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    page.do_press(&json!({"order": "checks", "line": "echo '1 passed'"}));
+    // Also when there was nothing to check.
+    for line in ["one\ntwo\n", "one\n"] {
+        let task = page.task("add a line");
+        left(&page, task, None, ("notes.txt", line), 1);
+        let all = page.log().tasks().expect("tasks");
+        let mission = all.iter().find(|t| t.id == task).expect("task").mission;
+        let next = after(&page, mission, "the next part", Some(task));
+        page.do_press(&json!({"order": "close", "task": task.born().get()}));
+        wait("the next one", || {
+            (page.state(next) != TaskState::Queued).then_some(())
+        });
+        let state = page.state(task);
+        assert_eq!(
+            matches!(state, TaskState::Accomplished { .. }),
+            line.contains("two"),
+            "{state:?}"
+        );
+        page.over();
+    }
+}
+
 #[test]
 fn a_talk_is_left_while_the_cto_still_thinks() {
     let (brain, base) = Brain::start(&[MODEL], Mood::Thinks);

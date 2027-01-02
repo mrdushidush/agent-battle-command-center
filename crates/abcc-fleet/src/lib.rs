@@ -670,16 +670,21 @@ impl<'a> Fleet<'a> {
             return Ok(Held::Reviewed);
         }
 
-        if history.iter().any(|logged| {
-            logged.seq > since
-                && matches!(
-                    &logged.event,
-                    Event::ControlRequested {
-                        control: Control::Resume,
-                        ..
-                    }
-                )
-        }) {
+        let since_then = history.iter().rev().take_while(|l| l.seq > since);
+        let wanted = since_then
+            .into_iter()
+            .find_map(|logged| match &logged.event {
+                Event::ControlRequested { control, .. } => {
+                    matches!(control, Control::Resume | Control::Close).then_some(control)
+                }
+                _ => None,
+            });
+        // The operator says that it is done. The checks are all it waits for, and the
+        // crew has no part in them.
+        if wanted == Some(&Control::Close) {
+            return Ok(Held::Stays);
+        }
+        if wanted.is_some() {
             let answered = history.iter().rev().find_map(|logged| match logged.event {
                 Event::OperatorAnswered { .. } => Some(true),
                 Event::AttemptEnded { .. } => Some(false),

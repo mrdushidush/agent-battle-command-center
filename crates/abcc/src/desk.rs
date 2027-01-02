@@ -261,7 +261,8 @@ pub fn caveat(control: &Control, behind: Behind) -> Option<&'static str> {
     match (control, behind) {
         // The three that were always wired, and — since F646, and only where
         // there is an admission loop to wire them to — the two that were not.
-        (Control::Pause | Control::Halt | Control::Kill, _)
+        // Only the page has a button for closing, and no terminal a word.
+        (Control::Pause | Control::Halt | Control::Kill | Control::Close, _)
         | (Control::Redirect { .. } | Control::Resume, Behind::ASortie) => None,
         (Control::Redirect { .. }, Behind::OneAttempt) => Some(
             "    \u{26a0} it stops the attempt and records the prompt; this run then ends, \

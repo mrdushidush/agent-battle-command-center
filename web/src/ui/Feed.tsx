@@ -54,7 +54,7 @@ function Orders({ task, mine, onTalk }: { task: TaskView; mine: boolean; onTalk:
     <div className="space-y-2">
       {asks && <p className="font-sans leading-snug text-amber-200">{task.talk?.state === 'answered' ? 'The CTO has answered you.' : stuckWords(task)}</p>}
       <div className="flex flex-wrap gap-2">
-        {running && (
+        {running && task.ordered !== 'close' && (
           <Button disabled={busy || task.ordered !== null} onClick={() => void press({ order: 'pause', task: task.id })}>
             {task.ordered === 'pause' ? 'Pausing after this step…' : 'Pause'}
           </Button>

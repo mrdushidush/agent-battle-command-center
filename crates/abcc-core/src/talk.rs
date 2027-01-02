@@ -104,6 +104,7 @@ pub fn talks<'a>(log: impl IntoIterator<Item = &'a Logged>) -> Vec<Talk> {
                 turn,
                 text,
                 proposal,
+                done: _,
             } => {
                 if let Some(talk) = all.iter_mut().find(open(*task)).filter(|t| t.waits(*turn)) {
                     talk.said.push(Line::Cto {

@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use abcc_core::attempt::{self, AttemptOutcome, Cause};
 use abcc_core::event::{Control, Event, Logged};
 use abcc_core::order::{Order as Waiting, Planned, Said, Standing, orders};
+use abcc_core::outcome::Why;
 use abcc_core::seq::{CheckpointId, MissionId, Seq, TaskId};
 use abcc_core::talk::{self, Talk};
 use abcc_core::task::{AbortReason, Command, TaskState};
@@ -78,9 +80,19 @@ pub(crate) struct Now {
     again: bool,
     /// The operator stopped the crew. It starts when they say so and not before.
     pub(crate) rests: bool,
-    /// Somebody wants to talk to the CTO and nothing else. Whoever asks what went
-    /// wrong has not said that the crew should go on.
-    only_talks: bool,
+    wish: Wish,
+}
+
+/// What the operator wants of this run. The larger one counts.
+#[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Wish {
+    /// To close a task that is done. No model has to be loaded for that.
+    Close,
+    /// To talk to the CTO and nothing else. Whoever asks what went wrong has not said
+    /// that the crew should go on.
+    Talk,
+    #[default]
+    Everything,
 }
 
 impl Runner {
@@ -121,7 +133,7 @@ impl Runner {
     }
 
     fn start(&self) -> Result<(), AppError> {
-        self.start_with(locked(&self.0.now), false)
+        self.start_with(locked(&self.0.now), Wish::Everything)
     }
 
     /// Start, for work that came back by itself. Somebody who stopped the crew in
@@ -129,25 +141,24 @@ impl Runner {
     pub(crate) fn start_unless_it_rests(&self) {
         let now = locked(&self.0.now);
         if !now.rests {
-            self.start_after_loading(now, false);
+            self.start_after_loading(now, Wish::Everything);
         }
     }
 
-    /// `talk`: only the CTO, unless the crew is at work already. Then it goes on
-    /// after that.
-    fn start_with(&self, mut now: MutexGuard<'_, Now>, talk: bool) -> Result<(), AppError> {
+    /// If the crew is at work already, it goes on after that.
+    fn start_with(&self, mut now: MutexGuard<'_, Now>, wish: Wish) -> Result<(), AppError> {
         let inner = &self.0;
         if now.doing == Doing::Running {
-            now.rests &= talk;
-            now.only_talks &= talk;
+            now.rests &= wish != Wish::Everything;
+            now.wish = now.wish.max(wish);
             now.again = true;
             inner.wholes.step_aside();
             return Ok(());
         }
         let lock = inner.free(&now)?;
         // Not before: a Start that was refused changes nothing.
-        now.rests &= talk;
-        now.only_talks = talk;
+        now.rests &= wish != Wish::Everything;
+        now.wish = wish;
         now.doing = Doing::Running;
         now.again = false;
         inner.live.status(Status {
@@ -178,16 +189,16 @@ impl Runner {
     /// that is still being loaded is no reason to press it: the crew sets off as
     /// soon as the model is there.
     pub(crate) fn start_soon(&self) {
-        self.start_after_loading(locked(&self.0.now), false);
+        self.start_after_loading(locked(&self.0.now), Wish::Everything);
     }
 
-    fn start_after_loading(&self, mut now: MutexGuard<'_, Now>, talk: bool) {
+    fn start_after_loading(&self, mut now: MutexGuard<'_, Now>, wish: Wish) {
         if now.doing == Doing::Loading {
-            now.only_talks = talk && (now.only_talks || !now.again);
+            now.wish = if now.again { now.wish.max(wish) } else { wish };
             now.again = true;
             return;
         }
-        let _ = self.start_with(now, talk);
+        let _ = self.start_with(now, wish);
     }
 
     /// Loads a model as the only one. It takes a while, so this only begins it,
@@ -213,8 +224,8 @@ impl Runner {
             let waits = std::mem::take(&mut now.again) && trouble.is_none();
             over.end(&mut now, trouble.map(|e| in_words(&e)));
             if waits {
-                let talk = now.only_talks;
-                let _ = Runner::of(&inner).start_with(now, talk);
+                let wish = now.wish;
+                let _ = Runner::of(&inner).start_with(now, wish);
             }
         });
         Ok(())
@@ -273,6 +284,11 @@ impl Runner {
         let id = TaskId::at(Seq::new(task));
         let (mut store, state) = self.row(id)?;
         match state {
+            // It was to be closed and the program ended before that: this goes on with it.
+            TaskState::Holding { .. } if is_to_be_closed(&store.task_history(id)?) => {
+                self.start_after_loading(locked(&self.0.now), Wish::Close);
+                return Ok(());
+            }
             TaskState::Holding { .. } => {}
             // It was stuck, and this is the answer to its question. Whoever goes on
             // from there is told what stopped the work.
@@ -376,7 +392,45 @@ impl Runner {
             store.append(Event::TalkSaid { task: id, text })?;
         }
         locked(&self.0.stand_down).order();
-        self.start_after_loading(locked(&self.0.now), true);
+        self.start_after_loading(locked(&self.0.now), Wish::Talk);
+        Ok(())
+    }
+
+    /// It is done, says the operator, although the crew got stuck on it.
+    fn close(&self, task: i64) -> Result<(), AppError> {
+        let id = TaskId::at(Seq::new(task));
+        let (mut store, state) = self.row(id)?;
+        let TaskState::AwaitingOrders { prompt, .. } = state else {
+            return Err(AppError::Refused(
+                "That task is not stuck any more, so there is nothing to close.".to_owned(),
+            ));
+        };
+        let checkpoint = left(&store, id)?;
+        // Nothing was changed and nothing had to be: then there is nothing to check.
+        if !land::to_check(&ops::ground(&self.0.at)?, &store, id)? {
+            ops::finish(
+                &self.0.at,
+                cli::TaskRef(task),
+                Some("closed on the web page: nothing had to be changed"),
+                ops::Finish::Accept,
+                &mut io::sink(),
+            )?;
+            self.hush(id.born());
+            if waits_for_it(&store, id)? {
+                self.start_unless_it_rests();
+            }
+            return Ok(());
+        }
+        store.append(Event::OperatorAnswered {
+            task: id,
+            prompt,
+            answer: "It is done. Check it and close it.".to_owned(),
+        })?;
+        ops::command(&mut store, id, Command::Hold { checkpoint })?;
+        self.hush(id.born());
+        locked(&self.0.desk).request(id, Control::Close)?;
+        locked(&self.0.stand_down).order();
+        self.start_after_loading(locked(&self.0.now), Wish::Close);
         Ok(())
     }
 
@@ -440,6 +494,11 @@ impl Runner {
                     }
                     _ => {}
                 }
+            }
+            // The page shows it above the button, as what the crew will be told.
+            let open = open_talk(&store, *id)?;
+            if let Some(proposal) = open.as_ref().and_then(Talk::proposed) {
+                let _ = write!(prompt, "\n\n{proposal}");
             }
             tasks.push(Planned {
                 title: row.title,
@@ -644,6 +703,7 @@ impl Crew for Runner {
             Order::Talk { task, text } => self.talk(task, &text),
             Order::Agree { task } => self.agree(task),
             Order::Leave { task } => self.leave(task),
+            Order::Close { task } => self.close(task),
             Order::Answer { asked, allowed } => self.answer(asked, allowed),
             Order::Accept {
                 task,
@@ -714,13 +774,17 @@ impl Inner {
         // so that it is planned before the tasks that wait.
         let stand_down = StandDown::default();
         *locked(&self.stand_down) = stand_down.clone();
+        self.close(&ground)?;
+        if locked(&self.now).wish == Wish::Close {
+            return Ok(());
+        }
         let args = self.with_model()?;
         let mut ready = fleet::prepare(&ground, &args, &mut out)?;
         self.talk(&ground, &args, &mut ready)?;
         self.plan(&ground, &args, &mut ready)?;
         {
             let now = locked(&self.now);
-            if now.only_talks || now.rests {
+            if now.wish != Wish::Everything || now.rests {
                 return Ok(());
             }
         }
@@ -731,15 +795,52 @@ impl Inner {
             permit: Some(Arc::clone(&self.questions) as _),
             landed: Some({
                 let inner = Arc::clone(self);
-                Arc::new(move |task| {
-                    inner.wholes.landed(task);
-                    inner.has_landed(task);
-                })
+                Arc::new(move |task| inner.through_with(task))
             }),
         };
         let sortie = fleet::fly(&ground, &args, &mut ready, edge)?;
         fleet::report(&sortie, &mut out)?;
         self.read_wholes(&ground, &args, &mut ready)
+    }
+
+    fn through_with(self: &Arc<Self>, task: TaskId) {
+        self.wholes.landed(task);
+        self.has_landed(task);
+    }
+
+    /// Close the tasks that the operator holds for done, if the checks agree.
+    fn close(self: &Arc<Self>, ground: &ops::Ground) -> Result<(), AppError> {
+        let store = ops::open_log(&ground.home)?;
+        let mut tasks = Vec::new();
+        for row in store.tasks()? {
+            // Nobody is at work now. One that looks like it was being closed when the
+            // program ended, and is back in the queue in a moment.
+            let stands = matches!(
+                row.state,
+                TaskState::Holding { .. }
+                    | TaskState::Queued
+                    | TaskState::Deployed { .. }
+                    | TaskState::Engaged { .. }
+            );
+            if stands && is_to_be_closed(&store.task_history(row.id)?) {
+                tasks.push(row.id);
+            }
+        }
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        for task in fleet::close(ground, &self.args, &tasks, &self.in_flight)? {
+            self.through_with(task);
+            // The rest of its order waited for it, or QA reads all of it now.
+            // Without either of them a model would be loaded for nothing.
+            if waits_for_it(&store, task)? || undecided(&store, task)?.len() > 1 {
+                let mut now = locked(&self.now);
+                if !now.rests {
+                    now.wish = Wish::Everything;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether the operator wants something else, or nothing at all.
@@ -906,6 +1007,30 @@ impl Drop for Over {
             self.end(&mut locked(&inner.now), Some(why.to_owned()));
         }
     }
+}
+
+/// Whether closing is what the operator wanted last, and it has not happened yet.
+fn is_to_be_closed(history: &[Logged]) -> bool {
+    let last = history.iter().rev().find_map(|l| match &l.event {
+        Event::ControlRequested { control, .. } => Some(*control == Control::Close),
+        Event::AttemptStarted { cause, .. } if !matches!(cause, Cause::Close { .. }) => Some(false),
+        // Unless the program ended in the middle of it, the checks have spoken.
+        Event::AttemptEnded { outcome, .. } => match outcome {
+            AttemptOutcome::HardFailure {
+                why: Why::EngineError { detail },
+            } if detail == attempt::ORPHANED => None,
+            _ => Some(false),
+        },
+        _ => None,
+    });
+    last == Some(true)
+}
+
+/// Whether another task of the same order has not begun yet.
+fn waits_for_it(store: &Store, task: TaskId) -> Result<bool, AppError> {
+    let mission = ops::row(store, task)?.mission;
+    let mut all = store.tasks()?.into_iter();
+    Ok(all.any(|t| t.mission == mission && t.state == TaskState::Queued))
 }
 
 /// The talk about this task, if there is one that is not over.

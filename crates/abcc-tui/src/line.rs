@@ -300,12 +300,17 @@ pub fn describe(logged: &Logged, theme: Theme) -> Line {
             "operator asks the CTO what went wrong".to_owned()
         }
         Event::TalkSaid { text, .. } => format!("operator to the CTO · {}", clip(text)),
-        Event::TalkAnswered { text, proposal, .. } => format!(
+        Event::TalkAnswered {
+            text,
+            proposal,
+            done,
+            ..
+        } => format!(
             "CTO{} · {}",
-            if proposal.is_empty() {
-                ""
-            } else {
-                ", with a proposal"
+            match (done, proposal.is_empty()) {
+                (true, _) => ", it is done",
+                (false, true) => "",
+                (false, false) => ", with a proposal",
             },
             clip(text)
         ),
@@ -528,6 +533,7 @@ fn cause_text(cause: &Cause) -> String {
         Cause::Rescope { of } => format!("rescope of {of}"),
         Cause::Edit { of } => format!("edited {of}"),
         Cause::Review { of } => format!("reviewed {of}"),
+        Cause::Close { of } => format!("closing {of}"),
         Cause::Replay { of } => format!("replay of {of}"),
     }
 }
@@ -539,6 +545,7 @@ fn control_text(control: &Control) -> String {
         Control::Kill => "kill, keep nothing".to_string(),
         Control::Redirect { prompt } => format!("redirect · {}", clip(prompt)),
         Control::Resume => "resume".to_string(),
+        Control::Close => "it is done: check it and close it".to_string(),
     }
 }
 

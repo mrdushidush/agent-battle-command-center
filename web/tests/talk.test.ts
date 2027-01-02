@@ -41,6 +41,19 @@ describe('a talk with the CTO', () => {
     expect(view(said(''), { kind: 'talk_failed', task: TASK, turn: 10, why: 'no' }).talk).toMatchObject({ state: 'failed', trouble: 'no' });
   });
 
+  it('knows when the CTO holds the work for done, and closing it is no new try', () => {
+    expect(view(said(''), answered(10)).talk?.done).toBe(false);
+    expect(view(said(''), { ...answered(10), done: true } as Event).talk?.done).toBe(true);
+    const closing = [{ kind: 'task_transitioned', task: TASK, from: { state: 'awaiting_orders' }, to: { state: 'holding' } }, { kind: 'control_requested', task: TASK, control: { control: 'close' } }, moved('deployed'), moved('engaged'), { kind: 'attempt_started', task: TASK, cause: { cause: 'close', of: 4 } }, { kind: 'attempt_phase_entered', attempt: 14, phase: 'measure' }] as Event[];
+    const task = view(...closing);
+    expect(task.tries).toBe(1);
+    expect(task.ordered).toBe('close'); // and nobody can pause it
+    // QA is at it on the battlefield
+    expect(warTask(task)).toMatchObject({ phase: 'testing', agentId: 'qa' });
+    const lines = fold(...STUCK, ...closing).feeds.get(TASK)!.filter((l) => l.seq > STUCK.length).map((l) => l.text);
+    expect(lines).toEqual(['You said that it is done', 'QA runs the checks']);
+  });
+
   it('is over when the operator leaves it or the task moves, and an answer that comes later changes nothing', () => {
     expect(view(said(''), { kind: 'talk_closed', task: TASK }, answered(10, 'x')).talk).toBeNull();
     expect(view(said(''), moved('holding'), answered(10, 'x')).talk).toBeNull();

@@ -83,6 +83,11 @@ pub enum Order {
     Leave {
         task: i64,
     },
+    /// A task that is stuck is done all the same. The checks run over everything
+    /// that was done for it, and it is won if they agree.
+    Close {
+        task: i64,
+    },
     /// Whether a command may run. `asked` is the number of the question.
     Answer {
         asked: i64,

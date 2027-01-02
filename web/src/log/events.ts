@@ -16,7 +16,7 @@ export type Rung =
 
 export type AttemptOutcome = { outcome: string; rung?: string; detail?: string; why?: { why: string; detail?: string } };
 
-export type Control = { control: 'pause' | 'halt' | 'kill' | 'resume' } | { control: 'redirect'; prompt: string };
+export type Control = { control: 'pause' | 'halt' | 'kill' | 'resume' | 'close' } | { control: 'redirect'; prompt: string };
 
 /** Something the CTO wants to know, with answers to pick from */
 export interface Question {
@@ -81,7 +81,7 @@ export type Event =
   | { kind: 'checked_before'; task: number; attempt: number; outcome: Rung }
   | { kind: 'operator_prompted'; task: number; question: string }
   | { kind: 'talk_said'; task: number; text: string }
-  | { kind: 'talk_answered'; task: number; turn: number; text: string; proposal?: string }
+  | { kind: 'talk_answered'; task: number; turn: number; text: string; proposal?: string; done?: boolean }
   | { kind: 'talk_failed'; task: number; turn: number; why: string }
   | { kind: 'talk_closed'; task: number }
   | { kind: 'permission_asked'; task: number; command: string }
@@ -139,7 +139,7 @@ export type Order =
   | { order: 'pause' | 'continue' | 'stop'; task: number }
   | { order: 'redirect'; task: number; prompt: string }
   | { order: 'talk'; task: number; text: string }
-  | { order: 'agree' | 'leave'; task: number }
+  | { order: 'agree' | 'leave' | 'close'; task: number }
   | { order: 'answer'; asked: number; allowed: boolean }
   | { order: 'accept'; task: number; attempt: number; unchecked?: boolean }
   | { order: 'again' | 'discard' | 'review'; task: number }

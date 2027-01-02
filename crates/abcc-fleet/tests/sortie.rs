@@ -288,6 +288,33 @@ fn a_resume_typed_after_the_hold_puts_the_task_back_in_the_pool() {
     );
 }
 
+/// The operator says that it is done. The checks are all that is missing then, also
+/// for a task with new words in it, and the crew leaves it alone. Who presses
+/// Continue after that wants the crew all the same.
+#[test]
+fn a_task_that_is_to_be_closed_is_not_for_the_crew() {
+    let subject = subject();
+    let mut store = Store::in_memory().expect("store");
+    let task = seed(&mut store, "one returns two");
+    let prompt = "and a test".to_owned();
+    let words = Some(Control::Redirect { prompt });
+    held_at(&mut store, task, Cause::Fresh, words);
+    let control = Control::Close;
+    store
+        .append(Event::ControlRequested { task, control })
+        .expect("requested");
+    let repo = Repo::open(&subject.root).expect("open");
+    let provider = Scripted::new(vec![]);
+    let admits = |store: &mut Store| {
+        let worktrees = subject.worktrees.clone();
+        let fleet = Fleet::new(store, &repo, &provider, MODEL, worktrees);
+        fleet.admit().expect("admit")
+    };
+    assert_eq!(admits(&mut store), Admission::Quiet);
+    resume_typed(&mut store, task);
+    assert!(matches!(admits(&mut store), Admission::Resume { .. }));
+}
+
 /// Pausing is not a failed try. A task may be paused and resumed as often as the
 /// operator likes, and it still has the retry it came with.
 #[test]

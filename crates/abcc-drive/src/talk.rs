@@ -28,30 +28,47 @@ use crate::{DriveError, RUNGS_PAGE, Result, order_of, said_since};
 /// room for anything else. The files themselves are there to look into.
 const MOST_OF_A_CHANGE: usize = 12_000;
 const MOST_OF_A_CHECK: usize = 4_000;
+const MOVED: &str = "## The project has changed since then";
 /// How the crew got stuck shows in what it did last.
 const LAST_STEPS: usize = 12;
 
 /// `notes` is first for the reason it is in a plan: this is where it thinks.
 ///
+/// `it_is` comes before the words for the operator, so that the words fit to it.
 /// What the crew is told is lists here too, because a text invites a recipe.
-const ANSWER: Schema = Schema {
-    name: "answer",
-    json: r#"{
+macro_rules! answer {
+    ($done:literal) => {
+        Schema {
+            name: "answer",
+            json: concat!(
+                r#"{
   "type": "object",
   "additionalProperties": false,
-  "required": ["notes", "to_the_operator", "the_crew_should", "must_hold", "examples"],
+  "required": ["notes", "it_is", "to_the_operator", "the_crew_should", "must_hold", "examples"],
   "properties": {
     "notes": { "type": "string" },
+    "it_is": { "type": "string", "enum": [""#,
+                $done,
+                r#"", "to_be_changed", "for_the_operator_to_decide"] },
     "to_the_operator": { "type": "string" },
     "the_crew_should": { "type": "array", "maxItems": 8, "items": { "type": "string" } },
     "must_hold": { "type": "array", "maxItems": 12, "items": { "type": "string" } },
     "examples": { "type": "array", "maxItems": 12, "items": { "type": "string" } }
   }
-}"#,
-};
+}"#
+            ),
+        }
+    };
+}
+const ANSWER: Schema = answer!("done");
+/// Where it can't say "done" alone. Told of it in words only, it went on saying that
+/// the operator can close the task.
+const ANSWER_WHEN_MOVED: Schema = answer!("done_but_it_does_not_fit_any_more");
 
 #[derive(Deserialize)]
 struct Answer {
+    #[serde(default)]
+    it_is: String,
     to_the_operator: String,
     #[serde(default)]
     the_crew_should: Vec<String>,
@@ -85,6 +102,18 @@ impl Answer {
         }
         parts.join("\n\n")
     }
+
+    /// Done, and nothing to tell the crew. With something left to do it is not done,
+    /// whatever it says.
+    fn is_done(&self, proposal: &str) -> bool {
+        self.fits_not() || self.it_is == "done" && proposal.is_empty()
+    }
+
+    /// The crew can't go on with this work, so there is nothing to tell it either. The
+    /// real model told it that no changes are needed.
+    fn fits_not(&self) -> bool {
+        self.it_is == "done_but_it_does_not_fit_any_more"
+    }
 }
 
 impl Planner<'_> {
@@ -110,22 +139,32 @@ impl Planner<'_> {
             PhaseEnded::Unmeasured { .. } => talk.found.clone(),
         };
         let usual = self.limits.sampling.thinking;
+        let form = if so_far.contains(MOVED) {
+            ANSWER_WHEN_MOVED
+        } else {
+            ANSWER
+        };
         let mut event = None;
         for thinking in [Some(Thinking::Off), usual] {
             let text = answering(&so_far, talk, &found);
             let next =
-                match self.fill_in(Head::Engineering, ANSWER, attempt, text, thinking, control)? {
+                match self.fill_in(Head::Engineering, form, attempt, text, thinking, control)? {
                     PhaseEnded::Stopped { .. } => return Ok(()),
                     PhaseEnded::Unmeasured { why, .. } => Err(why.to_string()),
                     PhaseEnded::Answered { text, .. } => read(&text),
                 };
             let failed = next.is_err();
             event = Some(match next {
-                Ok((text, proposal)) => Event::TalkAnswered {
+                Ok(Said {
+                    text,
+                    proposal,
+                    done,
+                }) => Event::TalkAnswered {
                     task: about,
                     turn,
                     text: self.clean(&text),
                     proposal: self.clean(&proposal),
+                    done,
                 },
                 Err(why) => Event::TalkFailed {
                     task: about,
@@ -203,6 +242,18 @@ impl Planner<'_> {
                  It is in the files in front of you, right or wrong, and the next try goes on from \
                  there.\n\n{patch}\n"
             );
+            let moved = self.repo.conflicts(&from, &to)?;
+            if !moved.is_empty() {
+                let _ = write!(
+                    text,
+                    "\n{MOVED}\n\n\
+                     Other work was put into the project in the meantime, and it changed {} in the \
+                     same place. So this work can't be put into the project any more, also when it \
+                     is right. For that the operator has a button, Do it again: the crew then makes \
+                     the same once more, on what is in the project now.\n",
+                    moved.join(", ")
+                );
+            }
             return Ok((text, to));
         }
         // It got stuck before it had begun. Then the project is what there is.
@@ -372,15 +423,31 @@ fn clipped(text: &str, most: usize) -> String {
     )
 }
 
-/// The model's answer and its proposal, or why it is none, for the operator.
-fn read(text: &str) -> std::result::Result<(String, String), String> {
+/// What the operator hears, and what they can say yes to.
+struct Said {
+    text: String,
+    proposal: String,
+    done: bool,
+}
+
+/// The model's answer, or why it is none, for the operator.
+fn read(text: &str) -> std::result::Result<Said, String> {
     let answer: Answer = serde_json::from_str(text.trim())
         .map_err(|e| format!("The answer came in a form that can't be read: {e}."))?;
     let said = answer.to_the_operator.trim();
     if said.is_empty() {
         return Err("The answer was empty.".to_owned());
     }
-    Ok((said.to_owned(), answer.proposal()))
+    let proposal = if answer.fits_not() {
+        String::new()
+    } else {
+        answer.proposal()
+    };
+    Ok(Said {
+        text: said.to_owned(),
+        done: answer.is_done(&proposal),
+        proposal,
+    })
 }
 
 fn said_so_far(talk: &Talk) -> String {
@@ -466,16 +533,46 @@ fn looking(so_far: &str, talk: &Talk) -> String {
     text + &wish(talk)
 }
 
+/// What it means that the task is done, and how the operator brings it to its end then.
+/// 2027-01-02: asked to close one, the CTO said three times that it can be closed, and
+/// not how.
+fn when_done(so_far: &str) -> (&'static str, &'static str) {
+    if so_far.contains(MOVED) {
+        (
+            "`done_but_it_does_not_fit_any_more`: everything that was asked for is there and \
+             right, and no test says no. But the same place in the project was changed since then, \
+             so the task can't be closed with this work, however right it is.",
+            "Say that it is right, that it can't be closed like this all the same, and why. What \
+             helps is the button Do it again, right under your answer: tell them to press it. You \
+             can't press it for them.",
+        )
+    } else {
+        (
+            "`done`: everything that was asked for is there and right, in the task and in this \
+             talk, and no test says no. Nobody has to change anything any more.",
+            "Say that it is done and why the crew got stuck all the same. Right under your answer \
+             they then see a button, Close it as done. It lets the checks run once more over \
+             everything, and closes the task if they agree. When they want it closed, tell them to \
+             press it. You can't press it for them.",
+        )
+    }
+}
+
 fn answering(so_far: &str, talk: &Talk, found: &str) -> String {
     let found = match found.trim() {
         "" => "(You did not get to the end of looking around.)",
         found => found,
     };
+    let (done, and_then) = when_done(so_far);
     format!(
         "{so_far}{}\n## What you found in the work\n\n{found}\n\n\
          ## What is wanted from you now\n\n\
          `notes` is yours, and nobody reads it. If something is still open, settle it there, in a \
          few lines.\n\n\
+         `it_is` says how the task stands:\n\n\
+         - {done}\n\
+         - `to_be_changed`: something is wrong or missing, and the crew can put it right.\n\
+         - `for_the_operator_to_decide`: it depends on something that only the operator can say.\n\n\
          `to_the_operator` is your answer to what they said last, in two to five plain sentences. \
          They may not be a programmer, so say what goes wrong for somebody who uses it, and not \
          which line it is in. Be honest: say so if you are not sure, if the task itself was the \
@@ -483,10 +580,8 @@ fn answering(so_far: &str, talk: &Talk, found: &str) -> String {
          so don't say that you will.\n\n\
          Two answers leave the three lists empty. When only the operator can decide something, \
          like which one of two things is right that can't both be true, ask them that one \
-         question, and wait for what they say. And when everything that was asked \
-         for is there and right, in the task and in this talk, and no test says no, there is \
-         nothing to tell the crew: say that the work is done, and that they can look at what it \
-         changed and accept it.\n\n\
+         question, and wait for what they say. And when it is done, there is nothing to tell the \
+         crew. {and_then}\n\n\
          The other three are what the crew is told when it goes on. The operator reads them first \
          and then says yes or no, so they have to fit to your answer. The crew also sees the task \
          from above, and where the two differ, this counts. What it was told since then it does \

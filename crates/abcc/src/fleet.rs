@@ -33,11 +33,11 @@ use std::thread;
 
 use abcc_core::event::Event;
 use abcc_core::run::Mode;
-use abcc_core::seq::TaskId;
+use abcc_core::seq::{TaskId, UnitId};
 use abcc_core::task::TaskState;
-use abcc_drive::DriveError;
 use abcc_drive::plan::Planner;
-use abcc_engine::control::InFlight;
+use abcc_drive::{DriveError, Driver};
+use abcc_engine::control::{ControlPoint, InFlight};
 use abcc_engine::openai::OpenAiCompat;
 use abcc_engine::permit::Permit;
 use abcc_engine::provider::Provider;
@@ -184,6 +184,39 @@ pub(crate) fn cto(
         secrets: ops::secrets(),
     };
     Ok(work(&mut cto)?)
+}
+
+/// Run the checks over everything that was done for these tasks, and win them if
+/// the checks agree. Nobody needs a model for that.
+///
+/// The caller holds the [`FleetLock`], like for [`prepare`].
+pub(crate) fn close(
+    ground: &ops::Ground,
+    args: &cli::Run,
+    tasks: &[TaskId],
+    in_flight: &InFlight,
+) -> Result<Vec<TaskId>, AppError> {
+    let mut store = Store::open(&ground.home.log())?;
+    store.boot()?;
+    let provider = provider(args, None)?;
+    let toolchain = checks::typed(&ground.home)?;
+    let mut won = Vec::new();
+    for task in tasks {
+        let worktrees = ground.home.worktrees();
+        let mut driver = Driver::new(&mut store, &ground.repo, provider.as_ref(), "", worktrees)
+            .secrets(ops::secrets());
+        if let Some(toolchain) = toolchain {
+            driver = driver.toolchain(toolchain);
+        }
+        let (mut control, handle) = ControlPoint::new();
+        in_flight.takes(*task, handle);
+        let closed = driver.close(*task, UnitId(0), &mut control);
+        in_flight.released();
+        if matches!(closed?, TaskState::Accomplished { .. }) {
+            won.push(*task);
+        }
+    }
+    Ok(won)
 }
 
 pub(crate) fn fly(

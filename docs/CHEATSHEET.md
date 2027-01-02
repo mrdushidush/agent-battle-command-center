@@ -83,7 +83,9 @@ once more, as it is. **Talk to the CTO** has the CTO read what the crew left and
 tell you in plain words what went wrong. You talk about it, and when it is clear
 what should be different, you see what the crew will be told. It goes on when you
 press *Yes, go on with this*, and not before. If you know better already, write it
-there and press *Tell the crew directly*. **Remove** takes the task off the board.
+there and press *Tell the crew directly*. If the work is done already, press *Close it
+as done*: the checks run once more over everything the crew did, without a model, and if
+they agree the task is won. **Remove** takes the task off the board.
 
 ## Landing
 

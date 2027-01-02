@@ -60,8 +60,9 @@ pub fn spent(causes: &[Cause]) -> u32 {
             Cause::Retry { .. } => chain = chain.saturating_add(1),
             // ⚠ "Re-run for the console's after-action view. **Produces no new
             // work.**" A replay that spent budget would let looking at a task
-            // stop it from being worked on.
-            Cause::Replay { .. } => {}
+            // stop it from being worked on. The same goes for the checks that run
+            // when the operator closes a task.
+            Cause::Replay { .. } | Cause::Close { .. } => {}
         }
     }
     chain

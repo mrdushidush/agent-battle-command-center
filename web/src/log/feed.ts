@@ -2,7 +2,7 @@
  * What happened to a task, line by line, in words. Folded from the same events
  * as the campaign, so the lines are the same live and after a reload.
  */
-import type { TaskView } from './campaign';
+import { type TaskView, onlyChecks } from './campaign';
 import type { AttemptPhase, Control, Finding, Logged, Spent } from './events';
 import { plainText, sentences } from './sentences';
 import { endedWords } from './stuck';
@@ -41,6 +41,7 @@ const YOU: Record<Exclude<Control['control'], 'redirect'>, string> = {
   halt: 'You stopped this try and kept its work',
   kill: 'You pressed Stop',
   resume: 'You pressed Continue',
+  close: 'You said that it is done',
 };
 
 const cut = (text: string) => {
@@ -142,6 +143,7 @@ export function tell(feed: Line[], { seq, at_ms, event }: Logged, of?: { task: T
   const add = (kind: Line['kind'], text: string, more = '', ok: boolean | null = null) => feed.push({ seq, at: at_ms, kind, text, more, ok });
   switch (event.kind) {
     case 'attempt_started':
+      if (onlyChecks(event)) break;
       if (of?.before.cut != null) add('part', 'The crew goes on from there');
       else if (of && of.task.tries > 1) add('part', `Try ${of.task.tries}`);
       break;

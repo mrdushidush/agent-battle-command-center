@@ -70,7 +70,7 @@ use abcc_core::redact::Secrets;
 use abcc_core::run::AttemptPhase;
 use abcc_core::seq::{AttemptId, CheckpointId, PromptId, TaskId, UnitId};
 use abcc_core::task::{AbortReason, Command, Refused, RequeueReason, TaskState};
-use abcc_engine::control::{ControlPoint, Keep, Watch};
+use abcc_engine::control::{ControlPoint, Disposition, Keep, Stop, Watch};
 use abcc_engine::head::Head;
 use abcc_engine::permit::Permit;
 use abcc_engine::provider::{Body, Provider, Schema, Thinking};
@@ -442,6 +442,77 @@ impl<'a> Driver<'a> {
         self.land(&row, attempt, opened, worked, control)
     }
 
+    /// The operator says that this task is done: run the checks over everything that
+    /// was done for it, and win it if they agree. No model has a part in it.
+    ///
+    /// 2027-01-02: the crew had done the work in its first try, was cut off, and found
+    /// nothing left to do in the next two. The CTO said that the task can be closed,
+    /// and nothing could close it.
+    ///
+    /// On the log it is a try of its own, so that what the checks say has a place and
+    /// the work can be accepted like any other. They measure the whole task and not
+    /// only this try, which changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`DriveError`], like [`Driver::run`]. Checks that say no are none: the task
+    /// then waits for the operator again, with what they said.
+    pub fn close(
+        &mut self,
+        task: TaskId,
+        unit: UnitId,
+        control: &mut ControlPoint,
+    ) -> Result<TaskState> {
+        let row = self.row(task)?;
+        self.rescue(&row)?;
+        let history = self.store.task_history(task)?;
+        let last = history.iter().rev();
+        let mut last = last.filter(|l| matches!(l.event, Event::AttemptStarted { .. }));
+        let Some(of) = last.next().map(|l| AttemptId::at(l.seq)) else {
+            return Err(DriveError::NothingLeft(task));
+        };
+        let cause = Cause::Close { of };
+        // The program ended while the checks ran, and the task is back in the queue.
+        let take = match row.state {
+            TaskState::Queued => Command::Deploy { unit },
+            _ => Command::Resume { unit },
+        };
+        self.command(task, take)?;
+        let mut opened = self.open_workspace(&row, &cause, control.watch())?;
+        opened.measured_from = opened.began.clone();
+        let started = self.store.append(Event::AttemptStarted {
+            task,
+            unit,
+            cause,
+            checkpoint_from: Some(opened.opening.id),
+        })?;
+        let attempt = AttemptId::at(started.seq);
+        self.command(task, Command::Engage { attempt })?;
+        self.store.append(Event::AttemptPhaseEntered {
+            attempt,
+            phase: AttemptPhase::Measure,
+        })?;
+        let gate = self.gate(task, attempt, &opened, &opened.opening)?;
+        let ending = match control.check() {
+            // After the checks nothing is left that could be paused.
+            Disposition::Stop(stop) if stop.control != Control::Pause => {
+                self.store.append(Event::ControlApplied {
+                    task,
+                    control: stop.control.clone(),
+                })?;
+                stopped(&stop, attempt, Some(&opened.opening))
+            }
+            _ => measured(attempt, Some(&opened.opening), Some(&gate)),
+        };
+        self.close_worktree(task, opened.worktree)?;
+        self.store.append(Event::AttemptEnded {
+            task,
+            attempt,
+            outcome: ending.outcome,
+        })?;
+        self.put(task, attempt, ending.landing)
+    }
+
     // -- the pieces --------------------------------------------------------
 
     /// The coder's turn.
@@ -628,7 +699,7 @@ impl<'a> Driver<'a> {
         let mut at = opening.sha.clone();
         let mut cause = cause.clone();
         while let Some(parent) = cause.goes_on_from() {
-            let answered = matches!(cause, Cause::Edit { .. });
+            let answered = matches!(cause, Cause::Edit { .. } | Cause::Close { .. });
             let reviewed = for_a_reviewer(&history, &cause);
             let owed = history.iter().any(|logged| {
                 matches!(&logged.event, Event::AttemptEnded { attempt, outcome, .. }
@@ -716,6 +787,7 @@ impl<'a> Driver<'a> {
             Cause::Retry { .. }
             | Cause::Edit { .. }
             | Cause::Review { .. }
+            | Cause::Close { .. }
             | Cause::Rescope { .. } => (last_checkpoint(&history), Some(parent)),
             Cause::Replay { .. } => (opening_checkpoint(&history, parent), None),
         };
@@ -1194,39 +1266,7 @@ impl<'a> Driver<'a> {
             outcome: ending.outcome.clone(),
         })?;
 
-        let state = match ending.landing {
-            Landing::Accomplished => self.command(task, Command::Accomplish { attempt })?,
-            Landing::HandToOperator { question } => {
-                let asked = self.store.append(Event::OperatorPrompted {
-                    task,
-                    attempt,
-                    question,
-                })?;
-                self.command(
-                    task,
-                    Command::RequestOrders {
-                        attempt,
-                        prompt: PromptId::at(asked.seq),
-                    },
-                )?
-            }
-            Landing::Failed => self.command(task, Command::Fail { attempt })?,
-            Landing::Requeue { of } => self.command(
-                task,
-                Command::Requeue {
-                    why: RequeueReason::AttemptRetryable { of },
-                },
-            )?,
-            Landing::Hold { checkpoint } => self.command(task, Command::Hold { checkpoint })?,
-            Landing::Abort => self.command(
-                task,
-                Command::Abort {
-                    reason: AbortReason::Operator {
-                        by: OPERATOR.to_owned(),
-                    },
-                },
-            )?,
-        };
+        let state = self.put(task, attempt, ending.landing)?;
 
         Ok(Landed {
             attempt,
@@ -1240,6 +1280,43 @@ impl<'a> Driver<'a> {
             next: ending.next,
             judge: judged,
         })
+    }
+
+    /// Put the task where the ending of its attempt implies.
+    fn put(&mut self, task: TaskId, attempt: AttemptId, landing: Landing) -> Result<TaskState> {
+        match landing {
+            Landing::Accomplished => self.command(task, Command::Accomplish { attempt }),
+            Landing::HandToOperator { question } => {
+                let asked = self.store.append(Event::OperatorPrompted {
+                    task,
+                    attempt,
+                    question,
+                })?;
+                self.command(
+                    task,
+                    Command::RequestOrders {
+                        attempt,
+                        prompt: PromptId::at(asked.seq),
+                    },
+                )
+            }
+            Landing::Failed => self.command(task, Command::Fail { attempt }),
+            Landing::Requeue { of } => self.command(
+                task,
+                Command::Requeue {
+                    why: RequeueReason::AttemptRetryable { of },
+                },
+            ),
+            Landing::Hold { checkpoint } => self.command(task, Command::Hold { checkpoint }),
+            Landing::Abort => self.command(
+                task,
+                Command::Abort {
+                    reason: AbortReason::Operator {
+                        by: OPERATOR.to_owned(),
+                    },
+                },
+            ),
+        }
     }
 
     /// Whether a reviewer's finding went back and came to nothing: the coder lost
@@ -1958,75 +2035,7 @@ fn ending(
     match last {
         // The model answered. What the attempt *is* now depends on what the
         // ladder found, and on nothing the model wrote.
-        PhaseEnded::Answered { .. } => {
-            let artifact = kept.map_or_else(
-                || "the attempt's worktree".to_owned(),
-                |k| k.sha.as_str().to_owned(),
-            );
-            let before = gate.is_some_and(|g| g.failed_before.is_some());
-            match gate.map(|g| &g.headline) {
-                // 🚨 The one path to success in the whole system, and it is a
-                // conjunction of measurements: `Green` means every declared rung
-                // ran and none of them refused.
-                Some(Headline::Green { .. }) => accomplished(),
-                // 🚨 A deterministic rung refused. The task goes to the operator
-                // rather than to `Failed`, and the recommendation is another
-                // attempt — the two do not disagree, because the rule this
-                // driver holds is *a task may not go terminal while something is
-                // owed to a person*, and a refusal that is one line from landing
-                // is exactly what a person should get to look at. F512 is that
-                // situation six times over.
-                Some(Headline::Red { rung, detail }) => {
-                    let question = brief::refused(rung, detail, &artifact, before);
-                    Ending {
-                        outcome: AttemptOutcome::Refused {
-                            rung: rung.clone(),
-                            detail: detail.clone(),
-                        },
-                        next: Some(NextAction::Attempt {
-                            cause: Cause::Retry { of: attempt },
-                        }),
-                        landing: Landing::HandToOperator { question },
-                    }
-                }
-                // The ladder could not see enough to say either way, and it says
-                // exactly what was missing. `Green` is a claim about coverage,
-                // so this is neither a pass nor a failure.
-                Some(Headline::Unverified { missing }) => {
-                    let question = brief::unverified(&artifact, missing);
-                    let why = missing.first().map_or_else(
-                        || Why::NoCheckerForArtifact {
-                            artifact: artifact.clone(),
-                        },
-                        |(_, why)| why.clone(),
-                    );
-                    Ending {
-                        outcome: classify(&why),
-                        next: Some(NextAction::HandToOperator {
-                            question: question.clone(),
-                        }),
-                        landing: Landing::HandToOperator { question },
-                    }
-                }
-                // ⚠ The gate was not asked. Reachable only when the closing
-                // snapshot was not taken, which `keep_for` makes impossible for
-                // an `Answered` phase — stated rather than asserted, because an
-                // unmeasured artifact has an honest sentence and a panic does
-                // not.
-                None => {
-                    let question = brief::unverified(&artifact, &[]);
-                    Ending {
-                        outcome: AttemptOutcome::Uncertain {
-                            why: Why::NoCheckerForArtifact { artifact },
-                        },
-                        next: Some(NextAction::HandToOperator {
-                            question: question.clone(),
-                        }),
-                        landing: Landing::HandToOperator { question },
-                    }
-                }
-            }
-        }
+        PhaseEnded::Answered { .. } => measured(attempt, kept, gate),
         // 🚨 **The model did not choose this ending, and a green ladder ends
         // it anyway.** David's ruling, 2026-09-10: *the model is allowed to
         // accomplish only if the gate tree is green — and updated.* F655 made the
@@ -2091,28 +2100,104 @@ fn ending(
                 next: Some(next),
             }
         }
-        PhaseEnded::Stopped { stop, .. } => Ending {
-            outcome: AttemptOutcome::Uncertain {
-                why: Why::Cancelled {
-                    by: OPERATOR.to_owned(),
+        PhaseEnded::Stopped { stop, .. } => stopped(stop, attempt, kept),
+    }
+}
+
+/// What the ladder found decides where the work goes, and nothing that a model wrote.
+fn measured(attempt: AttemptId, kept: Option<&Kept>, gate: Option<&Measured>) -> Ending {
+    let artifact = kept.map_or_else(
+        || "the attempt's worktree".to_owned(),
+        |k| k.sha.as_str().to_owned(),
+    );
+    let before = gate.is_some_and(|g| g.failed_before.is_some());
+    match gate.map(|g| &g.headline) {
+        // 🚨 The one path to success in the whole system, and it is a
+        // conjunction of measurements: `Green` means every declared rung
+        // ran and none of them refused.
+        Some(Headline::Green { .. }) => accomplished(),
+        // 🚨 A deterministic rung refused. The task goes to the operator
+        // rather than to `Failed`, and the recommendation is another
+        // attempt — the two do not disagree, because the rule this
+        // driver holds is *a task may not go terminal while something is
+        // owed to a person*, and a refusal that is one line from landing
+        // is exactly what a person should get to look at. F512 is that
+        // situation six times over.
+        Some(Headline::Red { rung, detail }) => {
+            let question = brief::refused(rung, detail, &artifact, before);
+            Ending {
+                outcome: AttemptOutcome::Refused {
+                    rung: rung.clone(),
+                    detail: detail.clone(),
                 },
-            },
-            // ⚠ `Cause::Edit` names no prompt, and the redirect's prompt is not
-            // lost by that: it is on the log, in the `ControlApplied` this
-            // landing already wrote.
-            next: match &stop.keep {
-                Keep::AndFork { .. } => Some(NextAction::Attempt {
-                    cause: Cause::Edit { of: attempt },
+                next: Some(NextAction::Attempt {
+                    cause: Cause::Retry { of: attempt },
                 }),
-                Keep::AtCheckpoint | Keep::Nothing => None,
+                landing: Landing::HandToOperator { question },
+            }
+        }
+        // The ladder could not see enough to say either way, and it says
+        // exactly what was missing. `Green` is a claim about coverage,
+        // so this is neither a pass nor a failure.
+        Some(Headline::Unverified { missing }) => {
+            let question = brief::unverified(&artifact, missing);
+            let why = missing.first().map_or_else(
+                || Why::NoCheckerForArtifact {
+                    artifact: artifact.clone(),
+                },
+                |(_, why)| why.clone(),
+            );
+            Ending {
+                outcome: classify(&why),
+                next: Some(NextAction::HandToOperator {
+                    question: question.clone(),
+                }),
+                landing: Landing::HandToOperator { question },
+            }
+        }
+        // ⚠ The gate was not asked. Reachable only when the closing
+        // snapshot was not taken, which `keep_for` makes impossible for
+        // an `Answered` phase — stated rather than asserted, because an
+        // unmeasured artifact has an honest sentence and a panic does
+        // not.
+        None => {
+            let question = brief::unverified(&artifact, &[]);
+            Ending {
+                outcome: AttemptOutcome::Uncertain {
+                    why: Why::NoCheckerForArtifact { artifact },
+                },
+                next: Some(NextAction::HandToOperator {
+                    question: question.clone(),
+                }),
+                landing: Landing::HandToOperator { question },
+            }
+        }
+    }
+}
+
+/// The operator stopped it.
+fn stopped(stop: &Stop, attempt: AttemptId, kept: Option<&Kept>) -> Ending {
+    Ending {
+        outcome: AttemptOutcome::Uncertain {
+            why: Why::Cancelled {
+                by: OPERATOR.to_owned(),
             },
-            landing: match (&stop.keep, kept) {
-                (Keep::Nothing, _) => Landing::Abort,
-                (_, Some(k)) => Landing::Hold { checkpoint: k.id },
-                // Unreachable through `keep_for`, and stated rather than
-                // asserted: a hold whose checkpoint was not taken is not a hold.
-                (_, None) => Landing::Failed,
-            },
+        },
+        // ⚠ `Cause::Edit` names no prompt, and the redirect's prompt is not
+        // lost by that: it is on the log, in the `ControlApplied` this
+        // landing already wrote.
+        next: match &stop.keep {
+            Keep::AndFork { .. } => Some(NextAction::Attempt {
+                cause: Cause::Edit { of: attempt },
+            }),
+            Keep::AtCheckpoint | Keep::Nothing => None,
+        },
+        landing: match (&stop.keep, kept) {
+            (Keep::Nothing, _) => Landing::Abort,
+            (_, Some(k)) => Landing::Hold { checkpoint: k.id },
+            // Unreachable through `keep_for`, and stated rather than
+            // asserted: a hold whose checkpoint was not taken is not a hold.
+            (_, None) => Landing::Failed,
         },
     }
 }

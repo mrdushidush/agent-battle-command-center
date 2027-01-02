@@ -292,6 +292,64 @@ fn what_the_operator_wants_is_not_lost_when_an_answer_fails() {
     assert!(!told(&seen[0]).contains("> Round it up\n"));
 }
 
+fn last_answer(desk: &Desk) -> (bool, bool) {
+    let log = desk.store.read_from(Seq::ORIGIN, 1000).expect("log");
+    let last = log.into_iter().rev().find_map(|l| match l.event {
+        Event::TalkAnswered { done, proposal, .. } => Some((done, proposal.is_empty())),
+        _ => None,
+    });
+    last.expect("an answer")
+}
+
+/// With something left to do it is not done, whatever the model says.
+#[test]
+fn done_is_only_what_leaves_nothing_to_do() {
+    let says = |it_is: &str, crew: &str| {
+        Script::says(&format!(
+            r#"{{"notes": "", "it_is": "{it_is}", "to_the_operator": "So.",
+                "the_crew_should": [{crew}], "must_hold": ["It is right."], "examples": []}}"#
+        ))
+    };
+    let mut desk = desk();
+    for (it_is, crew, done) in [
+        ("done", "", true),
+        ("done", r#""Write a test.""#, false),
+        ("for_the_operator_to_decide", "", false),
+    ] {
+        desk.says("close it");
+        let seen = desk.answer(vec![Script::says("x"), says(it_is, crew)], None);
+        assert!(told(&seen[1]).contains("Close it as done"));
+        assert_eq!(last_answer(&desk), (done, crew.is_empty()), "{it_is}");
+    }
+}
+
+/// Right or wrong, it can't be put into the project any more. Told so in words, the real
+/// model still said that the task can be closed, so it can't answer with "done" alone.
+#[test]
+fn the_cto_knows_when_the_work_does_not_fit_any_more() {
+    let mut desk = desk();
+    let asked = |seen: &[Seen]| seen[1].schema.as_ref().map(|s| s.json).expect("a form");
+    desk.says("close it");
+    let seen = desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
+    assert!(asked(&seen).contains(r#"["done", "to_be_changed""#));
+
+    fs::write(desk.root.join("src/lib.rs"), "pub fn one() -> u32 { 9 }\n").expect("write");
+    git(&desk.root, &["commit", "-qam", "other work"]);
+    desk.says("close it");
+    let fits_not = r#"{"notes": "", "it_is": "done_but_it_does_not_fit_any_more",
+        "to_the_operator": "So.", "the_crew_should": ["No changes are needed."],
+        "must_hold": [], "examples": []}"#;
+    let seen = desk.answer(vec![Script::says("x"), Script::says(fits_not)], None);
+    let all = told(&seen[1]);
+    assert!(
+        all.contains("it changed src/lib.rs in the same place"),
+        "{all}"
+    );
+    assert!(all.contains("the button Do it again") && !all.contains("Close it as done"));
+    assert!(asked(&seen).contains(r#"["done_but_it_does_not_fit_any_more", "to_be_changed""#));
+    assert_eq!(last_answer(&desk), (true, true));
+}
+
 #[test]
 fn a_question_proposes_nothing_and_the_talk_goes_on() {
     let mut desk = desk();

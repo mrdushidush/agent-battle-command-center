@@ -4,7 +4,9 @@ import { CHECK, testCount } from '../log/feed';
 import { askResult } from '../log/follow';
 import { useCampaign } from '../log/store';
 import { type DiffLine, type FileDiff, type Result, readPatch } from '../log/result';
+import { endedWords } from '../log/stuck';
 import { Button, useOrder } from './Button';
+import { CloseIt } from './Close';
 import { Panel } from './Order';
 import { Review, Whole } from './Reviewer';
 import { Words } from './Words';
@@ -83,6 +85,9 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
   const [asking, setAsking] = useState<'back' | 'away' | 'anyway' | null>(null);
   const nothing = !result.patch.trim();
   const later = toCome(useCampaign().tasks, task.id).length;
+  // The crew found nothing left to do, which is no fault in the work.
+  const closes = task.state === 'awaiting_orders' && result.in_the_way.length === 0 && (nothing || result.checks.every((c) => c.ok || c.name === 'structural'));
+  const why = (task.ended && endedWords(task.ended, task.tests)) || `Not every check passed: ${result.despite}.`;
   const over = task.state === 'aborted' || task.state === 'commandeered';
   const accept = async (unchecked: boolean) => {
     await press({ order: 'accept', task: task.id, attempt: result.attempt, ...(unchecked && { unchecked }) });
@@ -121,7 +126,7 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
     return (
       <div className="space-y-2">
         <p className="text-gray-100">
-          {away ? `Throw this work away? ${result.parts.length > 1 ? `All ${result.parts.length} tasks end` : 'The task ends'}, and nothing of it gets into your repository.${later ? ' The tasks that wait for it end too.' : ''}` : `Not every check passed: ${result.despite}. Take it all the same? The commit will say so.`}
+          {away ? `Throw this work away? ${result.parts.length > 1 ? `All ${result.parts.length} tasks end` : 'The task ends'}, and nothing of it gets into your repository.${later ? ' The tasks that wait for it end too.' : ''}` : `${why} Take it all the same? The commit will say so.`}
         </p>
         <div className="flex gap-2">
           <Button strong disabled={busy} onClick={() => void (away ? press({ order: 'discard', task: task.id }).then(onDone) : accept(true))}>
@@ -149,26 +154,27 @@ function Verdict({ task, result, onDone, onNext, onClose }: { task: TaskView; re
           : null;
   return (
     <div className="space-y-2">
+      {closes && <CloseIt strong busy={busy} nothing={nothing} onPress={() => void press({ order: 'close', task: task.id }).then((done) => done && onClose())} />}
       <div className="flex flex-wrap items-center gap-2">
         {moved && (
           <Button strong disabled={busy} onClick={() => void press({ order: 'again', task: task.id })}>
             Do it again
           </Button>
         )}
-        {!nothing && !moved && (
+        {!nothing && !moved && !closes && (
           <Button strong={!result.despite} disabled={busy || blocked !== null} onClick={() => (result.despite ? setAsking('anyway') : void accept(false))}>
             {busy ? 'Accepting…' : result.despite ? 'Accept all the same' : 'Accept'}
           </Button>
         )}
         {!moved && (
-          <Button strong={!!result.despite} disabled={busy} onClick={() => setAsking('back')}>
+          <Button strong={!!result.despite && !closes} disabled={busy} onClick={() => setAsking('back')}>
             Send back
           </Button>
         )}
         <Button disabled={busy} onClick={() => setAsking('away')}>
           Throw away
         </Button>
-        {!nothing && !blocked && (
+        {!nothing && !blocked && !closes && (
           <span className="text-gray-400">
             Accept makes one commit on <span className="text-gray-200">{result.branch}</span>. Nothing is pushed.
           </span>

@@ -29,6 +29,9 @@ pub enum Cause {
     /// The work had passed, and a reviewer found something in it. Nobody asked
     /// for anything else than before, so the work it goes on from stays good.
     Review { of: AttemptId },
+    /// The operator says that it is done. No model has a part in this one: the
+    /// checks look at everything that was done for the task, from its beginning.
+    Close { of: AttemptId },
     /// Re-run for the console's after-action view. Produces no new work.
     Replay { of: AttemptId },
 }
@@ -43,6 +46,7 @@ impl Cause {
             | Cause::Rescope { of }
             | Cause::Edit { of }
             | Cause::Review { of }
+            | Cause::Close { of }
             | Cause::Replay { of } => Some(*of),
         }
     }
@@ -57,7 +61,8 @@ impl Cause {
             Cause::Retry { of }
             | Cause::Rescope { of }
             | Cause::Edit { of }
-            | Cause::Review { of } => Some(*of),
+            | Cause::Review { of }
+            | Cause::Close { of } => Some(*of),
             Cause::Fresh | Cause::Replay { .. } => None,
         }
     }
@@ -79,6 +84,7 @@ impl Cause {
             Cause::Rescope { .. } => "Rescope",
             Cause::Edit { .. } => "Edit",
             Cause::Review { .. } => "Review",
+            Cause::Close { .. } => "Close",
             Cause::Replay { .. } => "Replay",
         }
     }
