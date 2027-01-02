@@ -9,8 +9,12 @@ import { UNIT } from './theatre';
 const FILES = { shell: 4, round: 4, rocket: 3, gun: 3, hit: 4, tick: 3, dirt: 3, blast: 3 } as const;
 type Name = keyof typeof FILES;
 
-/** What the band can play. The march is always the first one. */
-export const TRACKS = ['march', 'charge', 'storm', 'siege'] as const;
+/** The strongest parts of four songs, cut on the beat and one right after the other (see CREDITS.md) */
+export const MUSIC = '/music/battle.mp3';
+/** Where each part begins, in seconds. Every fight begins with the next one. */
+export const PARTS = [0, 33.6, 68.509, 99.64] as const;
+/** And where the last one goes over into the first */
+export const ROUND = 129.952;
 /** Seconds until it is there, and until it is gone */
 const FADES = [0.5, 1.6];
 /** So long after the last shot it stops, so that it plays on from one task to the next */
@@ -67,9 +71,8 @@ export class WarSound {
   private weapons: GainNode | null = null;
   private radio: GainNode | null = null;
   private stand: GainNode | null = null;
-  /** The band reads its music while it plays: four songs at once would be 100 MB */
-  private player: HTMLAudioElement | null = null;
-  private track = 0;
+  private song: AudioBufferSourceNode | null = null;
+  private part = 0;
   private plays = false;
   /** When somebody fought last, or wanted to hear how loud the music is */
   private wanted = -99;
@@ -98,7 +101,7 @@ export class WarSound {
     // whoever speaks is heard over the guns
     this.weapons!.gain.setTargetAtTime(weapons ** 2 * 1.4 * (duck ? 0.5 : 1), at, duck ? 0.06 : 0.3);
     this.radio!.gain.setTargetAtTime(voices ** 2 * 1.7, at, 0.06);
-    this.stand!.gain.setTargetAtTime(this.plays ? music ** 2 * 2.3 * (duck ? 0.45 : 1) : 0, at, duck && this.plays ? 0.08 : FADES[this.plays ? 0 : 1]);
+    this.stand!.gain.setTargetAtTime(this.plays ? music ** 2 * 1.75 * (duck ? 0.45 : 1) : 0, at, duck && this.plays ? 0.08 : FADES[this.plays ? 0 : 1]);
   }
 
   /** A browser only lets a page make sound after the first click or key */
@@ -164,42 +167,43 @@ export class WarSound {
   band(fights: boolean) {
     if (fights && this.volumes.music) this.wake();
     const a = this.context;
-    if (!a || typeof Audio === 'undefined') return;
+    if (!a) return;
     const now = a.currentTime;
     if (fights) this.wanted = now;
     const plays = this.volumes.all > 0 && this.volumes.music > 0 && now - this.wanted < PLAYS_ON;
-    if (plays && !this.player) {
-      this.player = new Audio();
-      a.createMediaElementSource(this.player).connect(this.stand!);
-      this.player.onended = () => this.next();
-      this.player.src = `/music/${TRACKS[this.track]}.mp3`;
-    }
     if (plays !== this.plays) {
       this.plays = plays;
       this.mix();
-      // the next battle does not begin with the song that was just heard
       if (!plays) this.rests = now + FADES[1] * 4;
     }
-    if (!this.player) return;
-    if (plays && this.player.paused) void this.player.play().catch(() => {});
-    else if (!plays && !this.player.paused && (now > this.rests || !this.volumes.all)) {
-      this.player.pause();
-      if (this.player.currentTime > 40) this.next(false);
-    }
+    if (plays && !this.song) this.strikeUp();
+    else if (!plays && (now > this.rests || !this.volumes.all)) this.layDown();
   }
   private rests = 0;
 
-  /** Silence at once, and the same song goes on later: nobody is at the page */
+  /** Silence at once: nobody is at the page */
   rest() {
-    this.player?.pause();
+    this.layDown();
     // the clock of the sound may stand still until then, so it would look as if somebody had fought just now
     this.wanted = -99;
   }
 
-  private next(on = true) {
-    this.track = (this.track + 1) % TRACKS.length;
-    this.player!.src = `/music/${TRACKS[this.track]}.mp3`;
-    if (on) void this.player!.play().catch(() => {});
+  /** Begins with the next part. The first time it still has to come, and then the next call finds it. */
+  private strikeUp() {
+    const buffer = this.ready.get(MUSIC);
+    if (!buffer) return void this.load(MUSIC);
+    const song = (this.song = this.context!.createBufferSource());
+    song.buffer = buffer;
+    song.loop = true;
+    song.loopEnd = ROUND;
+    song.connect(this.stand!);
+    song.start(0, PARTS[this.part]);
+    this.part = (this.part + 1) % PARTS.length;
+  }
+
+  private layDown() {
+    this.song?.stop();
+    this.song = null;
   }
 
   /** Lets somebody hear what a slider does */
@@ -290,8 +294,7 @@ export class WarSound {
     this.files.clear();
     this.ready.clear();
     this.last.clear();
-    this.player?.pause();
-    Object.assign(this, { player: null, plays: false, wanted: -99 });
+    Object.assign(this, { song: null, plays: false, wanted: -99 });
     this.speaking = null;
     this.playing = 0;
   }

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Battle, type BattleEvent } from '../src/war/battle';
-import { TRACKS, WarSound, wayOf } from '../src/war/sound';
+import { MUSIC, PARTS, ROUND, WarSound, wayOf } from '../src/war/sound';
 import { UNIT } from '../src/war/theatre';
 import { SHOT, type Shot } from '../src/war/units';
 import { keptVolumes } from '../src/ui/Sounds';
@@ -14,8 +14,8 @@ describe('the sound of the battle', () => {
     const files = /FILES = \{(.+?)\}/.exec(source)![1].matchAll(/(\w+): (\d)/g);
     const all = [...files].flatMap(([, name, n]) => Array.from({ length: Number(n) }, (_, i) => `/sounds/${name}-${i + 1}.mp3`));
     all.push(...[...source.matchAll(/'(\/voices\/[^']+)'/g)].map((m) => m[1]));
-    all.push(...TRACKS.map((name) => `/music/${name}.mp3`));
-    expect(all.length).toBe(32);
+    all.push(MUSIC);
+    expect(all.length).toBe(29);
     for (const file of all) expect(existsSync(new URL(`../public${file}`, import.meta.url)), file).toBe(true);
   });
 
@@ -59,30 +59,23 @@ function speakers() {
     destination = {};
     get currentTime() { return clock.now; }
     createGain = node;
-    createMediaElementSource = node;
     createDynamicsCompressor = node;
     createStereoPanner = node;
     createBiquadFilter = node;
-    createBufferSource = () => ({ ...node(), start: () => started.push(clock.now), stop() {} });
+    createBufferSource = () => {
+      const song = { from: 0, until: 0, plays: true };
+      const source = { ...node(), loop: false, loopEnd: 0, stop: () => void (song.plays = false), start: (_at = 0, from = 0) => void (source.loop ? songs.push(Object.assign(song, { from, until: source.loopEnd })) : started.push(clock.now)) };
+      return source;
+    };
     createOscillator = () => ({ ...node(), start() {}, stop() {} });
     decodeAudioData = async () => ({ duration: 1 });
     close = async () => {};
   }
-  class Player {
-    src = '';
-    paused = true;
-    currentTime = 0;
-    onended = () => {};
-    constructor() { players.push(this); }
-    play = async () => void (this.paused = false);
-    pause = () => void (this.paused = true);
-  }
-  const players: Player[] = [];
-  vi.stubGlobal('Audio', Player);
+  const songs: { from: number; until: number; plays: boolean }[] = [];
   vi.stubGlobal('AudioContext', Context);
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
-  return { started, clock, players };
+  return { started, clock, songs };
 }
 
 describe('what is played', () => {
@@ -117,62 +110,65 @@ describe('what is played', () => {
     expect(started).toEqual([]);
   });
 
-  it('plays the march to the first fight, rests when it is over, and has another song for the next one', async () => {
-    const { clock, players, sound } = await loud();
-    const for_ = (seconds: number, fights: boolean) => {
-      for (let t = 0; t < seconds; t += 0.5) {
-        clock.now += 0.5;
-        sound.band(fights);
-      }
-    };
-    for_(5, false);
-    expect(players).toHaveLength(0); // nobody fights, and nothing is even loaded
-    for_(50, true);
-    const [band] = players;
-    expect([band.src, band.paused]).toEqual(['/music/march.mp3', false]);
-    for_(4, false);
-    expect(band.paused).toBe(false); // from one task to the next it plays on
-    band.currentTime = 50;
-    for_(12, false);
-    expect(band.paused).toBe(true);
-    for_(1, true);
-    expect([band.src, band.paused, players.length]).toEqual(['/music/charge.mp3', false, 1]);
-    band.onended();
-    expect(band.src).toBe('/music/storm.mp3');
+  const passes = (clock: { now: number }, sound: WarSound) => async (seconds: number, fights: boolean) => {
+    for (let t = 0; t < seconds; t += 0.5) {
+      clock.now += 0.5;
+      sound.band(fights);
+      if (t < 1) await new Promise((done) => setTimeout(done, 5)); // the song is on its way
+    }
+  };
+
+  it('plays as long as somebody fights, and every fight begins with another part', async () => {
+    const { clock, songs, sound } = await loud();
+    const pass = passes(clock, sound);
+    await pass(5, false);
+    expect(songs).toHaveLength(0);
+    await pass(50, true);
+    expect(songs).toEqual([{ from: PARTS[0], until: ROUND, plays: true }]);
+    await pass(4, false);
+    expect(songs[0].plays).toBe(true); // from one task to the next it plays on
+    await pass(1, true);
+    expect(songs).toHaveLength(1);
+    await pass(14, false);
+    expect(songs[0].plays).toBe(false);
+    for (let fight = 1; fight <= 4; fight++) {
+      await pass(1, true);
+      expect(songs.at(-1)).toEqual({ from: PARTS[fight % 4], until: ROUND, plays: true });
+      await pass(14, false);
+    }
+    expect(songs).toHaveLength(5);
+    expect([...PARTS, ROUND]).toEqual([...PARTS, ROUND].sort((a, b) => a - b));
   });
 
   it('does not begin to play again for a fight that ended while nobody was at the page', async () => {
-    const { players, sound } = await loud();
-    sound.band(true);
+    const { clock, songs, sound } = await loud();
+    await passes(clock, sound)(1, true);
     sound.rest();
     sound.band(false); // and the clock of the sound stood still all the time
-    expect(players[0].paused).toBe(true);
+    expect(songs.map((s) => s.plays)).toEqual([false]);
     sound.band(true);
-    expect(players[0].paused).toBe(false);
+    expect(songs.map((s) => s.plays)).toEqual([false, true]);
   });
 
-  it('stops the music at once when it is switched off or nobody is at the page, and lets its slider be heard', async () => {
-    const { clock, players, sound } = await loud();
-    sound.band(true);
-    const [band] = players;
-    sound.rest();
-    expect(band.paused).toBe(true);
-    sound.band(true);
-    expect(band.paused).toBe(false);
+  it('stops the music at once when it is switched off, and lets its slider be heard', async () => {
+    const { clock, songs, sound } = await loud();
+    const playing = () => songs.filter((s) => s.plays).length;
+    await passes(clock, sound)(1, true);
+    expect(playing()).toBe(1);
     sound.set({ all: 0, weapons: 0, voices: 0, music: 0 });
     sound.band(true);
-    expect(band.paused).toBe(true);
+    expect(playing()).toBe(0);
     clock.now = 60;
     sound.set({ all: 1, weapons: 1, voices: 1, music: 1 });
     sound.band(false);
-    expect(band.paused).toBe(true);
+    expect(playing()).toBe(0);
     sound.sampleOf('music');
     sound.band(false);
-    expect(band.paused).toBe(false);
+    expect(playing()).toBe(1);
     clock.now = 75;
     sound.band(false);
     clock.now = 85;
     sound.band(false);
-    expect(band.paused).toBe(true);
+    expect(playing()).toBe(0);
   });
 });
