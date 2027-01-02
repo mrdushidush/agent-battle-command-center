@@ -18,7 +18,7 @@ const saidText = (text: string, first: boolean) => text || (first ? 'What went w
  * crew left and says what went wrong, and then what the crew should be told.
  * The crew goes on when the operator presses the button for it, and not before.
  */
-export function TalkPanel({ task, onClose, onGone }: { task: TaskView; onClose: () => void; /** The crew goes on */ onGone: () => void }) {
+export function TalkPanel({ task, onClose, onResult, onGone }: { task: TaskView; onClose: () => void; onResult: () => void; /** The crew goes on */ onGone: () => void }) {
   const { status, tasks } = useCampaign();
   const { busy, trouble, press } = useOrder();
   const [text, setText] = useState(() => sessionStorage.getItem(DRAFT(task.id)) ?? '');
@@ -42,7 +42,10 @@ export function TalkPanel({ task, onClose, onGone }: { task: TaskView; onClose: 
     onGone();
   };
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [talk?.said.length, talk?.state]);
+  // in braces: Chrome answers with a promise, and React takes what comes back for a clean-up
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' });
+  }, [talk?.said.length, talk?.state]);
 
   return (
     <Panel label="Talk to the CTO" title="Talk to the CTO" subject={task.title} hint={task.prompt} form="small" onClose={onClose}>
@@ -122,6 +125,8 @@ export function TalkPanel({ task, onClose, onGone }: { task: TaskView; onClose: 
                   Tell the crew directly
                 </Button>
               )}
+              <span className="ml-auto" />
+              <Button onClick={onResult}>See what it changed</Button>
             </div>
           </>
         )}

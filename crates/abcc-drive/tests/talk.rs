@@ -224,6 +224,10 @@ fn a_question_proposes_nothing_and_the_talk_goes_on() {
     let places = order.map(|said| first.find(said).expect(said));
     assert!(places.is_sorted(), "{first}");
     assert!(first.contains("found it"));
+    // What was said last stands at the end of both, where it is not overlooked.
+    for call in &seen {
+        assert!(told(call).contains("is this:\n\n> Two\n"), "{}", told(call));
+    }
     assert!(desk.talk().proposed().is_some());
 }
 
@@ -244,6 +248,45 @@ fn an_answer_that_is_none_is_asked_for_once_more_and_then_said() {
     desk.says("");
     let seen = desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
     assert!(told(&seen[0]).contains("The operator: Please try that again."));
+}
+
+#[test]
+fn a_key_in_what_the_cto_says_stays_out_of_the_log() {
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
+    let mut desk = desk();
+    desk.says("");
+    // The form is wrong both times, and the reason quotes what came instead.
+    let none = || Script::says(&format!("\"{key}\""));
+    let notes = Script::says(&format!("the key {key} is in it"));
+    desk.answer(vec![notes, none(), none()], None);
+    let log = desk.store.read_from(Seq::ORIGIN, 1000).expect("log");
+    let said = format!("{log:?}");
+    assert!(said.contains("TalkFailed"), "{said}");
+    assert!(!said.contains(&key), "{said}");
+}
+
+#[test]
+fn a_folder_that_a_killed_program_left_is_not_in_the_way() {
+    let mut desk = desk();
+    desk.says("");
+    let repo = Repo::open(&desk.root).expect("repo");
+    let sha = repo
+        .checkpoint("refs/abcc/test/x", "x")
+        .expect("checkpoint");
+    let at = desk.talk().turn.get();
+    let (task, trees) = (desk.task, desk.worktrees.clone());
+    fs::create_dir_all(&trees).expect("dir");
+    for name in [format!("talk-{task}-{at}"), format!("talk-{task}0-{at}")] {
+        let left = repo.open_worktree(&trees.join(name), &sha);
+        drop(left.expect("a worktree"));
+    }
+    desk.answer(vec![Script::says("x"), Script::says(ASKS)], None);
+    assert_eq!(desk.talk().standing, Standing::Operator);
+    // Only the one that is about the same task is gone.
+    let mut left = fs::read_dir(&trees).expect("dir").flatten();
+    let name = left.next().expect("one").file_name();
+    assert_eq!(name.to_str(), Some(format!("talk-{task}0-{at}").as_str()));
+    assert!(left.next().is_none());
 }
 
 #[test]

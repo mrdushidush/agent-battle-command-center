@@ -818,7 +818,7 @@ impl<'a> TurnLoop<'a> {
                     attempt,
                     claim: Claim {
                         by: posting.call_sign().to_owned(),
-                        text: text.clone(),
+                        text: self.secrets.scrub(text.clone()).text.into_string(),
                     },
                 });
                 report.elapsed_ms = elapsed_ms(started);

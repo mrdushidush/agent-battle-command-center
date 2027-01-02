@@ -99,7 +99,8 @@ impl Planner<'_> {
         let attempt = AttemptId::at(turn);
         let (so_far, sha) = self.how_it_stands(about)?;
         let text = looking(&so_far, talk);
-        let open = (format!("talk-{about}-{}", turn.get()), sha);
+        let at = self.store.head()?.get();
+        let open = (format!("talk-{about}"), at, sha);
         let found = match self.read_in(open, attempt, text, control)? {
             PhaseEnded::Answered { text, .. } => text,
             PhaseEnded::Stopped { .. } => return Ok(()),
@@ -127,7 +128,8 @@ impl Planner<'_> {
                 Err(why) => Event::TalkFailed {
                     task: about,
                     turn,
-                    why,
+                    // what can't be read is quoted in it
+                    why: self.clean(&why),
                 },
             });
             if !failed {
@@ -140,7 +142,8 @@ impl Planner<'_> {
         Ok(())
     }
 
-    fn clean(&self, text: &str) -> String {
+    /// Without passwords and keys, for the log.
+    pub(crate) fn clean(&self, text: &str) -> String {
         self.secrets.scrub(text).text.into_string()
     }
 
@@ -195,7 +198,9 @@ impl Planner<'_> {
             };
             let _ = write!(
                 text,
-                "\n## What is changed for this task so far\n\n{patch}\n"
+                "\n## What all tries together have changed for this task so far\n\n\
+                 This is done: it is in the files in front of you, and the next try goes on from \
+                 there.\n\n{patch}\n"
             );
             return Ok((text, to));
         }
@@ -245,7 +250,7 @@ impl Planner<'_> {
                     } if of == attempt => {
                         if let Some(fault) = outcome.fault() {
                             let fault = clipped(fault, MOST_OF_A_CHECK);
-                            let _ = write!(checks, "{}:\n\n{fault}\n\n", outcome.rung());
+                            let _ = write!(checks, "{}\n\n{fault}\n\n", asks(outcome.rung()));
                         }
                     }
                     Event::AttemptEnded { attempt: of, .. } if of == attempt => break 'log,
@@ -275,6 +280,23 @@ fn taken(logged: &Logged) -> Option<&str> {
     match &logged.event {
         Event::CheckpointTaken { sha, .. } => Some(sha),
         _ => None,
+    }
+}
+
+/// What a check is about. The names mean nothing to somebody who did not build it.
+fn asks(rung: &str) -> &str {
+    match rung {
+        // 2027-01-02: the work was done in the first try, the second found nothing left to
+        // do, and the CTO took the refusal for work that was never saved.
+        "structural" => {
+            "Did the last try change any file? It only compares the files before and after the \
+             last try. When an earlier try had done everything already, it says no although \
+             nothing is wrong with the work:"
+        }
+        "acceptance" => "Do the project's tests pass?",
+        "standard" => "Does the work follow the project's own rules?",
+        "veto" => "Does the work get around the tests instead of passing them?",
+        other => other,
     }
 }
 
@@ -336,13 +358,32 @@ fn said_so_far(talk: &Talk) -> String {
     format!("\n## You and the operator talk about it\n{text}")
 }
 
+/// What the operator said last, once more and at the very end. 2027-01-02: asked for
+/// something new, the champion answered that everything in the task was done.
+fn wish(talk: &Talk) -> String {
+    let last = talk.said.iter().rev().find_map(|said| match said {
+        Line::Operator(words) => Some(words.trim()),
+        _ => None,
+    });
+    match last {
+        None | Some("") => String::new(),
+        Some(words) => format!(
+            "\nThe last thing the operator said is this:\n\n> {}\n\n\
+             It is about this task and what was made for it, unless they name something else. \
+             What they want there belongs to the task from now on, also when it is new and the \
+             task above says nothing about it, and also when everything else is done.\n",
+            words.replace('\n', "\n> ")
+        ),
+    }
+}
+
 fn looking(so_far: &str, talk: &Talk) -> String {
     let mut text = so_far.to_owned() + &said_so_far(talk);
     if !talk.found.trim().is_empty() {
         let _ = write!(
             text,
-            "\n## What you found when you looked before\n\n{}\n\nLook again only where this \
-             does not tell you enough.\n",
+            "\n## What you found when you looked before\n\n{}\n\nThat was before the operator \
+             said the last thing. Look again where it does not tell you enough.\n",
             talk.found.trim()
         );
     }
@@ -350,16 +391,18 @@ fn looking(so_far: &str, talk: &Talk) -> String {
         "\n## What is wanted from you now\n\n\
          The crew is stuck on this task, and the operator wants to know why before it goes on. \
          The files in front of you are the work as the crew left it. Find out what really went \
-         wrong. Read the places that the checks name and what was changed there, and work it out \
-         with the real values. Don't believe what the coder said about it. The code can be wrong, \
-         and so can a test that the crew wrote itself, and so can the task: it may ask for two \
-         things that can't both be true, or leave out the one thing that matters. Read no more \
-         than you need for that, and then stop asking for tools.\n\n\
+         wrong. Open the files first: the places that the checks name, and what was changed. \
+         What stands above is only a report, and a guess from it is often wrong. Then work it out \
+         with the real values. The code can be wrong, and so can a test that the crew wrote \
+         itself, and so can the task: it may ask for two things that can't both be true, or leave \
+         out the one thing that matters. And it can be that nothing is wrong any more, because \
+         everything that was asked for is there. Read no more than you need for that, and then \
+         stop asking for tools.\n\n\
          Write down in 20 lines at most what goes wrong, in which file and function, how you know, \
-         and what has to be different. If the operator asked something, find the answer to that. \
-         Write no code.\n",
+         and what has to be different. If the operator asked something, find the answer to that, \
+         and if they want something, find out whether the files do it already. Write no code.\n",
     );
-    text
+    text + &wish(talk)
 }
 
 fn answering(so_far: &str, talk: &Talk, found: &str) -> String {
@@ -375,8 +418,13 @@ fn answering(so_far: &str, talk: &Talk, found: &str) -> String {
          `to_the_operator` is your answer to what they said last, in two to five plain sentences. \
          They may not be a programmer, so say what goes wrong for somebody who uses it, and not \
          which line it is in. Be honest: say so if you are not sure, if the task itself was the \
-         trouble, or if what they want will not work. When only they can decide something, ask \
-         them one question, and leave the three lists empty until you have the answer.\n\n\
+         trouble, or if what they want will not work. You only talk: you change nothing yourself, \
+         so don't say that you will.\n\n\
+         Two answers leave the three lists empty. When only the operator can decide something, \
+         like which one of two things is right that can't both be true, ask them that one \
+         question, and wait for what they say. And when everything that was asked \
+         for is there and right, in the task and in this talk, there is nothing to tell the crew: \
+         say that the work is done, and that they can look at what it changed and accept it.\n\n\
          The other three are what the crew is told when it goes on. The operator reads them first \
          and then says yes or no, so they have to fit to your answer. The crew also sees the task \
          from above, and where the two differ, this counts. What it was told since then it does \
@@ -387,7 +435,8 @@ fn answering(so_far: &str, talk: &Talk, found: &str) -> String {
            different, and not how to program it.\n\
          - `must_hold`: one sentence each that is true of the finished work and can be checked.\n\
          - `examples`: what goes in and what comes out, with real values that you have checked. \
-           Leave out an example that you are not sure of.\n",
-        said_so_far(talk)
+           Leave out an example that you are not sure of.\n{}",
+        said_so_far(talk),
+        wish(talk)
     )
 }

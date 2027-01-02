@@ -364,7 +364,7 @@ export function App() {
       {asked && <Question key={asked.asks?.seq} task={asked} mine hint={hints.hint('question')} />}
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
       {!asked && order && !beside && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
-      {!asked && talk && !replaying && <TalkPanel key={talk.id} task={talk} onClose={() => setTalking(null)} onGone={() => setTalking(null)} />}
+      {!asked && talk && !replaying && <TalkPanel key={talk.id} task={talk} onClose={() => setTalking(null)} onResult={() => openResult(talk.id)} onGone={() => setTalking(null)} />}
       {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => openResult(nextReady.id))} />}
       {replaying && <ReplayBar sounds={sounds} />}
     </main>

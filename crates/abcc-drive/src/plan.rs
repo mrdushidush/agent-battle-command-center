@@ -309,13 +309,31 @@ impl Planner<'_> {
             };
             let failed = next.is_err();
             event = Some(match next {
-                Ok(Read::Questions(questions)) => Event::PlanAsked { mission, questions },
-                Ok(Read::Tasks(summary, tasks)) => Event::PlanMade {
+                Ok(Read::Questions(mut questions)) => {
+                    for asked in &mut questions {
+                        asked.text = self.clean(&asked.text);
+                        for words in &mut asked.suggestions {
+                            *words = self.clean(words);
+                        }
+                    }
+                    Event::PlanAsked { mission, questions }
+                }
+                Ok(Read::Tasks(summary, mut tasks)) => {
+                    for task in &mut tasks {
+                        task.title = self.clean(&task.title);
+                        task.prompt = self.clean(&task.prompt);
+                    }
+                    Event::PlanMade {
+                        mission,
+                        summary: self.clean(&summary),
+                        tasks,
+                    }
+                }
+                // what can't be read is quoted in it
+                Err(why) => Event::PlanFailed {
                     mission,
-                    summary,
-                    tasks,
+                    why: self.clean(&why),
                 },
-                Err(why) => Event::PlanFailed { mission, why },
             });
             if !failed {
                 break;
@@ -338,7 +356,7 @@ impl Planner<'_> {
             &checkpoint_ref(&name, at),
             &format!("abcc plan {name} {at}"),
         )?;
-        let open = (format!("plan-{name}-{at}"), sha);
+        let open = (format!("plan-{name}"), at, sha);
         let ended = self.read_in(open, by(order.mission), looking(order), control)?;
         Ok(match ended {
             PhaseEnded::Answered { text, .. } => Some(text),
@@ -352,7 +370,7 @@ impl Planner<'_> {
     /// they are in that snapshot.
     pub(crate) fn read_in(
         &mut self,
-        (folder, sha): (String, Sha),
+        (about, at, sha): (String, i64, Sha),
         attempt: AttemptId,
         text: String,
         control: &mut ControlPoint,
@@ -361,9 +379,20 @@ impl Planner<'_> {
             what: "creating the worktree directory",
             source,
         })?;
+        // What a program that was killed in the middle has left about the same thing.
+        // It is a copy of a snapshot that nobody writes to, and the new one has a name
+        // of its own, so one that can't be removed is not in the way.
+        let about = format!("{about}-");
+        for left in fs::read_dir(self.worktrees).into_iter().flatten().flatten() {
+            let name = left.file_name();
+            let number = name.to_str().and_then(|name| name.strip_prefix(&about));
+            if number.is_some_and(|n| n.parse::<i64>().is_ok()) {
+                let _ = self.repo.adopt_worktree(&left.path(), &sha).close();
+            }
+        }
         let worktree = self
             .repo
-            .open_worktree(&self.worktrees.join(folder), &sha)?;
+            .open_worktree(&self.worktrees.join(format!("{about}{at}")), &sha)?;
         let ended = Workspace::open(worktree.path())
             .map_err(|source| DriveError::Io {
                 what: "opening the CTO's workspace",
