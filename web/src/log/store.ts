@@ -282,6 +282,9 @@ export function onNews(tell: (news: readonly Logged[]) => void) {
   return () => void reporters.delete(tell);
 }
 
+/** Which task an attempt belongs to, at the moment that the page shows */
+export const taskOf = (attempt: number) => (past?.campaign ?? campaign).attempts.get(attempt);
+
 /** Hears about code the moment it is written, and of old code when the page comes to it */
 export function onWritten(tell: (w: Written, old: boolean) => void) {
   writers.add(tell);

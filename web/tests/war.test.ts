@@ -70,13 +70,14 @@ describe('the battle', () => {
     expect(far).toBeLessThan(aim.size * SHIELD + 9 * UNIT);
   });
 
-  /** What is fired in the next seconds: what it is, whose, and how far from the middle of the base it ends */
+  /** What the crew fires in the next seconds: what it is, whose, and how far from the middle of the base it ends */
   const fired = (seconds: number) => {
     battle.shots.length = 0;
     run(seconds);
     const all = [];
     for (let i = 0; i < battle.shots.length; i += SHOT_STRIDE) {
       const s = battle.shots.slice(i, i + SHOT_STRIDE);
+      if (s[11] === SHOT_COLOURS.bad) continue; // the fortress fires back
       const { over } = battle.shields.get(battle.slots.get('1')!)!;
       all.push({ shot: s[8], colour: s[11], far: Math.hypot(s[4] - over.x, s[5] - over.y, s[6] - over.z) / over.size, high: s[6] - over.z });
     }
@@ -118,7 +119,7 @@ describe('the battle', () => {
   ] as const)('gives the %s a weapon that ends on the shield, above the ground', (kind, phase, shot) => {
     battle.update([war('1', 5, { phase, agentId: kind })], [{ id: kind, name: kind, kind }]);
     run(8);
-    const all = fired(6);
+    const all = fired(9);
     expect(all.length).toBeGreaterThan(3);
     expect(all.every((s) => s.shot === shot && s.colour === SHOT_COLOURS[kind])).toBe(true);
     for (const s of all) {
@@ -156,7 +157,7 @@ describe('the battle', () => {
     const events: string[] = [];
     attack();
     run(3);
-    battle.onEvent = (e) => e.kind !== 'fire' && e.kind !== 'hit' && events.push(e.kind);
+    battle.onEvent = (e) => (e.kind === 'taken' || e.kind === 'lost') && events.push(e.kind);
     attack({ phase: 'taken' });
     attack({ phase: 'taken' });
     run(1);

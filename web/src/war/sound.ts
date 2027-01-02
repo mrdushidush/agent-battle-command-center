@@ -1,79 +1,176 @@
 import type { BattleEvent } from './battle';
-import { SHOT } from './units';
+import { UNIT } from './theatre';
 
 /**
- * Shots, hits, a fortress that falls, an attack that fails: made from tones and
- * noise, without files. The voices on the radio are files, see `voices.ts`.
+ * What one hears of the battle: guns, rockets and explosions, mixed from recordings of real ones
+ * (see CREDITS.md), and the voices on the radio, see `voices.ts`. There are several of each, and
+ * no two are played quite alike.
  */
+const FILES = { shell: 4, round: 4, rocket: 3, gun: 3, hit: 4, tick: 3, dirt: 3, blast: 3 } as const;
+type Name = keyof typeof FILES;
+
+/** From 0 to 1, as on the sliders */
+export interface Volumes { all: number; weapons: number; voices: number }
+export const SILENCE: Volumes = { all: 0, weapons: 0, voices: 0 };
+
+/** How loud each one is, how much deeper or higher than recorded, and the shortest time between two of them */
+interface Way { name: Name; loud: number; pitch: number; apart: number }
+/** In the order of SHOT: a shell, a round, a rocket */
+const FIRES: readonly Way[] = [
+  { name: 'shell', loud: 0.85, pitch: 1, apart: 0.07 },
+  { name: 'round', loud: 0.36, pitch: 1, apart: 0.05 },
+  { name: 'rocket', loud: 0.55, pitch: 1, apart: 0.08 },
+];
+/** The same from the other side */
+const ENEMY: readonly Way[] = [
+  { name: 'gun', loud: 0.8, pitch: 1, apart: 0.12 },
+  { name: 'round', loud: 0.24, pitch: 0.78, apart: 0.07 },
+  { name: 'rocket', loud: 0.45, pitch: 0.82, apart: 0.12 },
+];
+const HITS: readonly Way[] = [
+  { name: 'hit', loud: 0.6, pitch: 1, apart: 0.08 },
+  { name: 'tick', loud: 0.2, pitch: 1, apart: 0.06 },
+  { name: 'hit', loud: 0.72, pitch: 0.84, apart: 0.07 },
+];
+const MISSES: readonly Way[] = [
+  { name: 'dirt', loud: 0.7, pitch: 1, apart: 0.1 },
+  { name: 'tick', loud: 0.14, pitch: 0.7, apart: 0.08 },
+  { name: 'dirt', loud: 0.8, pitch: 0.85, apart: 0.1 },
+];
+/** More than this at a time is only noise */
+const AT_ONCE = 24;
+
+/** What it sounds like, or null for what has no shot in it. `event.size`: how large the explosion is */
+export function wayOf(event: BattleEvent): Way {
+  if (event.kind === 'fire') return (event.enemy ? ENEMY : FIRES)[event.shot];
+  if (event.kind === 'hit') return (event.enemy ? MISSES : HITS)[event.shot];
+  if (event.kind === 'blast') {
+    const large = Math.min(1, event.size / (1.6 * UNIT));
+    return { name: 'blast', loud: 0.6 + 0.4 * large, pitch: 1.25 - 0.25 * large, apart: 0.14 };
+  }
+  return { name: 'blast', loud: event.kind === 'taken' ? 1.15 : 0.8, pitch: 0.8, apart: 0 };
+}
+
+/** Where it is for somebody who looks at the table. near: 1 in the middle of the picture, pan: -1 left, 1 right */
+export interface Ear { near: number; pan: number }
+
 export class WarSound {
   private context: AudioContext | null = null;
   private out: GainNode | null = null;
-  private noise: AudioBuffer | null = null;
-  private volume = 0;
-  /** When the last shot of each kind left, and the last one arrived. In the order of SHOT. */
-  private last = { fire: [0, 0, 0], hit: [0, 0, 0] };
-  private readonly voices = new Map<string, AudioBuffer>();
+  private weapons: GainNode | null = null;
+  private radio: GainNode | null = null;
+  private volumes = SILENCE;
+  /** When each was last heard. Explosions count as one kind, however large they are */
+  private readonly last = new Map<Way | Name, number>();
+  private readonly files = new Map<string, Promise<AudioBuffer | null>>();
+  private ready = new Map<string, AudioBuffer>();
+  private playing = 0;
+  private turn = 0;
   private speaking: AudioBufferSourceNode | null = null;
   /** Counts the silences, for a voice that is still on its way */
   private hushed = 0;
 
-  /** 0 is silent */
-  set(volume: number) {
-    this.volume = volume;
-    if (this.out && this.context) this.out.gain.setTargetAtTime(volume * 0.6, this.context.currentTime, 0.1);
+  set(volumes: Volumes) {
+    this.volumes = volumes;
+    this.mix();
+  }
+
+  private mix(duck = this.speaking !== null) {
+    if (!this.context) return;
+    const { all, weapons, voices } = this.volumes;
+    const at = this.context.currentTime;
+    // an ear hears steps, not numbers: half a slider is a quarter
+    this.out!.gain.setTargetAtTime(all ** 2 * 1.25, at, 0.06);
+    // whoever speaks is heard over the guns
+    this.weapons!.gain.setTargetAtTime(weapons ** 2 * 1.4 * (duck ? 0.5 : 1), at, duck ? 0.06 : 0.3);
+    this.radio!.gain.setTargetAtTime(voices ** 2 * 1.7, at, 0.06);
   }
 
   /** A browser only lets a page make sound after the first click or key */
   private wake(): AudioContext | null {
-    if (!this.volume || typeof AudioContext === 'undefined') return null;
+    if (!this.volumes.all || typeof AudioContext === 'undefined') return null;
     if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return null;
     if (!this.context) {
       const a = (this.context = new AudioContext());
-      this.out = a.createGain();
-      this.out.gain.value = this.volume * 0.6;
-      this.out.connect(a.destination);
-      this.noise = a.createBuffer(1, a.sampleRate * 2, a.sampleRate);
-      const samples = this.noise.getChannelData(0);
-      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+      const gain = (to: AudioNode) => {
+        const node = a.createGain();
+        node.gain.value = 0;
+        node.connect(to);
+        return node;
+      };
+      // ten guns at once must not crackle
+      const limit = a.createDynamicsCompressor();
+      Object.entries({ threshold: -9, knee: 8, ratio: 14, attack: 0.002, release: 0.16 }).forEach(([k, v]) => (limit[k as 'threshold'].value = v));
+      limit.connect(a.destination);
+      this.out = gain(limit);
+      this.weapons = gain(this.out);
+      this.radio = gain(this.out);
+      this.mix();
+      for (const [name, n] of Object.entries(FILES)) for (let i = 1; i <= n; i++) void this.load(`/sounds/${name}-${i}.mp3`);
     }
     if (this.context.state === 'suspended') void this.context.resume();
     return this.context;
   }
 
-  /** near: the camera is on it. Fights elsewhere on the land are quieter. */
-  play(event: BattleEvent, near: boolean) {
-    const { kind } = event;
-    const a = this.wake();
-    if (!a) return;
-    const k = near ? 1 : 0.35;
-    const between = (x: number, y: number) => x + Math.random() * (y - x);
-    if (kind === 'fire' || kind === 'hit') {
-      const { shot } = event;
-      if (a.currentTime - this.last[kind][shot] < (shot === SHOT.round ? 0.055 : 0.085)) return;
-      this.last[kind][shot] = a.currentTime;
-      if (kind === 'hit') {
-        const heavy = [1, 0.35, 1.3][shot];
-        this.tone(between(110, 150) / heavy ** 0.3, 46, 0.13 * heavy + 0.04, 0.055 * heavy * k, 'triangle', 0, 900);
-        this.puff(0.12 + 0.1 * heavy, 0.04 * heavy * k, between(700, 1300));
-      } else if (shot === SHOT.shell) {
-        this.tone(between(150, 175), 44, 0.2, 0.075 * k, 'sine', 0, 900);
-        this.puff(0.03, 0.05 * k, 3400);
-        this.puff(0.2, 0.055 * k, between(520, 700));
-      } else if (shot === SHOT.round) {
-        this.tone(between(230, 270), 90, 0.045, 0.028 * k, 'triangle', 0, 1500);
-        this.puff(0.04, 0.032 * k, between(1700, 2300));
-      } else {
-        this.puff(0.1, 0.045 * k, 900);
-        this.puff(0.6, 0.035 * k, between(2400, 3200));
-      }
-    } else if (kind === 'taken') {
-      this.tone(150, 42, 0.5, 0.2 * k, 'sine', 0, 700);
-      this.puff(0.35, 0.07 * k, 500);
-      [0, 4, 7, 12].forEach((n, i) => this.tone(330 * 2 ** (n / 12), 330 * 2 ** (n / 12), 0.55, 0.045 * k, 'triangle', 0.06 + i * 0.07));
-    } else {
-      for (let i = 0; i < 3; i++) this.tone(392, 294, 0.34, 0.055 * k, 'sawtooth', i * 0.42, 1300);
-      this.tone(90, 40, 1.1, 0.16 * k, 'sine');
+  /** Each file once. One that did not come is asked for again the next time. */
+  private load(file: string): Promise<AudioBuffer | null> {
+    let sound = this.files.get(file);
+    if (!sound) {
+      const a = this.context!;
+      sound = fetch(file)
+        .then(async (answer) => (answer.ok ? a.decodeAudioData(await answer.arrayBuffer()) : null))
+        .catch(() => null)
+        .then((buffer) => {
+          if (buffer) this.ready.set(file, buffer);
+          else this.files.delete(file);
+          return buffer;
+        });
+      this.files.set(file, sound);
     }
+    return sound;
+  }
+
+  play(event: BattleEvent, { near, pan }: Ear) {
+    const a = this.volumes.weapons ? this.wake() : null;
+    if (!a) return;
+    const way = wayOf(event);
+    const kind = way.name === 'blast' ? way.name : way;
+    if (way.apart && a.currentTime - (this.last.get(kind) ?? -9) < way.apart) return;
+    this.last.set(kind, a.currentTime);
+    const loud = way.loud * (0.16 + 0.84 * near);
+    if (this.playing >= AT_ONCE && loud < 0.5) return;
+    this.sample(way, loud, near, pan);
+    if (event.kind === 'taken') [0, 4, 7, 12].forEach((n, i) => this.tone(330 * 2 ** (n / 12), 0.09 * near, 'triangle', 0.5 + i * 0.07));
+    if (event.kind === 'lost') for (let i = 0; i < 3; i++) this.tone(392, 0.09 * near, 'sawtooth', 0.35 + i * 0.42, 294);
+  }
+
+  /** Lets somebody hear what a slider does */
+  sampleOf(which: keyof Volumes) {
+    if (!this.wake()) return;
+    if (which === 'voices') void this.voice('/voices/tactical/acknowledged.mp3', () => {});
+    else this.sample(FIRES[0], FIRES[0].loud, 1, 0);
+  }
+
+  private sample({ name, pitch }: Way, loud: number, near: number, pan: number) {
+    const a = this.context!;
+    this.turn = (this.turn + 1 + Math.floor(Math.random() * (FILES[name] - 1))) % 840;
+    const buffer = this.ready.get(`/sounds/${name}-${(this.turn % FILES[name]) + 1}.mp3`);
+    if (!buffer) return;
+    const source = a.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = pitch * (0.93 + Math.random() * 0.14);
+    const gain = a.createGain();
+    gain.gain.value = loud * (0.85 + Math.random() * 0.15);
+    const side = a.createStereoPanner();
+    side.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+    // from far away only the deep part arrives
+    const air = a.createBiquadFilter();
+    air.type = 'lowpass';
+    air.frequency.value = 900 + 17000 * near ** 1.4;
+    source.connect(air).connect(gain).connect(side).connect(this.weapons!);
+    this.playing++;
+    source.onended = () => this.playing--;
+    source.start();
   }
 
   /** Ends the voice that speaks. Its `voice` is done then. */
@@ -81,75 +178,62 @@ export class WarSound {
     this.hushed++;
     this.speaking?.stop();
     this.speaking = null;
+    this.mix();
   }
 
   /** Plays a voice, and is done when it is over. With the sound off it is over at once. */
   async voice(file: string, onStart: () => void): Promise<void> {
-    const a = this.wake();
+    const a = this.volumes.voices ? this.wake() : null;
     if (!a) return;
     const { hushed } = this;
-    let sound = this.voices.get(file);
-    if (!sound) {
-      const answer = await fetch(file);
-      if (!answer.ok) return;
-      sound = await a.decodeAudioData(await answer.arrayBuffer());
-      this.voices.set(file, sound);
-    }
-    // switched off, closed, or not wanted any more, while it was on its way
-    if (!this.volume || a !== this.context || hushed !== this.hushed) return;
+    const sound = await this.load(file);
+    // it did not come, or it was switched off, closed, or not wanted any more while it was on its way
+    if (!sound || !this.volumes.all || !this.volumes.voices || a !== this.context || hushed !== this.hushed) return;
     const source = a.createBufferSource();
-    const gain = a.createGain();
     source.buffer = sound;
-    gain.gain.value = 1.1;
-    source.connect(gain).connect(this.out!);
+    source.connect(this.radio!);
     const over = new Promise((done) => (source.onended = done));
     source.start();
     this.speaking = source;
+    this.mix();
     onStart();
     // a closed context never says that it is over
     await Promise.race([over, new Promise((done) => setTimeout(done, sound.duration * 1000 + 500))]);
+    if (this.speaking !== source) return;
+    this.speaking = null;
+    this.mix();
   }
 
-  private tone(from: number, to: number, length: number, loud: number, type: OscillatorType, at = 0, cut = 5000) {
+  /** A short signal: a base is taken, or an attack has failed */
+  private tone(pitch: number, loud: number, type: OscillatorType, at: number, to = pitch) {
     const a = this.context!;
-    const t = a.currentTime + at + 0.005;
+    const t = a.currentTime + at;
     const source = a.createOscillator();
     const filter = a.createBiquadFilter();
     const gain = a.createGain();
     source.type = type;
-    source.frequency.setValueAtTime(from, t);
-    source.frequency.exponentialRampToValueAtTime(to, t + length);
+    source.frequency.setValueAtTime(pitch, t);
+    source.frequency.exponentialRampToValueAtTime(to, t + 0.5);
     filter.type = 'lowpass';
-    filter.frequency.value = cut;
+    filter.frequency.value = 1300;
     gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(loud, t + Math.min(0.006, length * 0.2));
-    gain.gain.exponentialRampToValueAtTime(0.0003, t + length);
-    source.connect(filter).connect(gain).connect(this.out!);
+    gain.gain.linearRampToValueAtTime(loud, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0003, t + 0.5);
+    source.connect(filter).connect(gain).connect(this.weapons!);
     source.start(t);
-    source.stop(t + length + 0.05);
-  }
-
-  private puff(length: number, loud: number, pitch: number) {
-    const a = this.context!;
-    const t = a.currentTime + 0.005;
-    const source = a.createBufferSource();
-    const filter = a.createBiquadFilter();
-    const gain = a.createGain();
-    source.buffer = this.noise;
-    filter.type = 'bandpass';
-    filter.Q.value = 0.8;
-    filter.frequency.setValueAtTime(pitch, t);
-    filter.frequency.exponentialRampToValueAtTime(pitch * 0.4, t + length);
-    gain.gain.setValueAtTime(loud, t);
-    gain.gain.exponentialRampToValueAtTime(0.0003, t + length);
-    source.connect(filter).connect(gain).connect(this.out!);
-    source.start(t, Math.random());
-    source.stop(t + length + 0.05);
+    source.stop(t + 0.55);
   }
 
   close() {
     void this.context?.close();
     this.context = null;
-    this.out = null;
+    this.files.clear();
+    this.ready.clear();
+    this.last.clear();
+    this.speaking = null;
+    this.playing = 0;
   }
 }
+
+/** The one that the war room plays, and the sliders let hear */
+export const warSound = new WarSound();

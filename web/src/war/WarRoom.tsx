@@ -6,7 +6,7 @@ import { SHOT_COLOURS } from './battle';
 import { Pace } from './pace';
 import { SQUAD_COLOURS, WarRoomRenderer, quality } from './renderer';
 import { type WallBoard, type WallTask, createWall, drawWall } from './wallScreen';
-import { WarSound } from './sound';
+import { warSound } from './sound';
 import { Radio, type Spoken } from './voices';
 import { word } from './words';
 import { Retreat, Sharing, gap } from './share';
@@ -22,11 +22,11 @@ const TILT = Math.PI * 0.55;
 /**
  * The war room: an order is a mission against one fortress, every task of it a
  * target there, and every member of the crew a squad of its own machines. They fire while code gets
- * written, faster when more of it comes. `volume` 0 is silent, `quiet`: something else is on top,
+ * written, faster when more of it comes. `quiet`: something else is on top,
  * `loaded`: a local model is on the card, null when nobody can tell, `onGrab`: somebody
  * takes the land into the hand.
  */
-export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: number; quiet: boolean; loaded: boolean | null; onGrab: () => void; onSelect: (task: number | null) => void }) {
+export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; loaded: boolean | null; onGrab: () => void; onSelect: (task: number | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLDivElement>(null);
   /** Whether the camera is on a part of the land, and whether it has left the room */
@@ -37,29 +37,27 @@ export function WarRoom({ volume, quiet, loaded, onSelect, onGrab }: { volume: n
 
   useEffect(() => connectBattle(), []);
 
-  const [sound] = useState(() => new WarSound());
   /** Who talks on the radio right now */
   const [spoken, setSpoken] = useState<Spoken | null>(null);
-  useEffect(() => sound.set(volume), [sound, volume]);
   useEffect(() => {
-    battle.onEvent = (e) => sound.play(e, e.slot === battle.focus);
+    battle.onEvent = (e) => warSound.play(e, battle.ear(e));
     const radio = new Radio(async (line) => {
-      await sound.voice(line.file, () => setSpoken(line));
+      await warSound.voice(line.file, () => setSpoken(line));
       setSpoken(null);
     });
     const stops = [
       onNews((news) => radio.hear(news)),
       onCut(() => {
         radio.forget();
-        sound.hush();
+        warSound.hush();
       }),
     ];
     return () => {
       stops.forEach((stop) => stop());
       battle.onEvent = null;
-      sound.close();
+      warSound.close();
     };
-  }, [sound]);
+  }, []);
 
   const select = useRef(onSelect);
   select.current = onSelect;

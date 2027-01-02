@@ -5,8 +5,12 @@
 import { DEPTH, LAND_EDGE, type Vec3, clamp } from './land';
 import { type SquadKind, type WarAgent, type WarTask, isActive } from './board';
 import { type Aim, type Front, SHIELD, type Theatre, UNIT, assignTargets, fronts, makeTheatre } from './theatre';
-import { CREWS, type Shot } from './units';
+import { type Arms, CREWS, type Shot } from './units';
 import { STAY } from '../log/moment';
+import type { Deed, Step } from '../log/step';
+import { Convoy } from './convoy';
+import { Defence } from './defence';
+import { column, isFree, stand } from './drill';
 
 /** As long as the page stays with a base that falls, in seconds */
 const FALL = STAY / 1000;
@@ -16,7 +20,28 @@ export const SHOT_STRIDE = 12;
 export const SHOT_COLOURS: Record<SquadKind | 'bad', number> = { coder: 0, qa: 1, cto: 2, bad: 3, scout: 4 };
 
 /** One machine of a squad. aim: where its gun looks, against its own front */
-export interface Tank { x: number; y: number; z: number; heading: number; aim: number; kick: number }
+export interface Tank {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  aim: number;
+  kick: number;
+  /** Where it is against its squad, and where it goes: how far ahead on the way, and how far beside it */
+  ahead: number;
+  side: number;
+  toAhead: number;
+  toSide: number;
+  /** How fast it drives */
+  v: number;
+  /** How far its nose goes down, and how fast that changes: it rocks on its springs */
+  lean: number;
+  spin: number;
+  /** A shot is on its way that will not miss */
+  doomed: boolean;
+  /** When it was lost, until another one has come up from the camp. 0: it is there */
+  down: number;
+}
 export interface Squad {
   id: string;
   kind: SquadKind;
@@ -37,6 +62,19 @@ export interface Squad {
   air: number;
   /** How much it flies around the fortress instead of along the way */
   round: number;
+  /** What it does in this step, how many steps it has done, and whether it stands in front of the enemy */
+  deed: Deed;
+  step: number;
+  formed: boolean;
+  /** Seconds until one of them looks for another place */
+  shift: number;
+  /** Since when and until when it runs against the wall: as long as the tests run */
+  since: number;
+  assault: number;
+  /** Until when it has to give way */
+  back: number;
+  /** It helps another squad from where it stands: with whose target, and with how many shots */
+  aid: { slot: number; left: number };
   tanks: Tank[];
 }
 /** dir: from the middle of what is attacked to where it meets the shield */
@@ -64,7 +102,27 @@ const STEEPEST = 1.53;
 const SLACK = 0.07;
 /** The code of one task: how much of it is on the wall so far. While it is written, the crew fires. */
 export interface Script { file: string; text: string; fired: number; rate: number }
-export type BattleEvent = { kind: 'taken' | 'lost'; slot: number } | { kind: 'fire' | 'hit'; slot: number; shot: Shot };
+export type BattleEvent =
+  | { kind: 'taken' | 'lost'; slot: number }
+  | { kind: 'fire' | 'hit'; slot: number; shot: Shot; x: number; y: number; enemy: boolean }
+  /** Something blows up: a gun, a truck, a tank */
+  | { kind: 'blast'; x: number; y: number; size: number };
+
+/** What the renderer shows where no shot of the crew has met a shield */
+export interface Blast { x: number; y: number; z: number; size: number; kind: 'fire' | 'dirt' | 'spark' | 'flak' | 'smoke' }
+/** What is left of a machine. hop: it is thrown into the air first */
+export interface Wreck { model: 'tank' | 'scout' | 'rockets' | 'heli' | 'truck' | 'truck2'; x: number; y: number; z: number; turn: number; part: number; chance: number; size: number; at: number; hop: number }
+const WRECKS = 9;
+/** Seconds until another machine comes up for one that was lost */
+const SPARE = 7;
+/** How fast a machine changes its place in the squad, and how fast a new one comes up */
+const CREEP = 0.052;
+const HURRY = 0.2;
+/** How long the squad gives way when something has failed, and how far */
+const GIVES_WAY = 3.4;
+/** So many seconds after QA's rockets joined in they come again, while the tests still run */
+const SALVO_AGAIN = 9;
+const WAY = 3.4 * UNIT;
 
 interface Place { taken: number; lost: number; hit: number; toTaken: number; toLost: number }
 const untouched = (): Place => ({ taken: 0, lost: 0, hit: 0, toTaken: 0, toLost: 0 });
@@ -121,8 +179,14 @@ export class Battle {
   private fronts = new Map<number, Front>();
   /** How far each task has come: 1 when the scouts are through, 2 when the code is written. It never goes back. */
   private readonly reached = new Map<string, number>();
-  /** Explosions that no shot has made, for the renderer */
-  blasts: { x: number; y: number; z: number; size: number }[] = [];
+  /** Explosions since the renderer last looked */
+  blasts: Blast[] = [];
+  wrecks: Wreck[] = [];
+  /** The guns of the fortress, and its trucks */
+  readonly defence = new Defence();
+  readonly convoy = new Convoy();
+  /** A small one that flies ahead when the crew reads. k: 0 it is not there, 1 it is over the enemy */
+  readonly drone = { k: 0, until: 0, slot: -1, x: 0, y: 0, z: 0, heading: 0 };
   readonly squads = new Map<string, Squad>();
   readonly shields = new Map<number, Shield>();
   readonly scripts = new Map<string, Script>();
@@ -185,6 +249,8 @@ export class Battle {
   private build() {
     this.places = this.spots.map(untouched);
     this.beaten = new Float32Array(this.theatre.pieces.length);
+    this.defence.enter(this.theatre);
+    this.convoy.enter(this.theatre);
     this.reached.clear();
     this.claimed = '';
     this.given = new Map();
@@ -200,7 +266,7 @@ export class Battle {
 
   /** How many shots are in the air */
   get inFlight() {
-    return this.coming.length;
+    return this.coming.length + this.defence.inFlight;
   }
 
   /** The page jumps to another moment: what comes next stands there at once, and nothing of this moment carries over */
@@ -208,14 +274,20 @@ export class Battle {
     this.tasks = new Map();
     this.scripts.clear();
     this.shields.clear();
-    Object.assign(this, { rays: [], waves: [], coming: [], blasts: [], started: false });
+    Object.assign(this, { rays: [], waves: [], coming: [], blasts: [], wrecks: [], started: false });
+    Object.assign(this.drone, { k: 0, until: 0, slot: -1 });
+    this.defence.cut();
+    this.convoy.cut();
     this.reached.clear();
     this.beaten.fill(0);
     this.cuts++;
     this.shots.length = 0;
     Object.assign(this.light, { alarm: 0, hit: 0 });
     this.ripple = { slot: -1, t: 9 };
-    for (const squad of this.squads.values()) Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99, burst: 0 });
+    for (const squad of this.squads.values()) {
+      Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99, burst: 0, formed: false, step: 0, since: 0, assault: 0, back: 0, aid: { slot: -1, left: 0 } });
+      this.line(squad, true);
+    }
   }
 
   /**
@@ -265,7 +337,10 @@ export class Battle {
     if (this.hovered >= 0 && !next.has(this.hovered)) this.hovered = -1;
     this.updateSquads(agents);
     // whatever has happened already lies in ruins at once
-    if (!this.started) this.theatre.pieces.forEach((_, i) => (this.beaten[i] = this.wrecked(i) ? 1 : 0));
+    if (!this.started) {
+      this.theatre.pieces.forEach((_, i) => (this.beaten[i] = this.wrecked(i) ? 1 : 0));
+      this.convoy.settle(this);
+    }
     this.started = true;
   }
 
@@ -280,8 +355,25 @@ export class Battle {
     return !!front && ((stage >= 1 && front.first.includes(piece)) || (stage >= 2 && front.second.includes(piece)));
   }
 
+  /** The gate lies in ruins */
+  get breached() {
+    const gate = this.theatre.pieces.findIndex((p) => p.kind === 'gate' && p.size === UNIT);
+    return gate >= 0 && this.beaten[gate] > 0.5;
+  }
+
+  /** The first shots have been fired at this fortress, or it is further than that */
+  get attacked() {
+    if (this.beaten.some((b) => b > 0.5)) return true;
+    return [...this.squads.values()].some((q) => {
+      const task = this.tasks.get(q.slot);
+      return !!task && isActive(task) && Math.abs(q.to - q.s) < CLOSE;
+    });
+  }
+
   /** What this squad attacks: the scouts the guns outside, the coder the wall, and whoever comes after them the target */
   private aimOf(q: Squad): Aim | null {
+    // from the camp it fires at what the others stand in front of
+    if (q.slot < 0) return q.aid.left > 0 && this.tasks.has(q.aid.slot) ? this.under(q.aid.slot) : null;
     const front = this.fronts.get(q.slot);
     if (!front) return null;
     if (q.kind === 'scout') return (this.reached.get(this.tasks.get(q.slot)?.id ?? '') ?? 0) < 1 ? front.guns : front.wall;
@@ -306,8 +398,9 @@ export class Battle {
       let squad = this.squads.get(agent.id);
       if (!squad) {
         const camp = this.theatre.camps[i % this.theatre.camps.length];
-        squad = { id: agent.id, kind: agent.kind, s: camp.s, to: camp.s, v: 0, home: camp.s, side: camp.side, slot: -1, idle: 99, wait: 0, burst: 0, gun: 0, air: 0, round: 0, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0 })) };
+        squad = { id: agent.id, kind: agent.kind, s: camp.s, to: camp.s, v: 0, home: camp.s, side: camp.side, slot: -1, idle: 99, wait: 0, burst: 0, gun: 0, air: 0, round: 0, deed: 'look', step: 0, formed: false, shift: 2, since: 0, assault: 0, back: 0, aid: { slot: -1, left: 0 }, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0, ahead: 0, side: 0, toAhead: 0, toSide: 0, v: 0, lean: 0, spin: 0, doomed: false, down: 0 })) };
         this.squads.set(agent.id, squad);
+        this.line(squad, true);
         this.drive(squad, 9);
         for (const tank of squad.tanks) tank.aim = 0;
       }
@@ -321,6 +414,8 @@ export class Battle {
       const next = this.tasks.get(squad.slot);
       squad.idle = slot < 0 && next && isActive(next) ? 99 : 0;
       squad.slot = slot;
+      Object.assign(squad, { formed: false, deed: 'look', assault: 0, back: 0, aid: { slot: -1, left: 0 } });
+      this.line(squad);
       if (slot >= 0) {
         squad.to = this.aimOf(squad)?.s ?? squad.home;
         if (!this.started) squad.s = squad.to; // the page was opened in the middle of a fight
@@ -342,7 +437,10 @@ export class Battle {
     else {
       this.light.alarm = 1;
       const squad = [...this.squads.values()].find((q) => q.slot === slot);
-      if (squad) squad.to = Math.max(squad.home, squad.s - 0.2); // the squad falls back
+      if (squad) {
+        squad.to = Math.max(squad.home, squad.s - 0.2); // the squad falls back
+        this.lose(squad, 2);
+      }
     }
     const script = this.scriptOf(slot);
     if (script) script.fired = script.text.length;
@@ -365,6 +463,17 @@ export class Battle {
   }
 
   // ---------- the camera
+  /** Where something is for somebody who looks at the picture: how near, and how far to the left or the right */
+  ear(e: BattleEvent): { near: number; pan: number } {
+    const { x, y } = 'x' in e ? e : this.spots[e.slot];
+    const { zoom, turn, x: cx, y: cy } = this.camera;
+    const [dx, dy] = [(x - cx) * zoom, (y - cy) * zoom];
+    const [u, v] = [dx * Math.cos(turn) - dy * Math.sin(turn), dx * Math.sin(turn) + dy * Math.cos(turn)];
+    // the whole land is further away than one base
+    const near = (0.55 + 0.45 * smooth(this.frame.overview, this.frame.close, zoom)) / (1 + Math.hypot(u, v) ** 2 * 0.9);
+    return { near, pan: clamp(u * 0.8, -1, 1) };
+  }
+
   /** The camera is not on the whole land as the table shows it */
   get away() {
     return this.focus >= 0 || this.aim.zoom > this.frame.overview * 1.01 || this.aim.out > 0 || Math.abs(wrap(this.aim.turn)) > 0.02;
@@ -397,7 +506,11 @@ export class Battle {
 
   /** Keeps what is attacked where the panel on the left doesn't cover it */
   private trackFocus() {
-    const { x, y } = this.under(this.focus);
+    const aim = this.under(this.focus);
+    // both sides belong in the picture: whoever attacks, and what is attacked
+    const q = [...this.squads.values()].find((s) => s.slot === this.focus && s.formed);
+    const [wx, wy] = q ? this.theatre.way(q.to) : [aim.x, aim.y];
+    const [x, y] = [aim.x + (wx - aim.x) * 0.42, aim.y + (wy - aim.y) * 0.42];
     const { zoom, turn } = this.aim;
     const [u, v] = [this.frame.x / zoom, this.frame.y / zoom];
     const [c, s] = [Math.cos(turn), Math.sin(turn)];
@@ -500,6 +613,9 @@ export class Battle {
       this.drive(squad, dt);
       this.fire(squad, dt);
     }
+    this.scout(dt);
+    this.defence.step(this, dt);
+    this.convoy.step(this, dt);
     this.shield(dt);
     this.land();
     if (this.shots.length > SHOT_STRIDE * 2048) this.shots.length = 0; // nobody is drawing them
@@ -511,7 +627,7 @@ export class Battle {
       // one after the other, and each with a blast
       if (this.beaten[i] === 0) {
         if (Math.random() > dt * 5) return;
-        this.blasts.push({ x: p.x, y: p.y, z: p.z + 0.5 * p.size, size: p.size * between(0.75, 1.15) });
+        this.explode({ x: p.x, y: p.y, z: p.z + 0.5 * p.size, size: p.size * between(0.75, 1.15), kind: 'fire' });
       }
       this.beaten[i] = Math.min(1, this.beaten[i] + dt * 2.2);
     });
@@ -541,9 +657,112 @@ export class Battle {
     const { way, gate } = this.theatre;
     const [a, b] = [way(s), way(s + 0.008)];
     const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    const narrow = 1 - 0.42 * Math.exp(-(((s - gate) / (4 * UNIT)) ** 2));
-    const off = side * narrow + q.side * (1 - smooth(0, 7 * UNIT, s - q.home + 2.5 * UNIT));
+    const far = Math.abs(s - gate);
+    const room = UNIT * (1.2 + 9 * smooth(2.2 * UNIT, 6 * UNIT, far));
+    const narrow = 1 - 0.42 * Math.exp(-((far / (4 * UNIT)) ** 2));
+    const off = clamp(side * narrow, -room, room) + q.side * (1 - smooth(0, 7 * UNIT, s - q.home + 2.5 * UNIT));
     return [a[0] - ((b[1] - a[1]) / long) * off, a[1] + ((b[0] - a[0]) / long) * off];
+  }
+
+  // ---------- how a squad stands
+  /** Two by two, as on the road. `now`: it stands there at once */
+  private line(q: Squad, now = false) {
+    q.tanks.forEach((tank, j) => {
+      const [ahead, side] = column(j);
+      Object.assign(tank, { toAhead: ahead * UNIT, toSide: side * UNIT });
+      if (now) Object.assign(tank, { ahead: tank.toAhead, side: tank.toSide, v: 0, lean: 0, spin: 0, doomed: false, down: 0 });
+    });
+  }
+
+  /** Spreads out in front of the enemy, another way for every step */
+  private form(q: Squad) {
+    q.formed = true;
+    q.step++;
+    q.shift = between(2.4, 4.2);
+    q.tanks.forEach((tank, j) => this.send(q, tank, j, stand(q.deed, q.step + q.gun, j, q.tanks.length)));
+  }
+
+  /** Sends one of them to a place, or as near to it as it can stand */
+  private send(q: Squad, tank: Tank, j: number, [ahead, side]: readonly [number, number]) {
+    for (const k of [1, 0.66, 0.4]) {
+      const [a, s] = [ahead * UNIT, side * k * UNIT];
+      const there = this.lane(q, q.to + a, s);
+      const half = this.lane(q, q.to + (a + tank.ahead) / 2, (s + tank.side) / 2);
+      if (!isFree(this.theatre, ...there) || !isFree(this.theatre, ...half)) continue;
+      Object.assign(tank, { toAhead: a, toSide: s });
+      return;
+    }
+    const [a, s] = column(j);
+    Object.assign(tank, { toAhead: a * UNIT, toSide: s * UNIT });
+  }
+
+  /** The crew has begun or finished a step of its work */
+  act(taskId: string, { deed, over, ok }: Step) {
+    for (const q of this.squads.values()) {
+      if (this.tasks.get(q.slot)?.id !== taskId || CREWS[q.kind].air) continue;
+      q.deed = deed;
+      if (deed === 'look') Object.assign(this.drone, { until: this.clock + 4.5, slot: q.slot });
+      if (deed === 'test') {
+        if (!over || this.clock > q.assault) q.since = this.clock;
+        // as long as the tests run, and long enough to be seen
+        q.assault = over ? (ok === false ? 0 : q.since + 1.8) : Infinity;
+        if (!over || ok !== false) this.help(q.slot);
+      } else if (q.assault === Infinity) q.assault = 0; // the log never said how they ended
+      if (q.formed) this.form(q);
+      if (deed === 'test' && over && ok === false) this.setBack(q);
+    }
+  }
+
+  /** Tests are a check, and checks are what QA is there for: its rockets join in from the camp */
+  private help(slot: number) {
+    for (const q of this.squads.values()) if (q.kind === 'qa' && q.slot < 0 && !q.aid.left && Math.abs(q.s - q.home) < CLOSE) Object.assign(q, { aid: { slot, left: CREWS.qa.arms.burst }, wait: 0.15, burst: 0 });
+  }
+
+  /** The tests have failed: the fortress strikes back, one machine is lost, and the others give way for a moment */
+  private setBack(q: Squad) {
+    this.light.alarm = Math.max(this.light.alarm, 0.6);
+    this.defence.wrath = this.clock + 4.5;
+    q.back = this.clock + GIVES_WAY;
+    for (const tank of q.tanks) {
+      if (tank.down) continue;
+      const a = tank.heading + tank.aim + between(-0.5, 0.5);
+      this.blasts.push({ x: tank.x + Math.cos(a) * 2 * UNIT, y: tank.y + Math.sin(a) * 2 * UNIT, z: tank.z + 0.2 * UNIT, size: 0.8 * UNIT, kind: 'smoke' });
+    }
+    this.lose(q, 1);
+  }
+
+  /** So many of them are hit, but never the last two */
+  private lose(q: Squad, many: number) {
+    const standing = q.tanks.filter((t) => !t.down && !t.doomed).sort((a, b) => b.ahead - a.ahead);
+    for (const tank of standing.slice(0, clamp(standing.length - 2, 0, many))) this.defence.strike(this, tank);
+  }
+
+  /** A machine is hit. What is left of it stays there, and after a while another one comes up. */
+  burn(tank: Tank) {
+    const q = [...this.squads.values()].find((s) => s.tanks.includes(tank));
+    tank.doomed = false;
+    if (!q || tank.down) return;
+    tank.down = this.clock;
+    const { model, size } = CREWS[q.kind];
+    this.explode({ x: tank.x, y: tank.y, z: tank.z + 0.4 * UNIT, size: 1.25 * UNIT, kind: 'fire' });
+    this.wreck({ model: model as Wreck['model'], x: tank.x, y: tank.y, z: tank.z, turn: tank.heading, part: tank.aim + between(-0.9, 0.9), chance: Math.random(), size, at: this.clock, hop: 0.35 });
+  }
+
+  explode(blast: Blast) {
+    this.blasts.push(blast);
+    this.light.hit = Math.min(1, this.light.hit + 0.35);
+    this.onEvent?.({ kind: 'blast', x: blast.x, y: blast.y, size: blast.size });
+  }
+
+  wreck(wreck: Wreck) {
+    this.wrecks.push(this.calm ? { ...wreck, hop: 0 } : wreck);
+    if (this.wrecks.length > WRECKS) this.wrecks.shift();
+  }
+
+  /** A shot for the renderer. Whoever fires it takes care of what happens where it arrives. */
+  launch(from: Vec3, to: Vec3, flight: number, shot: Shot, bow: number, colour: number) {
+    this.shots.push(...from, this.clock, ...to, flight, shot, bow, Math.random(), colour);
+    this.onEvent?.({ kind: 'fire', slot: -1, shot, x: from[0], y: from[1], enemy: colour === SHOT_COLOURS.bad });
   }
 
   private drive(q: Squad, dt: number) {
@@ -553,13 +772,41 @@ export class Battle {
     if (q.slot < 0 && q.idle > 8) q.to = q.home;
     q.v = follow(q.v, clamp((q.to - q.s) * 2.4, -FASTEST, FASTEST), 9, dt);
     q.s = clamp(q.s + q.v * Math.min(dt, 0.1), 0, length);
-    const enemy = q.slot >= 0 && Math.abs(q.to - q.s) < CLOSE ? this.aimOf(q) : null;
+    const there = Math.abs(q.to - q.s) < CLOSE;
+    const enemy = (q.slot >= 0 || q.aid.left > 0) && there ? this.aimOf(q) : null;
     const crew = CREWS[q.kind];
     q.air = follow(q.air, crew.air && (looks || q.slot >= 0 || Math.abs(q.to - q.s) > 0.02) ? 1 : 0, 1.6, dt);
     const heart = spots[spots.length - 1];
+    if (!crew.air && q.slot >= 0) {
+      if (!there && q.formed) {
+        q.formed = false;
+        this.line(q);
+      } else if (there && !q.formed && enemy) this.form(q);
+      // while the model thinks, one after the other looks for a better place
+      if (q.formed && (q.shift -= dt) < 0) {
+        q.shift = between(...(q.kind === 'qa' ? [4, 7] : [2.2, 4]) as [number, number]);
+        const j = Math.floor(Math.random() * q.tanks.length);
+        const [ahead, side] = stand(q.deed, q.step + q.gun, j, q.tanks.length);
+        this.send(q, q.tanks[j], j, [ahead + between(-1.6, 0.8), side + between(-1.3, 1.3)]);
+      }
+    }
+    const gives = this.clock < q.back ? WAY : 0;
     q.tanks.forEach((tank, j) => {
-      const s = q.s - ((j >> 1) * 0.05 + (j === 4 ? 0.004 : 0)) * TANK_SCALE;
-      const side = j === 4 ? 0 : (j % 2 ? 0.017 : -0.017) * TANK_SCALE * (1 + q.air);
+      if (tank.down) {
+        // another one comes up from the camp
+        if (this.clock - tank.down < SPARE) return;
+        Object.assign(tank, { down: 0, ahead: Math.min(tank.ahead, q.home - q.s), side: 0, v: 0, lean: 0, spin: 0 });
+      }
+      const late = tank.toAhead - gives - tank.ahead;
+      const far = Math.hypot(late, tank.toSide - tank.side);
+      if (!tank.doomed && far > 1e-5) {
+        const fastest = (late > 8 * UNIT ? HURRY : gives ? CREEP * 1.6 : CREEP) + Math.abs(q.v) * 0.4;
+        const k = Math.min(1, (Math.min(fastest, far * 2.6) * Math.min(dt, 0.1)) / far);
+        tank.ahead += late * k;
+        tank.side += (tank.toSide - tank.side) * k;
+      }
+      const s = q.s + tank.ahead;
+      const side = tank.side * (1 + q.air);
       let [x, y] = this.lane(q, s, side);
       const [fx, fy] = this.lane(q, s + 0.01, side);
       let along = Math.atan2(fy - y, fx - x);
@@ -567,25 +814,94 @@ export class Battle {
         // while the CTO plans, its helicopters fly around the fortress and look at it from all sides
         q.round = follow(q.round, looks ? 1 : 0, 0.35, dt / q.tanks.length);
         const a = this.clock * 0.2 + j * 0.24;
-        const far = (0.36 + 0.04 * Math.sin(this.clock * 0.13 + j)) * q.round;
-        x += (heart.x + Math.cos(a) * far - x) * q.round;
-        y += (heart.y + Math.sin(a) * far - y) * q.round;
+        const wide = (0.36 + 0.04 * Math.sin(this.clock * 0.13 + j)) * q.round;
+        x += (heart.x + Math.cos(a) * wide - x) * q.round;
+        y += (heart.y + Math.sin(a) * wide - y) * q.round;
         if (q.round > 0.3) along = a + Math.PI / 2 + 0.25;
       }
+      const [dx, dy] = [x - tank.x, y - tank.y];
+      const before = tank.v;
+      tank.v = follow(tank.v, Math.min(0.4, Math.hypot(dx, dy) / Math.max(dt, 1e-3)), 8, dt);
       tank.x = x;
       tank.y = y;
       tank.z = height(x, y) + 0.0004 + q.air * (crew.air + 0.05 * q.round + 0.003 * Math.sin(this.clock * 1.7 + j * 2.1));
-      const way = q.v < -0.05 ? along + Math.PI : along;
+      let way = q.v < -0.05 ? along + Math.PI : along;
       const look = enemy ? Math.atan2(enemy.y - tank.y, enemy.x - tank.x) : way;
+      // one that changes its place drives there, and backwards when the enemy is behind it
+      if (!crew.air && enemy && tank.v > 0.012) {
+        way = Math.atan2(dy, dx);
+        if (Math.cos(way - look) < -0.25) way += Math.PI;
+      }
+      const moves = tank.v > 0.012;
       // what has a turret keeps to the road and turns its gun, the others turn as a whole
-      const want = crew.part === 'aim' ? way + wrap(look - way) * 0.35 : look;
-      tank.heading += wrap(want - tank.heading) * (1 - Math.exp(-dt * 5));
-      tank.aim += wrap(look - tank.heading - tank.aim) * (1 - Math.exp(-dt * 4));
+      const want = crew.part === 'aim' ? way + wrap(look - way) * (moves ? 0.1 : 0.35) : look;
+      tank.heading += wrap(want - tank.heading) * (1 - Math.exp(-dt * (moves ? 3.2 : 2.2)));
+      // between two shots it looks along the wall
+      const scan = enemy && !crew.air && this.clock > q.assault && q.wait > 0.6 ? 0.22 * Math.sin(this.clock * 1.3 + j * 2.4) * smooth(0.6, 1.1, q.wait) : 0;
+      tank.aim += wrap(look + scan - tank.heading - tank.aim) * (1 - Math.exp(-dt * 4));
       tank.kick *= Math.exp(-dt * 14);
+      if (crew.air) return;
+      // the nose goes up on a slope and when it starts, and down when it brakes
+      const [c, n] = [Math.cos(tank.heading) * UNIT, Math.sin(tank.heading) * UNIT];
+      const slope = clamp((height(x + c, y + n) - height(x - c, y - n)) / (2 * UNIT), -0.5, 0.5);
+      const forward = Math.cos(Math.atan2(dy, dx) - tank.heading) >= 0 ? 1 : -1;
+      const rest = -slope - clamp(((tank.v - before) / Math.max(dt, 1e-3)) * 0.22, -0.09, 0.09) * forward;
+      for (let i = 0; i < 2; i++) {
+        const h = Math.min(dt, 0.1) / 2;
+        tank.spin += ((rest - tank.lean) * 130 - tank.spin * 11) * h;
+        tank.lean = clamp(tank.lean + tank.spin * h, -0.6, 0.6);
+      }
     });
   }
 
+  /** The small one that looks ahead while the crew reads */
+  private scout(dt: number) {
+    const d = this.drone;
+    const q = [...this.squads.values()].find((s) => s.slot === d.slot && d.slot >= 0);
+    const task = this.tasks.get(d.slot);
+    const out = !!q && !!task && isActive(task) && this.clock < d.until;
+    d.k = clamp(d.k + (out ? 0.62 : -0.5) * dt);
+    if (!q || d.k <= 0) return;
+    const from = q.tanks.find((t) => !t.down) ?? q.tanks[0];
+    const over = this.under(d.slot);
+    const a = this.clock * 0.85;
+    const far = over.size * SHIELD * 1.1 + 1.5 * UNIT;
+    const k = smooth(0, 1, d.k);
+    const [x, y] = [from.x + (over.x + Math.cos(a) * far - from.x) * k, from.y + (over.y + Math.sin(a) * far - from.y) * k];
+    const z = from.z + UNIT + (this.theatre.height(over.x, over.y) + 5.2 * UNIT - from.z) * Math.min(1, k * 1.6);
+    if (d.x || d.y) d.heading += wrap(Math.atan2(y - d.y, x - d.x) - d.heading) * (1 - Math.exp(-dt * 5));
+    Object.assign(d, { x, y, z });
+  }
+
+  /** How this squad fires right now: how many one after the other, and how long it rests */
+  private style(q: Squad, writes: number): Pick<Arms, 'burst' | 'gap'> & { rest: number } {
+    const { arms } = CREWS[q.kind];
+    const [fast, slow] = arms.rest;
+    if (q.kind !== 'coder') return { ...arms, rest: writes ? fast + (slow - fast) * 0.5 * (1 - writes) : slow };
+    // against the wall all of them fire as fast as they can load
+    if (this.clock < q.assault) return { burst: 5, gap: 0.09, rest: 0.45 };
+    // code that is written is a volley, and more code is a longer one
+    if (writes) return { burst: 3 + Math.round(2 * writes), gap: 0.13, rest: slow + (0.5 - slow) * writes };
+    // while it thinks: one that finds the range, then two
+    return { burst: 1 + (q.gun % 2), gap: 0.28, rest: slow * 1.3 };
+  }
+
   private fire(q: Squad, dt: number) {
+    // tests that take long: QA's rockets come again and again
+    if (q.assault === Infinity && q.slot >= 0 && this.clock - q.since > SALVO_AGAIN) {
+      q.since = this.clock;
+      this.help(q.slot);
+    }
+    if (q.slot < 0 && q.aid.left > 0) {
+      const task = this.tasks.get(q.aid.slot);
+      if (!task || !isActive(task)) return void (q.aid.left = 0);
+      for (q.wait -= dt; q.wait <= 0 && q.aid.left > 0; q.wait += CREWS[q.kind].arms.gap) {
+        q.burst = q.aid.left;
+        this.shoot(q, q.aid.slot);
+        q.aid.left--;
+      }
+      return;
+    }
     const task = this.tasks.get(q.slot);
     if (!task || Math.abs(q.to - q.s) > CLOSE) return;
     const script = this.scripts.get(task.id);
@@ -593,28 +909,27 @@ export class Battle {
     if (writes) script.fired = Math.min(script.text.length, script.fired + script.rate * dt);
     // code that is written, a model that is still thinking, work that is being checked: how it ends nobody knows yet
     if (!writes && task.phase !== 'fighting' && task.phase !== 'testing') return;
-    const { arms } = CREWS[q.kind];
     for (q.wait -= dt; q.wait <= 0; ) {
+      const { burst, gap, rest } = this.style(q, writes ? script.rate / 420 : 0);
       if (q.burst <= 0) {
-        q.burst = arms.burst;
+        q.burst = burst;
         q.gun++;
       }
-      this.shoot(q);
-      const [fast, slow] = arms.rest;
-      const rest = writes ? fast + (slow - fast) * 0.5 * (1 - script.rate / 420) : slow;
-      q.wait += --q.burst > 0 ? arms.gap : rest * between(0.75, 1.25);
+      this.shoot(q, q.slot);
+      q.wait += --q.burst > 0 ? gap : rest * between(0.75, 1.25);
     }
   }
 
-  private shoot(q: Squad) {
+  private shoot(q: Squad, slot: number) {
     const { muzzle, size, part, arms } = CREWS[q.kind];
-    const tank = q.tanks[(q.gun + (arms.salvo ? q.burst : 0)) % q.tanks.length];
+    const ready = q.tanks.filter((t) => !t.down);
+    const tank = ready[(q.gun + (arms.salvo || q.kind === 'coder' ? q.burst : 0)) % ready.length];
+    const p = this.aimOf(q);
+    if (!tank || !p) return;
     const gun = part === 'aim' ? tank.heading + tank.aim : tank.heading;
     const unit = UNIT * size;
     const side = between(-muzzle[2], muzzle[2]) * unit;
     const from: Vec3 = [tank.x + Math.cos(gun) * muzzle[0] * unit - Math.sin(gun) * side, tank.y + Math.sin(gun) * muzzle[0] * unit + Math.cos(gun) * side, tank.z + muzzle[1] * unit];
-    const p = this.aimOf(q);
-    if (!p) return;
     const u = p.size;
     const r = u * SHIELD;
     let dir: Vec3;
@@ -624,11 +939,13 @@ export class Battle {
       dir = [Math.cos(a) * Math.cos(up), Math.sin(a) * Math.cos(up), Math.sin(up)];
     } else dir = meets(from, [p.x + between(-0.6, 0.6) * u, p.y + between(-0.6, 0.6) * u, p.z + between(0.15, 0.95) * u], [p.x, p.y, p.z], r);
     const to: Vec3 = [p.x + dir[0] * r, p.y + dir[1] * r, p.z + dir[2] * r];
-    const flight = between(...arms.flight) * clamp(Math.hypot(to[0] - from[0], to[1] - from[1]) / 0.1, 0.4, 1.3);
-    this.shots.push(...from, this.clock, ...to, flight, arms.shot, between(...arms.bow), Math.random(), SHOT_COLOURS[q.kind]);
-    this.coming.push({ at: this.clock + flight, slot: q.slot, dir, shot: arms.shot, over: p });
+    // from the camp it is a long way, and a high bow
+    const aid = q.slot < 0;
+    const flight = between(...arms.flight) * clamp(Math.hypot(to[0] - from[0], to[1] - from[1]) / 0.1, 0.4, aid ? 1.7 : 1.3);
+    this.launch(from, to, flight, arms.shot, between(...arms.bow) * (aid ? 1.7 : 1), SHOT_COLOURS[q.kind]);
+    this.coming.push({ at: this.clock + flight, slot, dir, shot: arms.shot, over: p });
     tank.kick = 1;
-    this.onEvent?.({ kind: 'fire', slot: q.slot, shot: arms.shot });
+    if (!CREWS[q.kind].air) tank.spin -= [1.9, 0.25, 0.7][arms.shot] * Math.cos(tank.aim);
   }
 
   /** Shots that have arrived */
@@ -643,7 +960,8 @@ export class Battle {
       const place = this.places[h.slot];
       place.hit = Math.min(1, place.hit + 0.1);
       this.light.hit = Math.min(1, this.light.hit + 0.12);
-      this.onEvent?.({ kind: 'hit', slot: h.slot, shot: h.shot });
+      const r = h.over.size * SHIELD;
+      this.onEvent?.({ kind: 'hit', slot: h.slot, shot: h.shot, x: h.over.x + h.dir[0] * r, y: h.over.y + h.dir[1] * r, enemy: false });
       return false;
     });
   }

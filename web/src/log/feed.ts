@@ -55,7 +55,7 @@ export function testCount(output: string): string {
   return passed + failed === 0 ? '' : failed ? `${failed} of ${passed + failed} failed` : `${passed} of ${passed} passed`;
 }
 
-const TESTS = /\b(cargo (test|t)|pytest|unittest|go test|vitest|jest|(npm|pnpm|yarn)( run)? test)\b/;
+export const TESTS = /\b(cargo (test|t)|pytest|unittest|go test|vitest|jest|(npm|pnpm|yarn)( run)? test)\b/;
 const BUILDS = /\b(cargo (check|build|clippy)|tsc|go (build|vet)|(npm|pnpm|yarn)( run)? build)\b/;
 
 /** "49 s, $0.01". Nothing about money when nobody is billed. */

@@ -3,8 +3,10 @@
  * show it, so a squad is at the same place in both. One order is one mission:
  * it has a fortress of its own, and only its tasks are on the table.
  */
-import { type Snapshot, allEvents, current, onCut, onWritten, present, subscribe, watchedOrder } from '../log/store';
+import { type Snapshot, allEvents, current, onCut, onNews, onWritten, present, subscribe, taskOf, watchedOrder } from '../log/store';
 import { type Written, isOver } from '../log/campaign';
+import type { Logged } from '../log/events';
+import { stepOf } from '../log/step';
 import { Battle } from './battle';
 import { CREW, orderOnTable, selectTasks, warTask } from './board';
 import { type Terrain, buildTerrain } from './terrain';
@@ -20,6 +22,15 @@ function write({ task, file, text }: Written, old: boolean) {
   const script = battle.scripts.get(String(task));
   const view = current().tasks.find((t) => t.id === task);
   if (script && (old || !view || isOver(view))) script.fired = script.text.length;
+}
+
+/** What the crew does step by step: it looks, it writes, it tries the tests */
+function hear(news: readonly Logged[]) {
+  for (const { event } of news) {
+    const step = stepOf(event);
+    const task = step && 'attempt' in event ? taskOf(event.attempt) : undefined;
+    if (step && task !== undefined) battle.act(String(task), step);
+  }
 }
 
 // ---------- the land of each mission
@@ -161,7 +172,7 @@ export function connectBattle(): () => void {
     seen = null;
     feed();
     const timer = setTimeout(() => stage || coming !== null || prepare(FIRST), PATIENCE);
-    const stops = [subscribe(() => feed()), onWritten(write), onCut(() => battle.cut()), () => clearTimeout(timer)];
+    const stops = [subscribe(() => feed()), onWritten(write), onNews(hear), onCut(() => battle.cut()), () => clearTimeout(timer)];
     disconnect = () => stops.forEach((stop) => stop());
   }
   return () => {

@@ -4,7 +4,7 @@
  * that wears down. Nothing burns for show: what rises over a fortress that nobody attacks is the
  * steam of its power plant. No WebGL here, so it can be tested.
  */
-import { type Battle, SHOT_STRIDE } from './battle';
+import { type Battle, type Blast, SHOT_STRIDE } from './battle';
 import { type Vec3, clamp } from './land';
 import { LIGHTS } from './surface';
 import { type Aim, SHIELD, UNIT } from './theatre';
@@ -31,6 +31,13 @@ const TOWERS: readonly Vec3[] = [[-1.52, 1.18, 2.5], [-1.52, -1.18, 2.5]];
 /** What a gun and a rocket leave where they were fired: powder and dust, not oil */
 const POWDER: Vec3 = [0.3, 0.275, 0.24];
 const FIRE: Vec3 = [1, 0.46, 0.13];
+/** Earth that a shell throws up, the cloud that hides whoever gives way, and a shell that bursts in the air */
+const EARTH: Vec3 = [0.2, 0.155, 0.11];
+const CLOUD: Vec3 = [0.56, 0.56, 0.55];
+const FLAK: Vec3 = [0.07, 0.068, 0.07];
+/** So many seconds a wreck smokes, and so many of them it is in flames */
+const SMOKES = 14;
+const BURNS = 8;
 /** What a shot does where it arrives, in the order of SHOT: the smallest blast, how much larger it can be, and its light */
 const BLASTS = [
   [0.013, 0.008, 0.9],
@@ -66,6 +73,31 @@ export class Effects {
     const long = 1.1 + size * 26 + this.chance() * 0.35;
     this.puffs.push({ x, y, z, size, at, long, chance: this.chance(), heat: 1, thick: 0.95, light, smoke: SMOKE });
     if (sparks) this.bursts.push({ x, y, z, size, at, long: 0.75 + this.chance() * 0.35, chance: this.chance() });
+  }
+
+  private burst(now: number, { kind, x, y, z, size }: Blast) {
+    const chance = this.chance();
+    const puff = (long: number, heat: number, thick: number, light: number, smoke: Vec3, large = size) => this.puffs.push({ x, y, z, size: large, at: now, long, chance, heat, thick, light, smoke });
+    switch (kind) {
+      case 'fire':
+        this.blast(now, x, y, z, size, 1.3);
+        this.scorches.push({ x, y, size: size * 1.1, k: 0.7 });
+        break;
+      case 'dirt':
+        if (this.puffs.length >= AT_ONCE) return;
+        puff(0.9 + size * 30, 0.16, 0.95, 0.45, EARTH, size * 1.5);
+        if (size > 0.4 * UNIT) this.scorches.push({ x, y, size: size * 0.9, k: 0.4 });
+        break;
+      case 'spark':
+        this.bursts.push({ x, y, z, size: size * 1.7, at: now, long: 0.4 + 0.2 * chance, chance });
+        this.flashes.push({ x, y, z, k: 0.7, colour: FIRE });
+        break;
+      case 'flak':
+        if (this.puffs.length < AT_ONCE) puff(1.3, 0.35, 0.8, 0.5, FLAK);
+        break;
+      default:
+        puff(3.4, 0, 0.55, 0, CLOUD);
+    }
   }
 
   /** One step. Call it before the renderer empties battle.shots: every new shot flashes */
@@ -116,12 +148,8 @@ export class Effects {
       }
     }
     this.seen = latest;
-    // guns and gates that the crew has got past
-    for (const b of battle.blasts) {
-      if (battle.calm) continue;
-      this.blast(now, b.x, b.y, b.z, b.size, 1.3);
-      this.scorches.push({ x: b.x, y: b.y, size: b.size * 1.1, k: 0.7 });
-    }
+    // whatever the crew has got past, and what the fortress has hit or just missed
+    for (const b of battle.blasts) if (!battle.calm) this.burst(now, b);
     battle.blasts.length = 0;
 
     // a base that falls goes up in a chain of blasts, one that is lost burns
@@ -171,6 +199,10 @@ export class Effects {
       const flicker = battle.calm ? 1 : 0.8 + 0.2 * Math.sin(now * 11 + slot) * Math.sin(now * 7.3 + slot * 3);
       if (heat > 0.05) lamps.push({ x: spot.x + dx, y: spot.y + dy, z: spot.z + size * 0.5, r: size * 4.5, k: heat * 2.6 * flicker, colour: FIRE });
     };
+    battle.wrecks.forEach((w, i) => {
+      const left = 1 - (now - w.at) / SMOKES;
+      if (left > 0 && !battle.calm) plume({ x: w.x, y: w.y, z: w.z + 0.8 * UNIT }, i + 3, (1.5 + 0.8 * left) * UNIT, 0.95 * left ** 0.5, clamp((1 - (now - w.at) / BURNS) * 2), 0, 0, SOOT);
+    });
     for (const slot of battle.tasks.keys()) {
       const spot = battle.spots[slot];
       const u = spot.size;

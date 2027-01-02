@@ -127,7 +127,6 @@ export class WarRoomRenderer {
   private distant: Things | null = null;
   private readonly pieces = new Map<ModelName, Pieces>();
   /** Where the gun of each part looks */
-  private aims = new Float32Array(0);
   /** All models in one list of corners, and the pictures of all surfaces: colour and normal of the models and of the ground, and the films of fire */
   private units: { array: WebGLVertexArrayObject; corners: WebGLBuffer; skins: WebGLTexture[]; grounds: WebGLTexture[]; films: WebGLTexture } | null = null;
   private readonly effects = new Effects();
@@ -400,7 +399,6 @@ export class WarRoomRenderer {
     this.look = LOOKS[stage.theatre.ground];
     this.sun = sunOver(this.look, stage.theatre.fort.from);
     this.territory = new Territory(stage.theatre);
-    this.aims = new Float32Array(stage.theatre.pieces.length);
     this.mirrored.age = 9;
     this.cuts = -1; // and nobody has driven on it yet
     for (const t of this.things) this.pull(t);
@@ -766,6 +764,11 @@ export class WarRoomRenderer {
     if (this.stage.theatre !== battle.theatre) return;
     this.aim(battle);
     this.effects.update(battle, dt);
+    // once for every picture: the glass is not always drawn, and never out in the field
+    if (this.effects.count) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.sprites.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.effects.sprites, 0, this.effects.count * SPRITE_STRIDE);
+    }
     this.corner = clamp(this.corner + (this.rich ? 2 : -2) * dt);
     // another moment: the shots in the air belong to the old one
     if (this.cuts !== battle.cuts) this.flying = [];
@@ -781,7 +784,7 @@ export class WarRoomRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, FIELD, FIELD, 0, gl.RGBA, gl.FLOAT, this.territory.pixels);
     }
 
-    this.place(battle, dt);
+    this.place(battle);
     this.drawTracks(battle, dt);
     this.show(battle);
     this.drawShadow(battle);
@@ -829,29 +832,17 @@ export class WarRoomRenderer {
   }
 
   /** Every part of the fortress and every machine on the land */
-  private place(battle: Battle, dt: number) {
+  private place(battle: Battle) {
     const { gl } = this;
     const { clock, theatre } = battle;
     for (const p of this.pieces.values()) p.count = 0;
-    const enemies = [...battle.squads.values()].filter((q) => q.slot >= 0).map((q) => q.tanks[0]);
     theatre.pieces.forEach((p, i) => {
       const slot = battle.of[i];
       const place = battle.places[slot];
       const beaten = battle.beaten[i];
       const mine = place && battle.tasks.has(slot);
       const own = mine && (p.spot < 0 || p.spot === slot || place.taken > 0 || place.lost > 0);
-      let part = clock * (SPINS[p.kind] ?? 0) + (SPINS[p.kind] ? p.chance * 9 : 0);
-      if (p.armed) {
-        // guns look at the nearest attacker, and otherwise slowly from side to side
-        let [look, near] = [Math.sin(clock * 0.17 + p.chance * 30) * 0.7, 0.42];
-        for (const q of enemies) {
-          const far = Math.hypot(q.x - p.x, q.y - p.y);
-          if (far < near) [near, look] = [far, Math.atan2(q.y - p.y, q.x - p.x) - p.turn];
-        }
-        const off = Math.atan2(Math.sin(look - this.aims[i]), Math.cos(look - this.aims[i]));
-        if (beaten < 0.1) this.aims[i] += off * (1 - Math.exp(-dt * 2.2));
-        part = this.aims[i];
-      }
+      const part = p.armed ? battle.defence.aims[i] : clock * (SPINS[p.kind] ?? 0) + (SPINS[p.kind] ? p.chance * 9 : 0);
       const open = p.kind === 'gate';
       const lost = own ? place.lost * (p.armed || p.spot === slot ? 1 : 0.35) : 0;
       this.one(
@@ -860,15 +851,16 @@ export class WarRoomRenderer {
         [own ? place.taken : 0, lost, (mine && p.spot === slot ? place.hit : 0) + (p.spot >= 0 && p.spot === battle.hovered ? 0.5 : 0), p.armed ? beaten : 0], [0, 0, 0], 0,
       );
     });
-    this.patrols(battle);
+    this.strays(battle);
     for (const squad of battle.squads.values()) {
       const crew = CREWS[squad.kind];
       const size = this.machine(battle) * crew.size;
       const colour = SQUAD_COLOURS[SHOT_COLOURS[squad.kind]];
       squad.tanks.forEach((q, i) => {
+        if (q.down) return;
         const back = q.kick * crew.recoil;
         const part = crew.part === 'aim' ? q.aim : clock * 22 * Math.min(1, squad.air * 1.5) + i;
-        const lean = squad.air * (0.05 + Math.min(0.2, Math.abs(squad.v) * 0.09));
+        const lean = crew.air ? squad.air * (0.05 + Math.min(0.2, Math.abs(squad.v) * 0.09)) : q.lean;
         this.one(crew.model, [q.x - Math.cos(q.heading) * back, q.y - Math.sin(q.heading) * back, q.z], size, q.heading, part, [1, lean, 0, 0], [0, 0, 0, 0], colour, 1);
       });
     }
@@ -879,27 +871,21 @@ export class WarRoomRenderer {
     }
   }
 
-  /** Trucks of the fortress on their rounds. When the attack has begun they are gone */
-  private patrols(battle: Battle) {
-    const { theatre, clock } = battle;
-    const fought = [...battle.tasks.values()].some((t) => isActive(t) || t.phase === 'taken');
-    theatre.fort.rounds.forEach((round, r) => {
-      if (fought && r === 0) return;
-      const long = round.map((p, i) => Math.hypot(p[0] - round[(i + 1) % round.length][0], p[1] - round[(i + 1) % round.length][1]));
-      const all = long.reduce((a, b) => a + b, 0);
-      const at = (s: number): [number, number] => {
-        let far = ((s % all) + all) % all;
-        let i = 0;
-        while (far > long[i] && i < round.length - 1) far -= long[i++];
-        const [a, b] = [round[i], round[(i + 1) % round.length]];
-        const k = far / (long[i] || 1);
-        return [(a[0] + (b[0] - a[0]) * k) * UNIT, (a[1] + (b[1] - a[1]) * k) * UNIT];
-      };
-      const s = clock * (battle.calm ? 0 : 1.7 - r * 0.5) + r * 9;
-      const [x, y] = at(s);
-      const [u, v] = at(s + 1.1);
-      this.one(r ? 'truck2' : 'truck', [x, y, theatre.height(x, y)], UNIT, Math.atan2(v - y, u - x), 0, [1, 0, 0.3 + r * 0.4, 0], [0, 0, 0, 0], [0, 0, 0], 0);
-    });
+  /** What drives and flies on the land besides the squads, and what is left of whoever was hit */
+  private strays(battle: Battle) {
+    const { clock, convoy, wrecks, drone } = battle;
+    const none: Vec3 = [0, 0, 0];
+    for (const t of convoy.trucks) if (!t.gone) this.one(t.model, [t.x, t.y, t.z], UNIT, t.heading, 0, [1, 0, t.chance, 0], [0, 0, 0, 0], none, 0);
+    for (const w of wrecks) {
+      // thrown up and turned by the blast, and then it lies there, askew and burnt out
+      const t = clamp((clock - w.at) / (0.28 + 0.34 * w.hop));
+      const up = 4 * t * (1 - t) * 1.5 * w.hop * UNIT;
+      const askew = (w.chance - 0.5) * 2;
+      const size = w.model.startsWith('truck') ? UNIT : this.machine(battle) * w.size;
+      const black = clamp((clock - w.at) / 0.3);
+      this.one(w.model, [w.x, w.y, w.z + up - 0.07 * size * t], size, w.turn + askew * 0.7 * t * w.hop, w.part, [1, (0.16 * askew + 0.9 * Math.sin(t * Math.PI) * w.hop) * (askew < 0 ? -1 : 1), w.chance, 0.05 * t], [0, black, 0, black], none, 0);
+    }
+    if (drone.k > 0.02) this.one('heli', [drone.x, drone.y, drone.z], this.machine(battle) * 0.42, drone.heading, clock * 31, [1, 0.12, 0, 0], [0, 0, 0, 0], SQUAD_COLOURS[SHOT_COLOURS.coder], 1);
   }
 
   /** Which of the many things can be seen right now, and which trees are far enough away for the simple one */
@@ -1050,6 +1036,8 @@ export class WarRoomRenderer {
     for (const squad of battle.squads.values()) {
       const size = this.machine(battle) * CREWS[squad.kind].size;
       for (const q of squad.tanks) {
+        if (q.down) this.trail.delete(q);
+        if (q.down) continue;
         const last = this.trail.get(q);
         const far = last ? Math.hypot(q.x - last[0], q.y - last[1]) : 9;
         if (last && far < 0.0015) continue;
@@ -1287,10 +1275,11 @@ export class WarRoomRenderer {
     gl.uniform1f(p.u('PX'), t.h / 2);
     gl.uniform1f(p.u('ASP'), aspect);
     for (const squad of battle.squads.values()) {
-      const speed = clamp((Math.abs(squad.v) - 0.03) * 2.5);
-      if (speed <= 0 || battle.calm) continue;
+      if (battle.calm) continue;
       const size = this.machine(battle) * CREWS[squad.kind].size;
       for (const q of squad.tanks) {
+        const speed = q.down ? 0 : clamp((q.v - 0.02) * 2.8);
+        if (speed <= 0) continue;
         gl.uniform4f(p.u('AT'), q.x, q.y, q.z, size);
         gl.uniform4f(p.u('TU'), Math.cos(q.heading), Math.sin(q.heading), 0, 0);
         for (const hot of squad.air > 0.35 ? [1] : [0, 1]) {
@@ -1307,14 +1296,12 @@ export class WarRoomRenderer {
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, W.WAKE_VERTICES, this.flying.length);
       gl.bindVertexArray(this.none);
     }
-    const { sprites, count, bursts } = this.effects;
+    const { count, bursts } = this.effects;
     if (count) {
       p = use(film);
       this.bindArray(8, this.units!.films);
       gl.uniform1i(p.u('FILM'), 8);
       gl.uniform1f(p.u('ASP'), aspect);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.sprites.buffer);
-      if (mirror) gl.bufferSubData(gl.ARRAY_BUFFER, 0, sprites, 0, count * SPRITE_STRIDE);
       gl.bindVertexArray(this.sprites.array);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       gl.bindVertexArray(this.none);

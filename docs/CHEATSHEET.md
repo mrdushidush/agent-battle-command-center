@@ -142,8 +142,9 @@ On the page of `abcc serve`, at the bottom right:
 - **Watch again**, there and on every finished task, plays an order back. The
   slider jumps to any moment, and **Back to now** ends it. A run that is going on
   is not disturbed by it.
-- **Sound** is one switch for the battle and the voices. **Plain words** says
-  "In work" for "Under attack", and so on.
+- **Sound** switches everything on or off, and has a slider each for everything,
+  the weapons and the radio voices. While you watch an order again it is beside
+  **Back to now**. **Plain words** says "In work" for "Under attack", and so on.
 
 ## Three commands for looking
 

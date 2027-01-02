@@ -16,6 +16,7 @@ import { ReplayBar } from './ui/Replay';
 import { ReviewerPanel, useReviewers } from './ui/Reviewer';
 import { StatisticsPanel } from './ui/Statistics';
 import { TaskList } from './ui/TaskList';
+import { Sounds, useVolumes } from './ui/Sounds';
 import { useKept } from './ui/useKept';
 import { Minimap } from './war/Minimap';
 import { WarRoom } from './war/WarRoom';
@@ -55,6 +56,8 @@ export function App() {
   const [last, setLast] = useState<number | null>(null);
   const [map, toggleMap] = useKept('abcc-minimap', true);
   const [sound, toggleSound] = useKept('abcc-sound', true);
+  const [volumes, changeVolumes] = useVolumes(sound);
+  const sounds = { on: sound, toggle: toggleSound, volumes, change: changeVolumes };
   const [plain, togglePlain] = useKept('abcc-plain', false);
   speakPlain(plain);
   const hints = useHints();
@@ -185,7 +188,7 @@ export function App() {
 
   return (
     <main className="relative h-full font-mono text-sm text-gray-300" onKeyDown={(e) => e.key === 'Escape' && desk && (setOrdering(null), setFolded(true))}>
-      <WarRoom volume={sound ? 0.5 : 0} quiet={dark || replaying} loaded={isLoaded(models)} onSelect={setSelected} onGrab={() => desk && (setOrdering(null), setFolded(true))} />
+      <WarRoom quiet={dark || replaying} loaded={isLoaded(models)} onSelect={setSelected} onGrab={() => desk && (setOrdering(null), setFolded(true))} />
       {dark && <div aria-hidden="true" className={`absolute inset-0 ${large && large === order ? 'bg-black/50' : 'bg-black/70'}`} onPointerDown={() => large && close()} />}
 
       <header data-bar="" hidden={replaying} className="absolute inset-x-0 top-0 z-30 grid h-11 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-4 border-b border-white/10 bg-[rgb(7_9_11/0.88)] [&[hidden]]:hidden">
@@ -288,9 +291,7 @@ export function App() {
               <Switch on={map} onClick={toggleMap}>
                 Small map
               </Switch>
-              <Switch on={sound} onClick={toggleSound}>
-                Sound
-              </Switch>
+              <Sounds {...sounds} />
               <Switch on={plain} onClick={togglePlain}>
                 Plain words
               </Switch>
@@ -345,7 +346,7 @@ export function App() {
       {!asked && counting && !replaying && <StatisticsPanel onClose={() => setCounting(false)} />}
       {!asked && order && !beside && !replaying && <OrderPanel key={order.id} order={order} onClose={() => setOrdering(null)} />}
       {!asked && read && !replaying && <ResultPanel key={read.id} hint={isReady(read) && hints.hint('result')} task={read} reviewer={reviewer} onClose={() => { setReading(null); setSelected(null); }} onNext={nextReady && (() => openResult(nextReady.id))} />}
-      {replaying && <ReplayBar />}
+      {replaying && <ReplayBar sounds={sounds} />}
     </main>
   );
 }

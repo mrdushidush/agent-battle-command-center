@@ -69,7 +69,7 @@ export const HORIZON = 103;
 const PLANS = ['square', 'long', 'hexagon', 'octagon', 'star', 'broken', 'keep', 'bay'] as const;
 
 /** How much room each of them needs around its middle */
-const ROOM: Record<string, number> = {
+export const ROOM: Record<string, number> = {
   hq: 4.1, power: 3.3, factory: 3.7, radar: 2.3, silo: 2.2, depot: 2.5, barracks: 2.1, pad: 2.3,
   cannon: 1.7, flak: 1.6, sam: 1.9, bunker: 1.3, outpost: 1.7, tower: 1.3, rampart: 2.2, gate: 4.2, wall: 2.1,
 };

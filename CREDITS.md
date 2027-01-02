@@ -41,6 +41,21 @@ home). They are in `web/public/voices/` as MP3; the originals and the scripts th
 made them are under the tag `legacy-final`. The pictures of the war room in
 `web/public/room/` were made for it in December 2026.
 
+The sounds of the battle in `web/public/sounds/` are mixed from recordings of real
+guns and explosions that their authors gave away without any conditions (CC0). They
+don't ask to be named, and here they are anyway:
+
+- [The Free Firearm Sound Library](https://opengameart.org/content/the-free-firearm-sound-library),
+  recorded by Ben Jaszczak, Brian Nelson, Kevin Heras and Matthew Nanney: the rifles
+  and shotguns in every gun
+- [25 CC0 bang / firework SFX](https://opengameart.org/content/25-cc0-bang-firework-sfx)
+  by rubberduck: most of the explosions
+- [Gunshots](https://opengameart.org/content/gunshots) by kurt: the black powder under
+  the cannons
+- [Tiny Naval Battle Sounds Set](https://opengameart.org/content/tiny-naval-battle-sounds-set)
+  by Iwan Gabovitch (qubodup): the largest explosions and the engines of the rockets. Its
+  `ExplosionMetal` is not used, because its README is not sure where that one comes from
+
 The two fonts, [Orbitron](https://github.com/theleagueof/orbitron) and
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), are under the SIL
 Open Font License. Its text is beside them in `web/public/fonts/`.
