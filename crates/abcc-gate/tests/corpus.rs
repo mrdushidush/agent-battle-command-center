@@ -122,9 +122,9 @@
 //! # Running it
 //!
 //! ```text
-//! ABCC_CORPUS=D:\dev\ABCC_20_powerd_by_claudette\corpus \
+//! ABCC_CORPUS=C:\work\corpus \
 //! ABCC_CORPUS_SCRATCH=D:\ac \
-//! ABCC_CORPUS_OUT=D:\dev\ABCC_20_powerd_by_claudette\research\corpus-run \
+//! ABCC_CORPUS_OUT=C:\work\research\corpus-run \
 //!   cargo test -p abcc-gate --test corpus -- --ignored --nocapture
 //! ```
 //!

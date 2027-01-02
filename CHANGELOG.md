@@ -12,13 +12,17 @@ A new program under the old name. The first ABCC (TypeScript, Python, Docker) is
 
 - **One program** in Rust, without Docker, a database server or an account. `abcc serve` opens the war room in the browser. Everything that happens is an event in one log per project.
 - **The war room is the screen**: full size, with a live feed, a task list, a small map, the result with its change line by line, and one page of statistics.
+- **Every order is an attack on an enemy fortress of its own**, with your tasks as the targets, from the outposts to the headquarters. Turn the land with the right mouse button and look at it from above or from the side. The fortress fires back, and when a test fails it destroys the wave and repairs itself.
 - **Orders in your own words.** The CTO reads the repository, asks if it has to, and shows its plan before anybody starts. The whole crew sees your words, and not only what the CTO made of them.
 - **Work in your own repositories**, each try in a git worktree of its own. Your tests decide. What you accept becomes one commit on your branch.
 - **Rust, Python, JavaScript and TypeScript**, or a check command of your own. New projects from a template.
 - **Pause, redirect, stop**, and a question before a command that ABCC doesn't know.
+- **Talk to the CTO about a stuck task**: it says in plain words what went wrong, you see what the crew will be told, and it goes on when you agree.
+- **QA reads an order with several tasks as a whole** at the end, with your own model. It reports and decides nothing.
 - **Models and their settings** on the page: pick, load, unload, context length, longest answer, thinking, temperature, and more. Never more than one loaded model.
 - **A reviewer if you want one**: Grok or Claude reads a finished order once. Off until you turn it on.
-- **Replay** of every order, the 96 radio voices on real events, and a switch for plain words.
+- **Replay** of every order, the 96 radio voices on real events, recorded guns, metal music while somebody fights, a volume for each, and a switch for plain words.
+- **The graphics card belongs to the model** while it writes: the war room then draws less and gives most of its memory back.
 
 ### Gone
 

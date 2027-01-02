@@ -1,6 +1,6 @@
 # Security posture
 
-**Last reviewed 2027-01-01** (the page, the reviewers and the checks of JavaScript projects, in
+**Last reviewed 2027-01-02** (the page, the reviewers, the scrubber and the checks of JavaScript projects, in
 [What came with 1.0](#what-came-with-10)); the eleven rows on 2026-09-11. Every row of the threat model below has either a shipped control or a
 dated admission that it does not. That is the Posture milestone's exit criterion (ADR-0014), and the
 admissions are as much of the deliverable as the controls.
@@ -251,6 +251,11 @@ names of the others. What looks like a password is taken out first, by the same 
 and with the same limits. Lock files and very long files stay here. Each sending is in the log with
 its files and its size. What a reviewer says can send work back to the crew once. It can't accept
 anything and it can't run anything. Grok's program runs in an empty folder with its tools shut.
+
+**What a check prints, and what a reader says.** Both go on the log and back to the model, so they
+pass the scrubber of row 4 too, and are shortened only after it: half a key looks like none. That holds for
+the crew's own QA, for the CTO when you talk about a stuck task, and for the reviewers. The CTO and QA are your local model,
+so what they read stays on this computer.
 
 **Checks of JavaScript and TypeScript.** The scripts of `package.json` are the repository's own, so
 they run with your rights like every other test. ⚠ The packages in `node_modules` are lent to each

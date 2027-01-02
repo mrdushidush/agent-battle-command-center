@@ -77,9 +77,9 @@ loaded qwen3.6-35b-a3b-mtp@iq3_s, matched exactly
 pulse       1 token(s) in 260 ms — "Thinking", reasoning only
 ```
 
-On the page of `abcc serve` you don't need the terminal for this. The line under
-the name of the repository shows which model is loaded. **Change** lists all that
-LM Studio has; **Load** unloads the old one first. **Settings** has the context
+On the page of `abcc serve` you don't need the terminal for this. At the
+top right it says which model is loaded. Press it, and you see all that LM Studio
+has; **Load** unloads the old one first. **Settings** has the context
 length, the longest answer, thinking and temperature, and more under *Advanced*.
 Each model keeps its own. An empty field means "as in LM Studio". Context length
 and the other memory settings count when the model is loaded. The next start

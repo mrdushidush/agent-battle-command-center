@@ -107,6 +107,11 @@ ask for another plan, or drop the order. They run one after the other, each on
 the work of the one before it, and you accept all of it as one commit. For
 something small, **Do it right away** puts one task on the board without a plan.
 
+When the last of several tasks is won, QA reads all of them together and looks for
+what was ordered and is not there, and for parts that don't fit together. What it
+says stands beside the result. It decides nothing, and you don't have to wait for
+it. **Send it back with this** gives the crew what it found.
+
 ## How the work is checked, and other projects
 
 ```powershell
@@ -126,7 +131,7 @@ repository, `abcc serve` opens the last one.
 
 ## Somebody who reads it once more
 
-On the page of `abcc serve`, press the line under the model: **Nobody** (as it
+On the page of `abcc serve`, press **More** and then **Reviewer**: **Nobody** (as it
 comes), **Grok** or **Claude**. When an order is done, the reviewer reads all of
 it once. Something serious goes back to the crew, once; then it is your turn.
 Your checks still decide, and you still accept.
@@ -142,14 +147,14 @@ Runs in a terminal are not reviewed by anybody but you: `abcc review`.
 
 ## How it went, and seeing it again
 
-On the page of `abcc serve`, at the bottom right:
+On the page of `abcc serve`, at the top right:
 
 - **Statistics** counts what was won and lost in this project, by level and by
   model, and lists the orders.
 - **Watch again**, there and on every finished task, plays an order back. The
   slider jumps to any moment, and **Back to now** ends it. A run that is going on
   is not disturbed by it.
-- **Sound** switches everything on or off, and has a slider each for everything,
+- **Sound**, under **More**, switches everything on or off, and has a slider each for everything,
   the weapons, the radio voices and the music. While you watch an order again it is beside
   **Back to now**. **Plain words** says "In work" for "Under attack", and so on.
 
@@ -180,8 +185,8 @@ of loading a second one: unload it first, or name it with `--model`.
 
 If `abcc check` says *model confirmed*, you are good.
 
-With `abcc serve`, the page does this: press **Change** to load another model or
-to set its context length, thinking and the rest.
+With `abcc serve`, the page does this: press the model at the top right to load another one,
+or to set its context length, thinking and the rest.
 
 ## The only trap worth knowing
 

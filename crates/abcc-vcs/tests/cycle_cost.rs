@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! cargo test -p abcc-vcs --test cycle_cost -- --ignored --nocapture
-//! ABCC_CYCLE_REPO=D:/dev/claudette cargo test -p abcc-vcs --test cycle_cost -- --ignored --nocapture
+//! ABCC_CYCLE_REPO=C:/work/some-repo cargo test -p abcc-vcs --test cycle_cost -- --ignored --nocapture
 //! ```
 //!
 //! It cleans up after itself: the worktree is closed and every ref it wrote is

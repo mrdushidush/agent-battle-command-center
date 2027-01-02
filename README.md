@@ -43,7 +43,7 @@ Then, in a repository of yours:
 abcc serve
 ```
 
-Your browser opens with the war room. Press **Change** to pick and load a model, then **Give an order**. To begin with an empty folder, press the name of the repository at the top left and then **New project**.
+Your browser opens with the war room. Pick and load a model at the top right, then write in the middle what you want done. To begin with an empty folder, press the name of the repository at the top left and then **New project**.
 
 LM Studio's server has to be on (in LM Studio under *Developer*). ABCC never loads a second model beside the one that is there.
 
