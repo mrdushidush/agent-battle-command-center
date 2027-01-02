@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Battle, type BattleEvent } from '../src/war/battle';
-import { WarSound, wayOf } from '../src/war/sound';
+import { TRACKS, WarSound, wayOf } from '../src/war/sound';
 import { UNIT } from '../src/war/theatre';
 import { SHOT, type Shot } from '../src/war/units';
 import { keptVolumes } from '../src/ui/Sounds';
@@ -14,7 +14,8 @@ describe('the sound of the battle', () => {
     const files = /FILES = \{(.+?)\}/.exec(source)![1].matchAll(/(\w+): (\d)/g);
     const all = [...files].flatMap(([, name, n]) => Array.from({ length: Number(n) }, (_, i) => `/sounds/${name}-${i + 1}.mp3`));
     all.push(...[...source.matchAll(/'(\/voices\/[^']+)'/g)].map((m) => m[1]));
-    expect(all.length).toBe(28);
+    all.push(...TRACKS.map((name) => `/music/${name}.mp3`));
+    expect(all.length).toBe(32);
     for (const file of all) expect(existsSync(new URL(`../public${file}`, import.meta.url)), file).toBe(true);
   });
 
@@ -39,7 +40,9 @@ describe('the sound of the battle', () => {
   });
 
   it('remembers the sliders, and does not stumble over nonsense', () => {
-    expect(keptVolumes('{"all":0.5,"weapons":0,"voices":1}')).toEqual({ all: 0.5, weapons: 0, voices: 1 });
+    expect(keptVolumes('{"all":0.5,"weapons":0,"voices":1,"music":0}')).toEqual({ all: 0.5, weapons: 0, voices: 1, music: 0 });
+    // from before there was any music
+    expect(keptVolumes('{"all":0.5,"weapons":0,"voices":1}').music).toBe(keptVolumes(null).music);
     const usual = keptVolumes(null);
     for (const kept of ['', 'nonsense', 'null', '[]', '{"all":7,"weapons":"loud","voices":-1}']) expect(keptVolumes(kept)).toEqual(usual);
   });
@@ -56,6 +59,7 @@ function speakers() {
     destination = {};
     get currentTime() { return clock.now; }
     createGain = node;
+    createMediaElementSource = node;
     createDynamicsCompressor = node;
     createStereoPanner = node;
     createBiquadFilter = node;
@@ -64,10 +68,21 @@ function speakers() {
     decodeAudioData = async () => ({ duration: 1 });
     close = async () => {};
   }
+  class Player {
+    src = '';
+    paused = true;
+    currentTime = 0;
+    onended = () => {};
+    constructor() { players.push(this); }
+    play = async () => void (this.paused = false);
+    pause = () => void (this.paused = true);
+  }
+  const players: Player[] = [];
+  vi.stubGlobal('Audio', Player);
   vi.stubGlobal('AudioContext', Context);
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
-  return { started, clock };
+  return { started, clock, players };
 }
 
 describe('what is played', () => {
@@ -77,7 +92,7 @@ describe('what is played', () => {
   const loud = async () => {
     const heard = speakers();
     const sound = new WarSound();
-    sound.set({ all: 1, weapons: 1, voices: 1 });
+    sound.set({ all: 1, weapons: 1, voices: 1, music: 1 });
     sound.play(blast(1), here); // the first one only fetches the files
     await new Promise((done) => setTimeout(done, 20));
     return { ...heard, sound };
@@ -95,10 +110,59 @@ describe('what is played', () => {
   it('is silent when the slider of the weapons is down', async () => {
     const { started, clock, sound } = await loud();
     clock.now = 2;
-    sound.set({ all: 1, weapons: 0, voices: 1 });
+    sound.set({ all: 1, weapons: 0, voices: 1, music: 1 });
     sound.play(blast(0.02), here);
-    sound.set({ all: 0, weapons: 1, voices: 1 });
+    sound.set({ all: 0, weapons: 1, voices: 1, music: 1 });
     sound.play(blast(0.02), here);
     expect(started).toEqual([]);
+  });
+
+  it('plays the march to the first fight, rests when it is over, and has another song for the next one', async () => {
+    const { clock, players, sound } = await loud();
+    const for_ = (seconds: number, fights: boolean) => {
+      for (let t = 0; t < seconds; t += 0.5) {
+        clock.now += 0.5;
+        sound.band(fights);
+      }
+    };
+    for_(5, false);
+    expect(players).toHaveLength(0); // nobody fights, and nothing is even loaded
+    for_(50, true);
+    const [band] = players;
+    expect([band.src, band.paused]).toEqual(['/music/march.mp3', false]);
+    for_(4, false);
+    expect(band.paused).toBe(false); // from one task to the next it plays on
+    band.currentTime = 50;
+    for_(12, false);
+    expect(band.paused).toBe(true);
+    for_(1, true);
+    expect([band.src, band.paused, players.length]).toEqual(['/music/charge.mp3', false, 1]);
+    band.onended();
+    expect(band.src).toBe('/music/storm.mp3');
+  });
+
+  it('stops the music at once when it is switched off or nobody is at the page, and lets its slider be heard', async () => {
+    const { clock, players, sound } = await loud();
+    sound.band(true);
+    const [band] = players;
+    sound.rest();
+    expect(band.paused).toBe(true);
+    sound.band(true);
+    expect(band.paused).toBe(false);
+    sound.set({ all: 0, weapons: 0, voices: 0, music: 0 });
+    sound.band(true);
+    expect(band.paused).toBe(true);
+    clock.now = 60;
+    sound.set({ all: 1, weapons: 1, voices: 1, music: 1 });
+    sound.band(false);
+    expect(band.paused).toBe(true);
+    sound.sampleOf('music');
+    sound.band(false);
+    expect(band.paused).toBe(false);
+    clock.now = 75;
+    sound.band(false);
+    clock.now = 85;
+    sound.band(false);
+    expect(band.paused).toBe(true);
   });
 });

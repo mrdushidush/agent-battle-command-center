@@ -143,7 +143,7 @@ On the page of `abcc serve`, at the bottom right:
   slider jumps to any moment, and **Back to now** ends it. A run that is going on
   is not disturbed by it.
 - **Sound** switches everything on or off, and has a slider each for everything,
-  the weapons and the radio voices. While you watch an order again it is beside
+  the weapons, the radio voices and the music. While you watch an order again it is beside
   **Back to now**. **Plain words** says "In work" for "Under attack", and so on.
 
 ## Three commands for looking

@@ -26,7 +26,7 @@ const FORMS: readonly ((j: number, n: number) => Place)[] = [
 ];
 
 /** How far the squad goes ahead for it: to look around it keeps back, and against the wall it goes near */
-const LEAD: Record<Deed, number> = { look: -2, write: -0.3, run: -1, test: 1.2 };
+const LEAD: Record<Deed, number> = { look: -2, write: -0.3, run: -1, test: 1.2, check: 0 };
 
 /** Where this one stands for the n-th step of a try: never twice the same way one after the other */
 export function stand(deed: Deed, step: number, j: number, n: number): Place {

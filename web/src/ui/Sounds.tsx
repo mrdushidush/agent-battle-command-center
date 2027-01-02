@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { SILENCE, type Volumes, warSound } from '../war/sound';
 
 const KEY = 'abcc-volumes';
-const USUAL: Volumes = { all: 0.8, weapons: 0.8, voices: 0.8 };
+const USUAL: Volumes = { all: 0.8, weapons: 0.8, voices: 0.8, music: 0.6 };
 const SLIDERS = [
   ['all', 'Everything'],
   ['weapons', 'Weapons'],
   ['voices', 'Radio voices'],
+  ['music', 'Music'],
 ] as const;
 
 /** What was kept, as far as it makes sense; the rest is as usual */
@@ -21,7 +22,7 @@ export function keptVolumes(kept: string | null): Volumes {
     const v = found[name];
     return typeof v === 'number' && v >= 0 && v <= 1 ? v : USUAL[name];
   };
-  return { all: of('all'), weapons: of('weapons'), voices: of('voices') };
+  return { all: of('all'), weapons: of('weapons'), voices: of('voices'), music: of('music') };
 }
 
 /** How loud everything is, remembered on this computer. Switched off, nothing is heard, and the sliders stay where they are. */

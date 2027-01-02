@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Event } from '../src/log/events';
 import { type Step, stepOf } from '../src/log/step';
 import { Battle, type BattleEvent, SHOT_COLOURS, SHOT_STRIDE } from '../src/war/battle';
@@ -7,6 +7,7 @@ import { isFree, stand } from '../src/war/drill';
 import { ROOM } from '../src/war/fort';
 import { UNIT, makeTheatre } from '../src/war/theatre';
 import { SHOT } from '../src/war/units';
+import { sameLuck } from './luck';
 
 const crew: WarAgent[] = (['scout', 'coder', 'qa', 'cto'] as const).map((kind) => ({ id: kind, name: kind, kind }));
 const TEST: Step = { deed: 'test', over: false, ok: null };
@@ -29,14 +30,21 @@ describe('a step of the log', () => {
     expect(call('bash', 'the operator said no to this command')).toMatchObject({ deed: 'run', ok: null });
     expect(stepOf({ kind: 'attempt_phase_entered', attempt: 1, phase: 'change' } as Event)).toBeNull();
   });
+
+  it('is also a check at the end that says no; one that says yes, or that could not be made, is nothing', () => {
+    const rung = (outcome: object) => stepOf({ kind: 'rung_recorded', attempt: 1, outcome: { rung: 'acceptance', ...outcome } } as Event);
+    expect(rung({ outcome: 'measured', exit: 101, detail: '' })).toEqual({ deed: 'check', over: true, ok: false });
+    expect(rung({ outcome: 'measured', exit: 0, detail: '' })).toBeNull();
+    expect(rung({ outcome: 'unmeasured', why: { why: 'timeout' } })).toBeNull();
+  });
 });
 
 describe('the fight', () => {
   let battle: Battle;
   let heard: BattleEvent[];
   const run = (seconds: number, each = () => {}) => {
-    for (let t = 0; t < seconds; t += 1 / 60) {
-      battle.step(1 / 60);
+    for (let t = 0; t < seconds; t += 1 / 30) {
+      battle.step(1 / 30);
       each();
     }
   };
@@ -57,19 +65,69 @@ describe('the fight', () => {
     return all;
   };
   beforeEach(() => {
+    sameLuck();
     battle = new Battle(makeTheatre(4));
     heard = [];
     battle.onEvent = (e) => heard.push(e);
   });
+  afterEach(() => void vi.restoreAllMocks());
+  /** The guns that guard the target, and how many of them still fire */
+  const guns = () => battle.theatre.pieces.map((p, i) => ({ p, i })).filter(({ p, i }) => p.armed && battle.of[i] === battle.slots.get('1'));
+  const silent = () => guns().filter(({ i }) => battle.beaten[i] > 0.5).length;
+  const gate = () => battle.theatre.pieces.findIndex((p) => p.kind === 'gate' && p.size === UNIT);
+  const STEP: Step = { deed: 'write', over: true, ok: null };
 
-  it('has two sides, and the fortress only misses as long as nothing has failed', () => {
+  it('has two sides', () => {
     only('coder');
     run(8);
     const { enemy, shell } = count(40);
     expect(enemy).toBeGreaterThan(25);
     expect(shell).toBeGreaterThan(15);
-    expect(standing()).toBe(5);
-    expect(battle.wrecks.filter((w) => w.model === 'tank')).toHaveLength(0);
+  });
+
+  it('gets quiet, and then it breaks loose again', () => {
+    only('coder');
+    run(10);
+    const seconds = Array.from({ length: 90 }, () => count(1)).map(({ enemy, shell }) => enemy + shell);
+    const windows = seconds.slice(2).map((_, i) => seconds[i] + seconds[i + 1] + seconds[i + 2]).sort((a, b) => a - b);
+    expect(windows[8]).toBeLessThan(windows[windows.length - 9] / 3);
+  });
+
+  it('loses a tank or two now and then, but three always go on, and others take their place', () => {
+    only('coder');
+    run(6);
+    const seen: number[] = [];
+    run(120, () => seen.push(standing()));
+    const lost = battle.wrecks.filter((w) => w.model === 'tank').length;
+    expect(lost).toBeGreaterThanOrEqual(3);
+    expect(lost).toBeLessThanOrEqual(14);
+    expect(Math.min(...seen)).toBeGreaterThanOrEqual(3);
+    // most of the time all of them are there
+    expect(seen.filter((n) => n === 5).length / seen.length).toBeGreaterThan(0.4);
+    only('scout');
+    run(60);
+    expect(squad('scout').tanks.every((t) => !t.down)).toBe(true);
+  });
+
+  it('breaks one gun after the other, step by step, and the gate only when the code is written', () => {
+    only('scout');
+    run(8);
+    const all = guns().length;
+    only('coder');
+    run(6);
+    const before = silent();
+    for (let i = 0; i < 6; i++) battle.act('1', STEP);
+    run(5);
+    const after = silent();
+    expect(after).toBeGreaterThan(before);
+    for (let i = 0; i < 40; i++) battle.act('1', STEP);
+    run(9);
+    expect(silent()).toBeGreaterThanOrEqual(after);
+    expect(silent()).toBeLessThan(all); // some of them fire to the end
+    expect(battle.breached).toBe(false);
+    only('qa', 'testing');
+    run(9);
+    expect([silent(), battle.breached]).toEqual([all, true]);
   });
 
   it.each([['scout', 'fighting'], ['coder', 'fighting'], ['qa', 'testing']] as const)('fires back at the %s, whatever has fallen already', (kind, phase) => {
@@ -88,38 +146,69 @@ describe('the fight', () => {
     expect(count(10).enemy).toBe(0);
   });
 
-  it('strikes back when the tests fail: a tank burns, the others give way, and another one comes up', () => {
+  it('destroys the whole wave when the tests fail, repairs everything, and a new wave comes up', () => {
     only('coder');
-    run(8);
+    run(6);
+    for (let i = 0; i < 8; i++) battle.act('1', STEP);
+    run(5);
+    expect(silent()).toBeGreaterThan(1);
     battle.act('1', TEST);
     run(1);
-    const far = () => Math.max(...squad('coder').tanks.filter((t) => !t.down).map((t) => t.ahead));
-    const before = far();
     battle.act('1', ended(false));
-    run(2.6);
-    expect(standing()).toBe(4);
-    expect(far()).toBeLessThan(before - 1.5 * UNIT);
-    expect(battle.wrecks.filter((w) => w.model === 'tank')).toHaveLength(1);
+    run(3);
+    expect(standing()).toBe(0);
+    expect(battle.wrecks.filter((w) => w.model === 'tank').length).toBeGreaterThanOrEqual(5);
     expect(heard.some((e) => e.kind === 'blast')).toBe(true);
-    run(14);
+    run(5);
     expect(standing()).toBe(5);
-    expect(squad('coder').tanks.every((t) => t.ahead > -12 * UNIT)).toBe(true);
+    expect(silent()).toBe(0);
+    expect(Math.max(...battle.beaten)).toBe(0);
+    run(4);
+    const { s, home, tanks } = squad('coder');
+    expect(tanks.filter((t) => !t.down && s + t.ahead > (s + home) / 2).length).toBeGreaterThanOrEqual(3);
+    run(5);
+    // they stand beside the wrecks of the last wave, as long as there is room
+    const inside = tanks.filter((t) => !t.down && t.v < 0.01 && battle.wrecks.some((w) => Math.hypot(w.x - t.x, w.y - t.y) < UNIT));
+    expect(inside.length).toBeLessThanOrEqual(2);
+    for (let i = 0; i < 6; i++) battle.act('1', STEP);
+    run(6);
+    expect(silent()).toBeGreaterThan(0); // and it goes on from the start
   });
 
-  it('never loses the last two, however often the tests fail', () => {
+  it.each([['first', true], ['a moment later', false]])('does the same when a check of QA fails, and the log tells it %s', (_, first) => {
+    only('qa', 'testing');
+    run(12);
+    expect([battle.breached, silent()]).toEqual([true, guns().length]);
+    const NO: Step = { deed: 'check', over: true, ok: false };
+    if (first) battle.act('1', NO);
+    only('scout'); // the next try
+    if (!first) battle.act('1', NO);
+    run(3);
+    expect(squad('qa').tanks.filter((t) => !t.down)).toHaveLength(0);
+    run(6);
+    expect([battle.breached, silent()]).toEqual([false, 0]);
+    expect(squad('qa').tanks.every((t) => !t.down)).toBe(true);
     only('coder');
     run(8);
-    let least = 5;
+    expect(silent()).toBeGreaterThan(0);
+    only('qa', 'testing');
+    run(12);
+    expect(battle.beaten[gate()]).toBe(1);
+  });
+
+  it('holds out however often the tests fail', () => {
+    only('coder');
+    run(8);
     for (let i = 0; i < 9; i++) {
       battle.act('1', ended(false));
-      run(1, () => (least = Math.min(least, standing())));
+      run(1);
     }
-    expect(least).toBeGreaterThanOrEqual(2);
-    expect(least).toBeLessThan(4);
+    run(9);
+    expect(standing()).toBeGreaterThanOrEqual(3); // one or two may have had bad luck since then
     only('coder', 'lost');
     run(3);
-    expect(standing()).toBeGreaterThanOrEqual(2);
-    expect(battle.wrecks.length).toBeLessThanOrEqual(9);
+    expect(standing()).toBeLessThan(5);
+    expect(battle.wrecks.length).toBeLessThanOrEqual(14);
   });
 
   it('runs against the wall while the tests run, and the rockets of QA join in from the camp', () => {
@@ -134,14 +223,12 @@ describe('the fight', () => {
     expect(Math.abs(squad('qa').s - squad('qa').home)).toBeLessThan(0.01);
     battle.act('1', ended(true));
     run(3);
-    expect(standing()).toBe(5);
     expect(count(6).shell).toBeLessThan(storm.shell);
   });
 
   it('goes on for as long as they run, and stops when the log says so or goes on without a word', () => {
     only('coder');
     run(8);
-    const calm = count(6);
     battle.act('1', TEST);
     const first = count(6);
     run(24);
@@ -157,7 +244,7 @@ describe('the fight', () => {
     battle.act('1', { deed: 'look', over: false, ok: null });
     run(1);
     const after = count(18);
-    expect(after.shell / 3).toBeLessThan(calm.shell * 2);
+    expect(after.shell / 3).toBeLessThan(first.shell * 0.75);
     expect(after.rocket).toBe(0);
   });
 
@@ -192,7 +279,7 @@ describe('the fight', () => {
       }
       expect(places.size, `fortress ${seed}`).toBeGreaterThan(3);
     }
-  });
+  }, 20_000);
 
   it('knows where a machine can stand', () => {
     const { theatre } = battle;

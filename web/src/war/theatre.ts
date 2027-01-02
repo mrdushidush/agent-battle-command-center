@@ -217,7 +217,7 @@ export function assignTargets(tasks: readonly Claim[], spots: readonly Pick<Spot
 }
 
 /** What one task has to break through: first the guns that stand before its target, then the wall if it is in the way, then the target itself */
-export interface Front { guns: Aim; wall: Aim; target: Aim; /** Pieces that fall silent after the scouts, and after the code is written */ first: number[]; second: number[] }
+export interface Front { guns: Aim; wall: Aim; target: Aim; /** Its guns, from the outside to the inside, and how many of them fall to the scouts. `second`: what falls when the code is written */ line: number[]; first: number; second: number[] }
 
 /** Who breaks through what: every piece belongs to the first target that lies deeper */
 export function fronts(theatre: Theatre, taken: readonly number[]): { of: Int16Array; fronts: Map<number, Front> } {
@@ -241,8 +241,9 @@ export function fronts(theatre: Theatre, taken: readonly number[]): { of: Int16A
       target,
       guns: near.length ? aimAt(pieces[near[0]].spot) : wall,
       wall,
-      first: near.slice(0, Math.max(1, Math.ceil(near.length / 2))),
-      second: mine.filter((i) => pieces[i].armed || pieces[i].kind === 'gate').filter((i) => !near.slice(0, Math.max(1, Math.ceil(near.length / 2))).includes(i)),
+      first: near.length ? Math.ceil(near.length / 2) : 0,
+      line: [...near, ...mine.filter((i) => pieces[i].armed && !near.includes(i)).sort((a, b) => pieces[a].depth - pieces[b].depth)],
+      second: mine.filter((i) => pieces[i].kind === 'gate'),
     });
   }
   return { of, fronts: out };

@@ -56,6 +56,14 @@ don't ask to be named, and here they are anyway:
   by Iwan Gabovitch (qubodup): the largest explosions and the engines of the rockets. Its
   `ExplosionMetal` is not used, because its README is not sure where that one comes from
 
+The music in `web/public/music/` is by MintoDog, who gave it away in the same way (CC0).
+Only the loudness was changed:
+
+- [Heavy Boss Battle 2](https://opengameart.org/content/heavy-boss-battle-2) (`march.mp3`)
+- [Heavy Battle 1](https://opengameart.org/content/heavy-battle-1) (`charge.mp3`)
+- [Heavy Battle 2](https://opengameart.org/content/heavy-battle-2) (`storm.mp3`)
+- [Heavy Boss Battle 1](https://opengameart.org/content/heavy-boss-battle-1) (`siege.mp3`)
+
 The two fonts, [Orbitron](https://github.com/theleagueof/orbitron) and
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), are under the SIL
 Open Font License. Its text is beside them in `web/public/fonts/`.

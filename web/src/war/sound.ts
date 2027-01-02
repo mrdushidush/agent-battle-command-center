@@ -4,14 +4,21 @@ import { UNIT } from './theatre';
 /**
  * What one hears of the battle: guns, rockets and explosions, mixed from recordings of real ones
  * (see CREDITS.md), and the voices on the radio, see `voices.ts`. There are several of each, and
- * no two are played quite alike.
+ * no two are played quite alike. As long as somebody fights, a band plays as well.
  */
 const FILES = { shell: 4, round: 4, rocket: 3, gun: 3, hit: 4, tick: 3, dirt: 3, blast: 3 } as const;
 type Name = keyof typeof FILES;
 
+/** What the band can play. The march is always the first one. */
+export const TRACKS = ['march', 'charge', 'storm', 'siege'] as const;
+/** Seconds until it is there, and until it is gone */
+const FADES = [0.5, 1.6];
+/** So long after the last shot it stops, so that it plays on from one task to the next */
+const PLAYS_ON = 6;
+
 /** From 0 to 1, as on the sliders */
-export interface Volumes { all: number; weapons: number; voices: number }
-export const SILENCE: Volumes = { all: 0, weapons: 0, voices: 0 };
+export interface Volumes { all: number; weapons: number; voices: number; music: number }
+export const SILENCE: Volumes = { all: 0, weapons: 0, voices: 0, music: 0 };
 
 /** How loud each one is, how much deeper or higher than recorded, and the shortest time between two of them */
 interface Way { name: Name; loud: number; pitch: number; apart: number }
@@ -59,6 +66,13 @@ export class WarSound {
   private out: GainNode | null = null;
   private weapons: GainNode | null = null;
   private radio: GainNode | null = null;
+  private stand: GainNode | null = null;
+  /** The band reads its music while it plays: four songs at once would be 100 MB */
+  private player: HTMLAudioElement | null = null;
+  private track = 0;
+  private plays = false;
+  /** When somebody fought last, or wanted to hear how loud the music is */
+  private wanted = -99;
   private volumes = SILENCE;
   /** When each was last heard. Explosions count as one kind, however large they are */
   private readonly last = new Map<Way | Name, number>();
@@ -77,13 +91,14 @@ export class WarSound {
 
   private mix(duck = this.speaking !== null) {
     if (!this.context) return;
-    const { all, weapons, voices } = this.volumes;
+    const { all, weapons, voices, music } = this.volumes;
     const at = this.context.currentTime;
     // an ear hears steps, not numbers: half a slider is a quarter
     this.out!.gain.setTargetAtTime(all ** 2 * 1.25, at, 0.06);
     // whoever speaks is heard over the guns
     this.weapons!.gain.setTargetAtTime(weapons ** 2 * 1.4 * (duck ? 0.5 : 1), at, duck ? 0.06 : 0.3);
     this.radio!.gain.setTargetAtTime(voices ** 2 * 1.7, at, 0.06);
+    this.stand!.gain.setTargetAtTime(this.plays ? music ** 2 * 2.3 * (duck ? 0.45 : 1) : 0, at, duck && this.plays ? 0.08 : FADES[this.plays ? 0 : 1]);
   }
 
   /** A browser only lets a page make sound after the first click or key */
@@ -105,6 +120,7 @@ export class WarSound {
       this.out = gain(limit);
       this.weapons = gain(this.out);
       this.radio = gain(this.out);
+      this.stand = gain(this.out);
       this.mix();
       for (const [name, n] of Object.entries(FILES)) for (let i = 1; i <= n; i++) void this.load(`/sounds/${name}-${i}.mp3`);
     }
@@ -144,9 +160,51 @@ export class WarSound {
     if (event.kind === 'lost') for (let i = 0; i < 3; i++) this.tone(392, 0.09 * near, 'sawtooth', 0.35 + i * 0.42, 294);
   }
 
+  /** Tells the band whether there is a fight to play to. Has to be asked again and again: it also ends the music. */
+  band(fights: boolean) {
+    if (fights && this.volumes.music) this.wake();
+    const a = this.context;
+    if (!a || typeof Audio === 'undefined') return;
+    const now = a.currentTime;
+    if (fights) this.wanted = now;
+    const plays = this.volumes.all > 0 && this.volumes.music > 0 && now - this.wanted < PLAYS_ON;
+    if (plays && !this.player) {
+      this.player = new Audio();
+      a.createMediaElementSource(this.player).connect(this.stand!);
+      this.player.onended = () => this.next();
+      this.player.src = `/music/${TRACKS[this.track]}.mp3`;
+    }
+    if (plays !== this.plays) {
+      this.plays = plays;
+      this.mix();
+      // the next battle does not begin with the song that was just heard
+      if (!plays) this.rests = now + FADES[1] * 4;
+    }
+    if (!this.player) return;
+    if (plays && this.player.paused) void this.player.play().catch(() => {});
+    else if (!plays && !this.player.paused && (now > this.rests || !this.volumes.all)) {
+      this.player.pause();
+      if (this.player.currentTime > 40) this.next(false);
+    }
+  }
+  private rests = 0;
+
+  /** Silence at once, and the same song goes on later: nobody is at the page */
+  rest() {
+    this.player?.pause();
+  }
+
+  private next(on = true) {
+    this.track = (this.track + 1) % TRACKS.length;
+    this.player!.src = `/music/${TRACKS[this.track]}.mp3`;
+    if (on) void this.player!.play().catch(() => {});
+  }
+
   /** Lets somebody hear what a slider does */
   sampleOf(which: keyof Volumes) {
-    if (!this.wake()) return;
+    const a = this.wake();
+    if (!a) return;
+    if (which === 'music') return void (this.wanted = Math.max(this.wanted, a.currentTime - PLAYS_ON + 3.5));
     if (which === 'voices') void this.voice('/voices/tactical/acknowledged.mp3', () => {});
     else this.sample(FIRES[0], FIRES[0].loud, 1, 0);
   }
@@ -230,6 +288,8 @@ export class WarSound {
     this.files.clear();
     this.ready.clear();
     this.last.clear();
+    this.player?.pause();
+    Object.assign(this, { player: null, plays: false, wanted: -99 });
     this.speaking = null;
     this.playing = 0;
   }

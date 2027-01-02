@@ -52,8 +52,14 @@ export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; l
         warSound.hush();
       }),
     ];
+    // behind another window no picture is drawn and nobody fights, so the music rests as well
+    const hide = () => document.hidden && warSound.rest();
+    document.addEventListener('visibilitychange', hide);
+    const band = setInterval(() => document.hidden || warSound.band(battle.fights), 400);
     return () => {
       stops.forEach((stop) => stop());
+      clearInterval(band);
+      document.removeEventListener('visibilitychange', hide);
       battle.onEvent = null;
       warSound.close();
     };

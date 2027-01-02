@@ -5,7 +5,7 @@
 import { DEPTH, LAND_EDGE, type Vec3, clamp } from './land';
 import { type SquadKind, type WarAgent, type WarTask, isActive } from './board';
 import { type Aim, type Front, SHIELD, type Theatre, UNIT, assignTargets, fronts, makeTheatre } from './theatre';
-import { type Arms, CREWS, type Shot } from './units';
+import { type Arms, CREWS, SHOT, type Shot } from './units';
 import { STAY } from '../log/moment';
 import type { Deed, Step } from '../log/step';
 import { Convoy } from './convoy';
@@ -41,6 +41,8 @@ export interface Tank {
   doomed: boolean;
   /** When it was lost, until another one has come up from the camp. 0: it is there */
   down: number;
+  /** When that one leaves the camp */
+  due: number;
 }
 export interface Squad {
   id: string;
@@ -73,6 +75,12 @@ export interface Squad {
   assault: number;
   /** Until when it has to give way */
   back: number;
+  /** When the next wave leaves the camp, after all of them were lost */
+  wave: number;
+  /** Seconds until the fortress has luck with one of them */
+  luck: number;
+  /** What it was at work on before, and until when that counts: the log may tell how it ended a moment later */
+  was: { slot: number; at: number };
   /** It helps another squad from where it stands: with whose target, and with how many shots */
   aid: { slot: number; left: number };
   tanks: Tank[];
@@ -112,7 +120,7 @@ export type BattleEvent =
 export interface Blast { x: number; y: number; z: number; size: number; kind: 'fire' | 'dirt' | 'spark' | 'flak' | 'smoke' }
 /** What is left of a machine. hop: it is thrown into the air first */
 export interface Wreck { model: 'tank' | 'scout' | 'rockets' | 'heli' | 'truck' | 'truck2'; x: number; y: number; z: number; turn: number; part: number; chance: number; size: number; at: number; hop: number }
-const WRECKS = 9;
+const WRECKS = 14;
 /** Seconds until another machine comes up for one that was lost */
 const SPARE = 7;
 /** How fast a machine changes its place in the squad, and how fast a new one comes up */
@@ -120,9 +128,27 @@ const CREEP = 0.052;
 const HURRY = 0.2;
 /** How long the squad gives way when something has failed, and how far */
 const GIVES_WAY = 3.4;
+/** So long after that the next wave leaves the camp, and the repairs begin */
+const NEXT_WAVE = 4.2;
+const REPAIRS = 1.9;
 /** So many seconds after QA's rockets joined in they come again, while the tests still run */
 const SALVO_AGAIN = 9;
 const WAY = 3.4 * UNIT;
+/** So often a machine looks for a free place, each time a little further away, before it takes one among the wrecks */
+const TRIES = 16;
+
+/** How far the crew has come with one task */
+interface Attack {
+  /** 1 when the scouts are through, 2 when the code is written */
+  stage: number;
+  /** Steps of the crew since the fortress was whole. With each of them more of its guns fall. */
+  steps: number;
+  /** A check has failed while this part of the crew was at work, and only the next part gets any further */
+  held: string | null;
+  /** How far the task was by then, and the code that did not help */
+  base: number;
+  spent: Script | null;
+}
 
 interface Place { taken: number; lost: number; hit: number; toTaken: number; toLost: number }
 const untouched = (): Place => ({ taken: 0, lost: 0, hit: 0, toTaken: 0, toLost: 0 });
@@ -177,8 +203,16 @@ export class Battle {
   of: Int16Array = new Int16Array(0);
   beaten = new Float32Array(0);
   private fronts = new Map<number, Front>();
-  /** How far each task has come: 1 when the scouts are through, 2 when the code is written. It never goes back. */
-  private readonly reached = new Map<string, number>();
+  /** When the shot arrives that finishes a gun, and when its repair begins. 0: neither */
+  private marked = new Float32Array(0);
+  private mends = new Float32Array(0);
+  /** One for each task. Only a check that fails throws it back. */
+  private readonly attacks = new Map<string, Attack>();
+  /** Who will be hit in a moment, one after the other */
+  private doom: { at: number; tank: Tank; slot: number }[] = [];
+  /** How hot the battle is, 0 to 1: it gets quiet, and then it breaks loose again. Scenery, for both sides. */
+  heat = 0.7;
+  private mood = { to: 0.7, until: 0 };
   /** Explosions since the renderer last looked */
   blasts: Blast[] = [];
   wrecks: Wreck[] = [];
@@ -249,9 +283,11 @@ export class Battle {
   private build() {
     this.places = this.spots.map(untouched);
     this.beaten = new Float32Array(this.theatre.pieces.length);
+    this.marked = new Float32Array(this.theatre.pieces.length);
+    this.mends = new Float32Array(this.theatre.pieces.length);
     this.defence.enter(this.theatre);
     this.convoy.enter(this.theatre);
-    this.reached.clear();
+    this.attacks.clear();
     this.claimed = '';
     this.given = new Map();
     this.share([]);
@@ -274,18 +310,18 @@ export class Battle {
     this.tasks = new Map();
     this.scripts.clear();
     this.shields.clear();
-    Object.assign(this, { rays: [], waves: [], coming: [], blasts: [], wrecks: [], started: false });
+    Object.assign(this, { rays: [], waves: [], coming: [], blasts: [], wrecks: [], doom: [], started: false });
     Object.assign(this.drone, { k: 0, until: 0, slot: -1 });
     this.defence.cut();
     this.convoy.cut();
-    this.reached.clear();
-    this.beaten.fill(0);
+    this.attacks.clear();
+    for (const all of [this.beaten, this.marked, this.mends]) all.fill(0);
     this.cuts++;
     this.shots.length = 0;
     Object.assign(this.light, { alarm: 0, hit: 0 });
     this.ripple = { slot: -1, t: 9 };
     for (const squad of this.squads.values()) {
-      Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99, burst: 0, formed: false, step: 0, since: 0, assault: 0, back: 0, aid: { slot: -1, left: 0 } });
+      Object.assign(squad, { slot: -1, s: squad.home, to: squad.home, v: 0, idle: 99, burst: 0, formed: false, step: 0, since: 0, assault: 0, back: 0, wave: 0, was: { slot: -1, at: 0 }, aid: { slot: -1, left: 0 } });
       this.line(squad, true);
     }
   }
@@ -309,8 +345,12 @@ export class Battle {
       const slot = slots.get(t.id);
       if (slot === undefined) continue;
       next.set(slot, t);
-      const stage = t.phase === 'taken' ? 2 : (STAGE[t.agentId ?? ''] ?? 0);
-      if (stage > (this.reached.get(t.id) ?? 0)) this.reached.set(t.id, stage);
+      const attack = this.attackOf(t.id);
+      if (t.agentId && t.agentId !== attack.held) attack.held = null;
+      attack.base = Math.min(attack.base, t.progress);
+      // a page that is opened in the middle of it only knows about how far it is
+      if (!this.started) attack.steps = Math.round(t.progress * 14);
+      attack.stage = Math.max(attack.stage, t.phase === 'taken' ? 2 : attack.held ? 0 : (STAGE[t.agentId ?? ''] ?? 0));
     }
     let rebuilt = next.size !== this.tasks.size;
     for (const [slot, t] of next) {
@@ -344,6 +384,12 @@ export class Battle {
     this.started = true;
   }
 
+  private attackOf(task: string): Attack {
+    let attack = this.attacks.get(task);
+    if (!attack) this.attacks.set(task, (attack = { stage: 0, steps: 0, held: null, base: 0, spent: null }));
+    return attack;
+  }
+
   /** Whether the crew has got past this piece */
   private wrecked(piece: number) {
     const slot = this.of[piece];
@@ -351,8 +397,17 @@ export class Battle {
     if (!task) return false;
     if (task.phase === 'taken') return this.theatre.pieces[piece].armed || this.theatre.pieces[piece].kind === 'gate';
     const front = this.fronts.get(slot);
-    const stage = this.reached.get(task.id) ?? 0;
-    return !!front && ((stage >= 1 && front.first.includes(piece)) || (stage >= 2 && front.second.includes(piece)));
+    if (!front) return false;
+    const { stage, steps } = this.attackOf(task.id);
+    if (stage >= 2) return front.line.includes(piece) || front.second.includes(piece);
+    // what is under attack right now stands until the crew is through
+    const under = this.theatre.spots[this.theatre.pieces[piece].spot];
+    if (under && (under === front.wall || (!stage && under === front.guns))) return false;
+    // one after the other, from the outside to the inside, and never all of them before the wall is down
+    const all = front.line.length;
+    const fallen = Math.min((stage ? front.first : 0) + Math.floor(steps * Math.max(0.5, all / 32)), Math.max(front.first, Math.floor(all * 0.6)));
+    const i = front.line.indexOf(piece);
+    return i >= 0 && i < fallen;
   }
 
   /** The gate lies in ruins */
@@ -376,8 +431,9 @@ export class Battle {
     if (q.slot < 0) return q.aid.left > 0 && this.tasks.has(q.aid.slot) ? this.under(q.aid.slot) : null;
     const front = this.fronts.get(q.slot);
     if (!front) return null;
-    if (q.kind === 'scout') return (this.reached.get(this.tasks.get(q.slot)?.id ?? '') ?? 0) < 1 ? front.guns : front.wall;
-    return q.kind === 'coder' && (this.reached.get(this.tasks.get(q.slot)?.id ?? '') ?? 0) < 2 ? front.wall : front.target;
+    const stage = this.attacks.get(this.tasks.get(q.slot)?.id ?? '')?.stage ?? 0;
+    if (q.kind === 'scout') return stage < 1 ? front.guns : front.wall;
+    return q.kind === 'coder' && stage < 2 ? front.wall : front.target;
   }
 
   /** What is under attack there right now, or the target itself */
@@ -398,7 +454,7 @@ export class Battle {
       let squad = this.squads.get(agent.id);
       if (!squad) {
         const camp = this.theatre.camps[i % this.theatre.camps.length];
-        squad = { id: agent.id, kind: agent.kind, s: camp.s, to: camp.s, v: 0, home: camp.s, side: camp.side, slot: -1, idle: 99, wait: 0, burst: 0, gun: 0, air: 0, round: 0, deed: 'look', step: 0, formed: false, shift: 2, since: 0, assault: 0, back: 0, aid: { slot: -1, left: 0 }, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0, ahead: 0, side: 0, toAhead: 0, toSide: 0, v: 0, lean: 0, spin: 0, doomed: false, down: 0 })) };
+        squad = { id: agent.id, kind: agent.kind, s: camp.s, to: camp.s, v: 0, home: camp.s, side: camp.side, slot: -1, idle: 99, wait: 0, burst: 0, gun: 0, air: 0, round: 0, deed: 'look', step: 0, formed: false, shift: 2, since: 0, assault: 0, back: 0, wave: 0, luck: 9, was: { slot: -1, at: 0 }, aid: { slot: -1, left: 0 }, tanks: Array.from({ length: CREWS[agent.kind].count }, () => ({ x: 0, y: 0, z: 0, heading: 0, aim: 0, kick: 0, ahead: 0, side: 0, toAhead: 0, toSide: 0, v: 0, lean: 0, spin: 0, doomed: false, down: 0, due: 0 })) };
         this.squads.set(agent.id, squad);
         this.line(squad, true);
         this.drive(squad, 9);
@@ -413,8 +469,9 @@ export class Battle {
       // whoever hands a task on makes room at once, and does not stay to watch
       const next = this.tasks.get(squad.slot);
       squad.idle = slot < 0 && next && isActive(next) ? 99 : 0;
+      squad.was = { slot: squad.slot, at: this.clock };
       squad.slot = slot;
-      Object.assign(squad, { formed: false, deed: 'look', assault: 0, back: 0, aid: { slot: -1, left: 0 } });
+      Object.assign(squad, { formed: false, deed: 'look', assault: 0, back: 0, luck: between(5, 12), aid: { slot: -1, left: 0 } });
       this.line(squad);
       if (slot >= 0) {
         squad.to = this.aimOf(squad)?.s ?? squad.home;
@@ -439,7 +496,8 @@ export class Battle {
       const squad = [...this.squads.values()].find((q) => q.slot === slot);
       if (squad) {
         squad.to = Math.max(squad.home, squad.s - 0.2); // the squad falls back
-        this.lose(squad, 2);
+        const standing = squad.tanks.filter((t) => !t.down && !t.doomed).sort((a, b) => b.ahead - a.ahead);
+        this.condemn(standing.slice(0, 2), slot);
       }
     }
     const script = this.scriptOf(slot);
@@ -453,6 +511,7 @@ export class Battle {
     const clean = text.replace(/\t/g, '  ').replace(/\r/g, '');
     // long files go faster, so that the screen never falls far behind the agent
     this.scripts.set(taskId, { file, text: clean, fired: 0, rate: clamp(clean.length / 9, 24, 420) });
+    this.stir();
     // also a few letters are worth a shot
     for (const q of this.squads.values()) if (this.tasks.get(q.slot)?.id === taskId) q.wait = Math.min(q.wait, 0.05);
   }
@@ -609,10 +668,17 @@ export class Battle {
   step(dt: number) {
     this.clock += dt;
     this.direct(dt);
+    this.cool(dt);
     for (const squad of this.squads.values()) {
       this.drive(squad, dt);
       this.fire(squad, dt);
+      this.fortune(squad, dt);
     }
+    this.doom = this.doom.filter(({ at, tank, slot }) => {
+      if (at > this.clock) return true;
+      if (!tank.down && !tank.doomed) this.defence.strike(this, tank, slot);
+      return false;
+    });
     this.scout(dt);
     this.defence.step(this, dt);
     this.convoy.step(this, dt);
@@ -622,15 +688,7 @@ export class Battle {
 
     this.since += dt;
     this.moveCamera(dt);
-    this.theatre.pieces.forEach((p, i) => {
-      if (this.beaten[i] >= 1 || !this.wrecked(i)) return;
-      // one after the other, and each with a blast
-      if (this.beaten[i] === 0) {
-        if (Math.random() > dt * 5) return;
-        this.explode({ x: p.x, y: p.y, z: p.z + 0.5 * p.size, size: p.size * between(0.75, 1.15), kind: 'fire' });
-      }
-      this.beaten[i] = Math.min(1, this.beaten[i] + dt * 2.2);
-    });
+    this.ruins(dt);
     if (this.blasts.length > 64) this.blasts.length = 0; // nobody is drawing them
 
     this.places.forEach((p, i) => {
@@ -684,20 +742,28 @@ export class Battle {
 
   /** Sends one of them to a place, or as near to it as it can stand */
   private send(q: Squad, tank: Tank, j: number, [ahead, side]: readonly [number, number]) {
-    for (const k of [1, 0.66, 0.4]) {
-      const [a, s] = [ahead * UNIT, side * k * UNIT];
+    const wrecked = (x: number, y: number) => this.wrecks.some((w) => Math.hypot(w.x - x, w.y - y) < 2 * UNIT);
+    for (let i = 0; i < TRIES + 3; i++) {
+      const clear = i < TRIES;
+      const [k, off] = clear ? [1, i * 0.45] : [[1, 0.66, 0.4][i - TRIES], 0];
+      const [a, s] = [(ahead + between(-1, 0.3) * off) * UNIT, (side * k + between(-1, 1) * off) * UNIT];
       const there = this.lane(q, q.to + a, s);
       const half = this.lane(q, q.to + (a + tank.ahead) / 2, (s + tank.side) / 2);
-      if (!isFree(this.theatre, ...there) || !isFree(this.theatre, ...half)) continue;
+      if (!isFree(this.theatre, ...there) || !isFree(this.theatre, ...half) || (clear && wrecked(...there))) continue;
       Object.assign(tank, { toAhead: a, toSide: s });
       return;
     }
-    const [a, s] = column(j);
+    // the road is always free, and further back there are fewer wrecks on it
+    let [a, s] = column(j);
+    for (let i = 0; i < 6 && wrecked(...this.lane(q, q.to + a * UNIT, s * UNIT)); i++) a -= 1.5;
     Object.assign(tank, { toAhead: a * UNIT, toSide: s * UNIT });
   }
 
   /** The crew has begun or finished a step of its work */
   act(taskId: string, { deed, over, ok }: Step) {
+    if (over) this.attackOf(taskId).steps++;
+    if (deed === 'check') return void this.repel(taskId);
+    if (deed === 'test' && !over) this.stir();
     for (const q of this.squads.values()) {
       if (this.tasks.get(q.slot)?.id !== taskId || CREWS[q.kind].air) continue;
       q.deed = deed;
@@ -706,11 +772,12 @@ export class Battle {
         if (!over || this.clock > q.assault) q.since = this.clock;
         // as long as the tests run, and long enough to be seen
         q.assault = over ? (ok === false ? 0 : q.since + 1.8) : Infinity;
+        if (!over) q.wait = Math.min(q.wait, 0.3);
         if (!over || ok !== false) this.help(q.slot);
       } else if (q.assault === Infinity) q.assault = 0; // the log never said how they ended
       if (q.formed) this.form(q);
-      if (deed === 'test' && over && ok === false) this.setBack(q);
     }
+    if (deed === 'test' && over && ok === false) this.repel(taskId);
   }
 
   /** Tests are a check, and checks are what QA is there for: its rockets join in from the camp */
@@ -718,23 +785,56 @@ export class Battle {
     for (const q of this.squads.values()) if (q.kind === 'qa' && q.slot < 0 && !q.aid.left && Math.abs(q.s - q.home) < CLOSE) Object.assign(q, { aid: { slot, left: CREWS.qa.arms.burst }, wait: 0.15, burst: 0 });
   }
 
-  /** The tests have failed: the fortress strikes back, one machine is lost, and the others give way for a moment */
-  private setBack(q: Squad) {
+  /**
+   * A check has failed: the fortress shoots everything to pieces that stands in front of it. While
+   * the next wave comes up from the camp, everything that the crew has broken there is repaired.
+   */
+  private repel(taskId: string) {
+    const slot = [...this.tasks].find(([, t]) => t.id === taskId)?.[0];
+    if (slot === undefined) return;
     this.light.alarm = Math.max(this.light.alarm, 0.6);
-    this.defence.wrath = this.clock + 4.5;
-    q.back = this.clock + GIVES_WAY;
-    for (const tank of q.tanks) {
-      if (tank.down) continue;
-      const a = tank.heading + tank.aim + between(-0.5, 0.5);
-      this.blasts.push({ x: tank.x + Math.cos(a) * 2 * UNIT, y: tank.y + Math.sin(a) * 2 * UNIT, z: tank.z + 0.2 * UNIT, size: 0.8 * UNIT, kind: 'smoke' });
+    this.defence.wrath = this.clock + 5;
+    this.stir();
+    for (const q of this.squads.values()) {
+      const here = q.slot === slot || (q.slot < 0 && q.was.slot === slot && this.clock - q.was.at < 1.5);
+      if (!here || CREWS[q.kind].air) continue;
+      q.back = this.clock + GIVES_WAY;
+      q.wave = this.clock + NEXT_WAVE;
+      const standing = q.tanks.filter((t) => !t.down && !t.doomed).sort((a, b) => b.ahead - a.ahead);
+      for (const tank of standing) {
+        const a = tank.heading + tank.aim + between(-0.5, 0.5);
+        this.blasts.push({ x: tank.x + Math.cos(a) * 2 * UNIT, y: tank.y + Math.sin(a) * 2 * UNIT, z: tank.z + 0.2 * UNIT, size: 0.8 * UNIT, kind: 'smoke' });
+      }
+      // whoever was lost just before that comes up together with the others
+      for (const tank of q.tanks) if (tank.down) tank.due = Math.max(tank.due, q.wave);
+      this.condemn(standing, slot);
     }
-    this.lose(q, 1);
+    const task = this.tasks.get(slot)!;
+    Object.assign(this.attackOf(taskId), { stage: 0, steps: 0, held: task.agentId, base: task.progress, spent: this.scripts.get(taskId) ?? null });
+    this.theatre.pieces.forEach((p, i) => {
+      if (this.of[i] !== slot) return;
+      this.marked[i] = 0;
+      if (this.beaten[i] > 0) this.mends[i] = this.clock + REPAIRS + p.chance * 2.4;
+    });
   }
 
-  /** So many of them are hit, but never the last two */
-  private lose(q: Squad, many: number) {
-    const standing = q.tanks.filter((t) => !t.down && !t.doomed).sort((a, b) => b.ahead - a.ahead);
-    for (const tank of standing.slice(0, clamp(standing.length - 2, 0, many))) this.defence.strike(this, tank);
+  /** These will be hit, one after the other */
+  private condemn(tanks: readonly Tank[], slot: number) {
+    tanks.forEach((tank, j) => this.doom.push({ at: this.clock + 0.1 + j * 0.3 + Math.random() * 0.15, tank, slot }));
+  }
+
+  /** Now and then the fortress has luck, although nothing has failed. Three of them always go on. */
+  private fortune(q: Squad, dt: number) {
+    const task = this.tasks.get(q.slot);
+    if (q.kind !== 'coder' || !q.formed || !task || !isActive(task) || task.phase === 'help' || this.clock < q.wave) return;
+    q.luck -= dt * (0.4 + this.heat);
+    if (q.luck > 0) return;
+    q.luck = between(11, 24);
+    const standing = q.tanks.filter((t) => !t.down && !t.doomed);
+    const many = Math.min(standing.length - 3, Math.random() < 0.35 ? 2 : 1);
+    if (many <= 0) return;
+    const first = Math.floor(Math.random() * standing.length);
+    this.condemn(Array.from({ length: many }, (_, k) => standing[(first + k) % standing.length]), q.slot);
   }
 
   /** A machine is hit. What is left of it stays there, and after a while another one comes up. */
@@ -743,9 +843,86 @@ export class Battle {
     tank.doomed = false;
     if (!q || tank.down) return;
     tank.down = this.clock;
+    tank.due = this.clock < q.wave ? q.wave : this.clock + SPARE;
     const { model, size } = CREWS[q.kind];
     this.explode({ x: tank.x, y: tank.y, z: tank.z + 0.4 * UNIT, size: 1.25 * UNIT, kind: 'fire' });
     this.wreck({ model: model as Wreck['model'], x: tank.x, y: tank.y, z: tank.z, turn: tank.heading, part: tank.aim + between(-0.9, 0.9), chance: Math.random(), size, at: this.clock, hop: 0.35 });
+  }
+
+  // ---------- how hot it is
+  /** Something has happened: from a moment to the next everybody fires */
+  private stir() {
+    this.mood = { to: 1, until: this.clock + between(4, 7) };
+  }
+
+  private cool(dt: number) {
+    if (this.clock > this.mood.until) {
+      const { to } = this.mood;
+      // after a storm it gets quiet, and out of the quiet it breaks loose
+      const all = to > 0.8 ? [0.04, 0.04, 0.45] : to < 0.3 ? [0.7, 1, 1] : [0.04, 0.7, 1];
+      const next = all[Math.floor(Math.random() * all.length)];
+      this.mood = { to: next, until: this.clock + (next < 0.3 ? between(3, 5.5) : between(3.5, 8)) };
+    }
+    const checks = [...this.squads.values()].some((q) => q.slot >= 0 && (q.kind === 'qa' || this.clock < q.assault));
+    this.heat = follow(this.heat, checks || this.clock < this.defence.wrath ? Math.max(0.8, this.mood.to) : this.mood.to, 1.8, dt);
+  }
+
+  /** How fast the guns are loaded again */
+  get tempo() {
+    return 0.1 + 1.4 * this.heat;
+  }
+
+  /** Whether anybody fights at all. While a person is asked nobody does. */
+  get fights() {
+    return [...this.tasks.values()].some((t) => isActive(t) && t.phase !== 'help');
+  }
+
+  /** The machine of the crew that stands nearest to this place */
+  marksman(x: number, y: number): { tank: Tank; far: number; shot: Shot; colour: number } | null {
+    let best: ReturnType<Battle['marksman']> = null;
+    for (const q of this.squads.values()) {
+      if (q.slot < 0 || q.air > 0.3) continue;
+      for (const tank of q.tanks) {
+        const far = Math.hypot(tank.x - x, tank.y - y);
+        if (!tank.down && far < (best?.far ?? 0.6)) best = { tank, far, shot: CREWS[q.kind].arms.shot, colour: SHOT_COLOURS[q.kind] };
+      }
+    }
+    return best;
+  }
+
+  /** One well aimed shot. Whoever asks for it knows what happens where it arrives. */
+  snipe({ tank, shot, colour }: { tank: Tank; shot: Shot; colour: number }, to: Vec3, flight: number) {
+    const a = Math.atan2(to[1] - tank.y, to[0] - tank.x);
+    tank.kick = 1;
+    this.launch([tank.x + Math.cos(a) * 1.5 * UNIT, tank.y + Math.sin(a) * 1.5 * UNIT, tank.z + 0.55 * UNIT], to, flight, shot, shot === SHOT.rocket ? 0.04 : 0.012, colour);
+  }
+
+  /** What falls, and what is repaired */
+  private ruins(dt: number) {
+    this.theatre.pieces.forEach((p, i) => {
+      if (this.mends[i]) {
+        if (this.clock < this.mends[i]) return;
+        if (Math.random() < dt * 7) this.blasts.push({ x: p.x + between(-0.9, 0.9) * p.size, y: p.y + between(-0.9, 0.9) * p.size, z: p.z + between(0.3, 1.4) * p.size, size: 0.24 * UNIT, kind: 'spark' });
+        this.beaten[i] = Math.max(0, this.beaten[i] - dt * 0.55);
+        if (!this.beaten[i]) this.mends[i] = 0;
+        return;
+      }
+      if (this.beaten[i] >= 1 || !this.wrecked(i)) return;
+      if (this.beaten[i] === 0) {
+        // one after the other, and somebody has to hit it first
+        if (!this.marked[i]) {
+          if (Math.random() > dt * 4) return;
+          const by = this.marksman(p.x, p.y);
+          const flight = by ? 0.2 + by.far * 1.5 : 0.05;
+          if (by) this.snipe(by, [p.x, p.y, p.z + 0.5 * p.size], flight);
+          this.marked[i] = this.clock + flight;
+        }
+        if (this.clock < this.marked[i]) return;
+        this.marked[i] = 0;
+        this.explode({ x: p.x, y: p.y, z: p.z + 0.5 * p.size, size: p.size * between(0.75, 1.15), kind: 'fire' });
+      }
+      this.beaten[i] = Math.min(1, this.beaten[i] + dt * 2.2);
+    });
   }
 
   explode(blast: Blast) {
@@ -794,8 +971,10 @@ export class Battle {
     q.tanks.forEach((tank, j) => {
       if (tank.down) {
         // another one comes up from the camp
-        if (this.clock - tank.down < SPARE) return;
-        Object.assign(tank, { down: 0, ahead: Math.min(tank.ahead, q.home - q.s), side: 0, v: 0, lean: 0, spin: 0 });
+        if (this.clock < tank.due) return;
+        const [ahead, side] = column(j);
+        Object.assign(tank, { down: 0, ahead: Math.min(tank.ahead, q.home - q.s + ahead * UNIT), side: side * UNIT, v: 0, lean: 0, spin: 0 });
+        if (q.formed) this.send(q, tank, j, stand(q.deed, q.step + q.gun, j, q.tanks.length));
       }
       const late = tank.toAhead - gives - tank.ahead;
       const far = Math.hypot(late, tank.toSide - tank.side);
@@ -883,7 +1062,7 @@ export class Battle {
     // code that is written is a volley, and more code is a longer one
     if (writes) return { burst: 3 + Math.round(2 * writes), gap: 0.13, rest: slow + (0.5 - slow) * writes };
     // while it thinks: one that finds the range, then two
-    return { burst: 1 + (q.gun % 2), gap: 0.28, rest: slow * 1.3 };
+    return { burst: 1 + (q.gun % 2) + Math.round(this.heat), gap: between(0.16, 0.34), rest: slow * 1.3 };
   }
 
   private fire(q: Squad, dt: number) {
@@ -909,14 +1088,16 @@ export class Battle {
     if (writes) script.fired = Math.min(script.text.length, script.fired + script.rate * dt);
     // code that is written, a model that is still thinking, work that is being checked: how it ends nobody knows yet
     if (!writes && task.phase !== 'fighting' && task.phase !== 'testing') return;
-    for (q.wait -= dt; q.wait <= 0; ) {
+    // a pause that began in the quiet is over sooner when it breaks loose
+    for (q.wait -= dt * (q.burst > 0 ? 1 : this.tempo); q.wait <= 0; ) {
       const { burst, gap, rest } = this.style(q, writes ? script.rate / 420 : 0);
       if (q.burst <= 0) {
         q.burst = burst;
         q.gun++;
       }
       this.shoot(q, q.slot);
-      q.wait += --q.burst > 0 ? gap : rest * between(0.75, 1.25);
+      // never twice the same pause: often a short one, and now and then a long one
+      q.wait += --q.burst > 0 ? gap : rest * (0.4 - 0.75 * Math.log(1 - 0.9 * Math.random()));
     }
   }
 
@@ -972,9 +1153,11 @@ export class Battle {
       if (isActive(t)) {
         if (!s) this.shields.set(slot, (s = { k: 0, to: 1, bad: 0, burst: 0, hits: [], over: this.under(slot) }));
         const script = this.scripts.get(t.id);
-        const written = script ? script.fired / Math.max(1, script.text.length) : 0;
+        const { base, spent } = this.attackOf(t.id);
+        const written = script && script !== spent ? script.fired / Math.max(1, script.text.length) : 0;
+        const done = Math.max(0, t.progress - base) / (1 - base || 1);
         const over = this.under(slot);
-        if (s.over === over) Object.assign(s, { to: 1 - 0.62 * Math.max(t.progress, written * 0.8), bad: 0, burst: 0 });
+        if (s.over === over) Object.assign(s, { to: 1 - 0.62 * Math.max(done, written * 0.8), bad: 0, burst: 0 });
         else if (s.k > 0.05) Object.assign(s, { to: 0, burst: 1 }); // this one is broken: the next one goes up over what comes next
         else Object.assign(s, { over, k: 0, hits: [] });
       }

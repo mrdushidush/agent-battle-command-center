@@ -1,8 +1,8 @@
 /**
  * The other side: the guns of the fortress. While somebody is at work on a target, those that
  * still stand turn to the attackers and fire back, and miss by a little: that is scenery, like the
- * shots of the crew. One that hits is no scenery. It is only fired when the log says that
- * something went wrong, see `strike`.
+ * shots of the crew, and so is one that gets a single tank now and then. Only when the log says that
+ * a check has failed do they get all of them, see `strike` and `Battle.repel`.
  */
 import { isActive } from './board';
 import { type Battle, SHOT_COLOURS, type Tank } from './battle';
@@ -39,8 +39,8 @@ const GUNS: Partial<Record<string, Gun>> = {
 const FLIGHT = [0.5, 0.3, 1.1];
 /** As far as they see and shoot, in the land's measure */
 const SIGHT = 0.42;
-/** More shots than this at a time, and nobody can follow the battle any more */
-const IN_THE_AIR = 7;
+/** More shots than this at a time, and nobody can follow the battle any more: in the quiet, and in a storm */
+const IN_THE_AIR = [1, 9];
 const IN_WRATH = 16;
 
 interface Incoming {
@@ -96,7 +96,7 @@ export class Defence {
     });
     const seen = fights.flatMap((q) => q.tanks.filter((t) => !t.down));
     const angry = b.clock < this.wrath;
-    const most = angry ? IN_WRATH : IN_THE_AIR;
+    const most = angry ? IN_WRATH : IN_THE_AIR[0] + (IN_THE_AIR[1] - IN_THE_AIR[0]) * b.heat;
     let guarded = false;
     b.theatre.pieces.forEach((p, i) => {
       if (!p.armed) return;
@@ -110,7 +110,7 @@ export class Defence {
       const gun = GUNS[p.kind];
       if (!gun || !target) return;
       guarded = true;
-      this.waits[i] -= dt * (angry ? 2.3 : 1);
+      this.waits[i] -= dt * (angry ? 2.3 : b.tempo);
       if (this.waits[i] > 0) return;
       if (!this.left[i]) {
         // a gun that is not there yet, or too much in the air already: a moment later
@@ -125,14 +125,14 @@ export class Defence {
       this.shoot(b, this.muzzle(p, i, gun), gun, up ? null : target, false);
       if (--this.left[i]) this.waits[i] = gun.gap;
       else {
-        this.waits[i] = between(...gun.rest);
+        this.waits[i] = between(...gun.rest) * between(0.6, 1.4);
         this.whom[i]++;
       }
     });
     if (guarded || !seen.length) return;
     // nobody around it is left: then whoever sits in the target itself fires
     const own = this.garrison;
-    own.wait -= dt * (angry ? 2 : 1);
+    own.wait -= dt * (angry ? 2 : b.tempo);
     if (own.wait > 0) return;
     const q = fights.find((f) => b.shields.get(f.slot)?.to);
     const standing = q?.tanks.filter((t) => !t.down) ?? [];
@@ -179,20 +179,18 @@ export class Defence {
     this.incoming.push({ at: b.clock + flight, x: to[0], y: to[1], z: to[2], shot, on, kills: kills ? at : null });
   }
 
-  /** The log reports a failure: the nearest gun hits this machine */
-  strike(b: Battle, tank: Tank) {
+  /** The nearest gun hits this machine. Without one it comes out of the target itself. */
+  strike(b: Battle, tank: Tank, slot: number) {
     const order = b.theatre.pieces
       .map((p, i) => ({ p, i, far: Math.hypot(p.x - tank.x, p.y - tank.y) * (p.kind === 'cannon' ? 0.5 : 1) }))
       .filter(({ p, i, far }) => p.armed && !GUNS[p.kind]?.fixed && GUNS[p.kind] && b.beaten[i] < 0.1 && far < SIGHT)
       .sort((x, y) => x.far - y.far)[0];
-    const slot = [...b.squads.values()].find((q) => q.tanks.includes(tank))?.slot ?? -1;
     let from: Vec3;
     if (order) {
       const { p, i } = order;
       this.aims[i] = wrap(Math.atan2(tank.y - p.y, tank.x - p.x) - p.turn);
       from = this.muzzle(p, i, GUNS[p.kind]!);
-    } else if (slot >= 0) from = this.roof(b, slot, tank);
-    else return;
+    } else from = this.roof(b, slot, tank);
     tank.doomed = true;
     this.shoot(b, from, { shot: SHOT.shell, bow: 0.008 }, tank, true);
   }

@@ -2,10 +2,8 @@
  * The trucks of the fortress on their rounds. The one outside is the first thing that the attackers
  * shoot at, and those inside go up as soon as the gate has fallen. Scenery: they say nothing about a task.
  */
-import type { Battle, Tank } from './battle';
+import type { Battle } from './battle';
 import { type Theatre, UNIT } from './theatre';
-import { SHOT } from './units';
-import { SHOT_COLOURS } from './battle';
 
 export interface Truck {
   model: 'truck' | 'truck2';
@@ -109,22 +107,12 @@ export class Convoy {
 
   /** The nearest machine of the crew fires at it. Without one the fire of the gate reaches it. Answers how long that takes. */
   private aimAt(b: Battle, t: Truck): number {
-    let [best, near]: [Tank | null, number] = [null, 0.6];
-    for (const q of b.squads.values()) {
-      if (q.slot < 0 || q.air > 0.3) continue;
-      for (const tank of q.tanks) {
-        const far = Math.hypot(tank.x - t.x, tank.y - t.y);
-        if (!tank.down && far < near) [best, near] = [tank, far];
-      }
-    }
+    const best = b.marksman(t.x, t.y);
     if (!best) return 0.05;
-    const flight = 0.18 + near * 1.4;
-    const a = Math.atan2(t.y - best.y, t.x - best.x);
+    const flight = 0.18 + best.far * 1.4;
     // the brakes take it a little further
-    const on = t.v / 6;
-    const to = [t.x + Math.cos(t.heading) * on * UNIT, t.y + Math.sin(t.heading) * on * UNIT] as const;
-    best.kick = 1;
-    b.launch([best.x + Math.cos(a) * 1.5 * UNIT, best.y + Math.sin(a) * 1.5 * UNIT, best.z + 0.55 * UNIT], [to[0], to[1], t.z + 0.4 * UNIT], flight, SHOT.shell, 0.012, SHOT_COLOURS.coder);
+    const on = (t.v / 6) * UNIT;
+    b.snipe(best, [t.x + Math.cos(t.heading) * on, t.y + Math.sin(t.heading) * on, t.z + 0.4 * UNIT], flight);
     return flight;
   }
 }

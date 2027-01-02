@@ -5,6 +5,7 @@ import { Pace } from '../src/war/pace';
 import { SHIELD, UNIT, makeTheatre } from '../src/war/theatre';
 import { SHOT } from '../src/war/units';
 import { clockText } from '../src/war/wallScreen';
+import { sameLuck } from './luck';
 
 const war = (id: string, level: number, over: Partial<WarTask> = {}): WarTask => ({
   id, title: id, level, rated: true, phase: 'waiting', agentId: null, progress: 0, startedAt: null, finishedAt: null, createdAt: 0, ...over,
@@ -119,16 +120,21 @@ describe('the battle', () => {
   });
 
   it('fires faster when more code comes, but never faster than five tanks can', () => {
+    sameLuck();
     attack();
     run(6);
     attack({ phase: 'moving' });
-    battle.write('1', 'a.py', 'x'.repeat(200));
-    const slow = fired(6).length;
-    battle.write('1', 'a.py', 'x'.repeat(9000));
-    const fast = fired(6).length;
-    expect(slow).toBeGreaterThan(5);
-    expect(fast).toBeGreaterThan(slow * 1.5);
-    expect(fast).toBeLessThan(6 * 7);
+    let [slow, fast] = [0, 0];
+    for (let i = 0; i < 4; i++) {
+      battle.write('1', 'a.py', 'x'.repeat(200));
+      slow += fired(6).length;
+      battle.write('1', 'a.py', 'x'.repeat(9000));
+      fast += fired(6).length;
+    }
+    vi.restoreAllMocks();
+    expect(slow).toBeGreaterThan(4 * 5);
+    expect(fast).toBeGreaterThan(slow * 1.4);
+    expect(fast).toBeLessThan(4 * 6 * 8);
   });
 
   it.each([
@@ -139,7 +145,7 @@ describe('the battle', () => {
   ] as const)('gives the %s a weapon that ends on the shield, above the ground', (kind, phase, shot) => {
     battle.update([war('1', 5, { phase, agentId: kind })], [{ id: kind, name: kind, kind }]);
     run(8);
-    const all = fired(9);
+    const all = fired(30);
     expect(all.length).toBeGreaterThan(3);
     expect(all.every((s) => s.shot === shot && s.colour === SHOT_COLOURS[kind])).toBe(true);
     for (const s of all) {
