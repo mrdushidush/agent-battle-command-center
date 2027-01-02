@@ -501,22 +501,39 @@ pub(crate) fn result(invocation: &Invocation, task: i64) -> Result<serde_json::V
     }))
 }
 
-/// Whether there is anything to check before this task is closed: not when all that
-/// was done for it has changed nothing.
+/// From where the checks have to look at this task when it is closed, or `None` when
+/// nothing was changed and there is nothing to look at.
 ///
-/// Work that does not fit any more is refused here. It could be won and then never
-/// be accepted.
+/// A task that changed nothing itself can stand on the work of one before it. Then
+/// that is looked at once more, and the tasks after it go on from there.
 pub(crate) fn to_check(
     ground: &ops::Ground,
     store: &Store,
     task: TaskId,
-) -> Result<bool, AppError> {
+) -> Result<Option<Sha>, AppError> {
     let log = crate::fun::read_all(store)?;
-    let replay = Replay::over(&log);
-    let Landing { from, to, .. } = work(&log, traced(&replay, task)?)?.landing;
-    let (from, to) = (sha(&from)?, sha(&to)?);
-    fits(ground, &from, &to)?;
-    Ok(!ground.repo.changed_between(&from, &to)?.is_empty())
+    let Taken { parts, whole, .. } = taken(store, &log, &Replay::over(&log), task)?;
+    let own = parts.last().map_or(&whole.from, |(_, w)| &w.landing.from);
+    let to = sha(&whole.to)?;
+    for from in [own, &whole.from] {
+        let from = sha(from)?;
+        if !ground.repo.changed_between(&from, &to)?.is_empty() {
+            return Ok(Some(from));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuses work that does not fit any more. It could be won and then never be
+/// accepted.
+pub(crate) fn fits_still(
+    ground: &ops::Ground,
+    store: &Store,
+    task: TaskId,
+) -> Result<(), AppError> {
+    let log = crate::fun::read_all(store)?;
+    let whole = taken(store, &log, &Replay::over(&log), task)?.whole;
+    fits(ground, &sha(&whole.from)?, &sha(&whole.to)?)
 }
 
 fn fits(ground: &ops::Ground, from: &Sha, to: &Sha) -> Result<(), AppError> {

@@ -407,7 +407,9 @@ impl Runner {
         };
         let checkpoint = left(&store, id)?;
         // Nothing was changed and nothing had to be: then there is nothing to check.
-        if !land::to_check(&ops::ground(&self.0.at)?, &store, id)? {
+        let ground = ops::ground(&self.0.at)?;
+        land::fits_still(&ground, &store, id)?;
+        if land::to_check(&ground, &store, id)?.is_none() {
             ops::finish(
                 &self.0.at,
                 cli::TaskRef(task),

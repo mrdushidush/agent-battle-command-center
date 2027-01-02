@@ -50,7 +50,7 @@ use abcc_web::Live;
 use crate::desk::{FleetDesk, ORDERS};
 use crate::live::Tap;
 use crate::lock::FleetLock;
-use crate::{AppError, Invocation, checks, cli, models, ops, run};
+use crate::{AppError, Invocation, checks, cli, land, models, ops, run};
 
 /// Fly attempts until nothing is admissible, and report every one of them.
 ///
@@ -202,6 +202,7 @@ pub(crate) fn close(
     let toolchain = checks::typed(&ground.home)?;
     let mut won = Vec::new();
     for task in tasks {
+        let from = land::to_check(ground, &store, *task)?;
         let worktrees = ground.home.worktrees();
         let mut driver = Driver::new(&mut store, &ground.repo, provider.as_ref(), "", worktrees)
             .secrets(ops::secrets());
@@ -210,7 +211,7 @@ pub(crate) fn close(
         }
         let (mut control, handle) = ControlPoint::new();
         in_flight.takes(*task, handle);
-        let closed = driver.close(*task, UnitId(0), &mut control);
+        let closed = driver.close(*task, UnitId(0), from, &mut control);
         in_flight.released();
         if matches!(closed?, TaskState::Accomplished { .. }) {
             won.push(*task);

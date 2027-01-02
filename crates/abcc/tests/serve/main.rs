@@ -1538,6 +1538,36 @@ fn a_task_that_had_nothing_to_change_is_closed_at_once() {
     ));
 }
 
+/// It stands on the work of the task before it, which nobody has accepted yet. What
+/// comes after it goes on from there and not from an empty project.
+#[test]
+fn closing_a_task_that_changed_nothing_keeps_what_it_stands_on() {
+    let (_brain, base) = Brain::start(&[MODEL], Mood::Idles);
+    let page = Page::open(&base);
+    let (first, _) = worked_on(&page, 0);
+    let all = page.log().tasks().expect("tasks");
+    let mission = all.iter().find(|t| t.id == first).expect("task").mission;
+    let second = after(&page, mission, "nothing left to do", Some(first));
+    left(&page, second, Some(first), ("notes.txt", "one\ntwo\n"), 1);
+    let third = after(&page, mission, "the next part", Some(second));
+    page.do_press(&json!({"order": "checks", "line": "echo '1 passed'"}));
+    page.do_press(&json!({"order": "close", "task": second.born().get()}));
+    let began = wait("the next one", || {
+        page.events().into_iter().find_map(|(_, e)| match e {
+            Event::WorktreeOpened { task, sha, .. } if task == third => Some(sha),
+            _ => None,
+        })
+    });
+    assert!(matches!(page.state(second), TaskState::Accomplished { .. }));
+    let out = OsCommand::new("git")
+        .current_dir(page.root())
+        .args(["show", &format!("{began}:notes.txt")])
+        .output()
+        .expect("git");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\n");
+    page.over();
+}
+
 /// The last task of an order is won like this, and then QA reads all of it.
 #[test]
 fn qa_reads_the_whole_order_after_its_last_task_is_closed() {

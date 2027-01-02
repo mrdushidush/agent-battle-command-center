@@ -450,8 +450,8 @@ impl<'a> Driver<'a> {
     /// and nothing could close it.
     ///
     /// On the log it is a try of its own, so that what the checks say has a place and
-    /// the work can be accepted like any other. They measure the whole task and not
-    /// only this try, which changes nothing.
+    /// the work can be accepted like any other. They measure everything since `from`,
+    /// or the whole task without one, and not only this try, which changes nothing.
     ///
     /// # Errors
     ///
@@ -461,6 +461,7 @@ impl<'a> Driver<'a> {
         &mut self,
         task: TaskId,
         unit: UnitId,
+        from: Option<Sha>,
         control: &mut ControlPoint,
     ) -> Result<TaskState> {
         let row = self.row(task)?;
@@ -479,7 +480,7 @@ impl<'a> Driver<'a> {
         };
         self.command(task, take)?;
         let mut opened = self.open_workspace(&row, &cause, control.watch())?;
-        opened.measured_from = opened.began.clone();
+        opened.measured_from = from.unwrap_or_else(|| opened.began.clone());
         let started = self.store.append(Event::AttemptStarted {
             task,
             unit,

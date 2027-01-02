@@ -2,7 +2,7 @@ import { Button } from './Button';
 
 /** nothing: no try has changed anything, so there is nothing that a check could say */
 export const closeWords = (nothing: boolean) =>
-  nothing ? 'Nothing was changed for this task, so there is nothing to check. It is closed on your word.' : 'The checks run once more over everything the crew did. If they agree, the mission is won.';
+  nothing ? 'Nothing was changed for this task, so there is nothing to check. It is closed on your word.' : 'The checks run once more over everything the crew did. If they agree, it is won.';
 
 /** The operator holds a task for done that the crew got stuck on. The checks have the last word. */
 export function CloseIt({ strong, busy, nothing, onPress }: { strong: boolean; busy: boolean; nothing: boolean; onPress: () => void }) {
