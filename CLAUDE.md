@@ -44,7 +44,7 @@ Nothing in the tests needs a model or a graphics card.
 
 ## Rules that are easy to break
 
-- **The log is the truth.** The page, the replay and the statistics show what the events say and nothing else. Something new on the screen needs an event first, and old logs must stay readable: a new field is optional.
+- **The log is the truth.** The page, the replay and the statistics show what the events say and nothing else. The one exception is decoration in a battle: which tank or cannon gets hit in between. Something new on the screen needs an event first, and old logs must stay readable: a new field is optional.
 - **Only checks accept work.** What a model says, be it QA or a reviewer, is a report. Don't connect it to a decision.
 - **Never more than one loaded model.** Two don't fit on a graphics card, and the whole computer freezes. Load only through `crates/abcc/src/models.rs`, which looks first.
 - **Every text on its way to the log goes through the scrubber** (`abcc-core/src/redact.rs`), and is shortened after it, not before.
