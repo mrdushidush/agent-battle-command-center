@@ -52,12 +52,19 @@ export class Retreat {
 
 export class Sharing {
   private rested = Infinity;
-  private free = Infinity;
+  private free = 0;
+  private asked = false;
 
-  /** `dt`: seconds since the last look. `loaded` null: nobody knows, so only a model that writes is surely there. */
+  /**
+   * `dt`: seconds since the last look. `loaded` null: nobody knows, so only a model that writes is
+   * surely there. Until the first answer the page stays small: large pictures beside a model that
+   * is there already would push each other out of the card.
+   */
   step(dt: number, { loaded, loading, writing }: { loaded: boolean | null; loading: boolean; writing: boolean }): Share {
     this.rested = writing ? 0 : this.rested + dt;
-    this.free = writing || loading || loaded ? 0 : this.free + dt;
+    if (writing || loading || loaded) this.free = 0;
+    else this.free = loaded === false && !this.asked ? Infinity : this.free + dt;
+    this.asked ||= loaded !== null || loading || writing;
     return { tight: this.free < FREE, spare: this.rested < REST };
   }
 }

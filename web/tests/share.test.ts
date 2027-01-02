@@ -10,7 +10,18 @@ const none = { loaded: false, loading: false, writing: false };
 describe('sharing the card with a model', () => {
   it('takes everything while there is no model', () => {
     expect(new Sharing().step(0.01, none)).toEqual({ tight: false, spare: false });
-    expect(new Sharing().step(0.01, { ...none, loaded: null })).toEqual({ tight: false, spare: false });
+  });
+
+  it('starts small, until it knows that no model is there', () => {
+    const sharing = new Sharing();
+    const unknown = { ...none, loaded: null };
+    expect(sharing.step(0.01, unknown)).toEqual({ tight: true, spare: false });
+    expect(sharing.step(0.5, none).tight).toBe(false);
+    // nobody ever answers: then it does not wait for ever
+    const alone = new Sharing();
+    for (let i = 0; i < 40; i++) expect(alone.step(0.1, unknown).tight).toBe(true);
+    for (let i = 0; i < 20; i++) alone.step(0.1, unknown);
+    expect(alone.step(0.1, unknown).tight).toBe(false);
   });
 
   it('makes room before the model is there, and through the moment between loading and loaded', () => {
@@ -45,6 +56,7 @@ describe('sharing the card with a model', () => {
     expect(writing).toEqual(resting);
     expect([a, b]).toEqual([false, true]);
     expect(quality({ tight: false, spare: false }, 2e6).pixels).toBe(2e6);
+    expect(writing.field).toBeLessThan(quality({ tight: false, spare: false }).field);
   });
 
   it('knows whether a model is there, and says when it does not', () => {

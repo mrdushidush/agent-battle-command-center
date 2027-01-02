@@ -35,6 +35,21 @@ describe('the size of the picture', () => {
     draw(pace, 2000, 0.09);
     expect(pace.pixels).toBe(1.1e6);
   });
+
+  it('reacts after seconds, however few pictures there are in them, and forgets when there is room again', () => {
+    const pace = new Pace();
+    draw(pace, 9, 0.4); // 3.6 seconds of a card that is too full
+    expect(pace.pixels).toBe(3e6);
+    expect(pace.spent).toBe(false);
+    draw(pace, 20, 0.4);
+    expect(pace.spent).toBe(true);
+    pace.reset();
+    expect(pace.pixels).toBe(Infinity);
+    draw(pace, 5, 0.4); // everything finds its place again
+    draw(pace, 300, 0.033);
+    draw(pace, 4, 20); // a page that was behind another window
+    expect(pace.pixels).toBe(Infinity);
+  });
 });
 
 describe('the wall screen', () => {

@@ -120,6 +120,7 @@ export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; l
     const pace = new Pace();
     const sharing = new Sharing();
     let looked = performance.now();
+    let wasTight: boolean | null = null;
     /** When a hand was on the land last */
     let touched = -Infinity;
     const retreat = new Retreat();
@@ -130,14 +131,18 @@ export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; l
       looked = now;
       const fights = [...battle.squads.values()].some((q) => q.slot >= 0);
       if (!renderer || now - last < gap(share, (now - touched) / 1000, fights)) return;
+      if (share.tight !== wasTight) pace.reset();
+      wasTight = share.tight;
       const before = retreat.back;
-      if (retreat.step((now - last) / 1000, document.hasFocus())) {
+      const since = (now - last) / 1000;
+      // a smaller picture first, and only when that does not help either, none
+      if (retreat.step(since, !pace.spent || document.hasFocus())) {
         if (!before) setResting(true);
         last = now;
         return;
       }
       if (before) setResting(false);
-      const dt = Math.min(0.1, (now - last) / 1000);
+      const dt = Math.min(0.1, since);
       last = now;
       try {
         const { clientWidth: w, clientHeight: h } = box;
@@ -154,7 +159,7 @@ export function WarRoom({ quiet, loaded, onSelect, onGrab }: { quiet: boolean; l
         }
         battle.calm = reduced.matches;
         stepBattle(now);
-        pace.step(dt, renderer.canvas.width * renderer.canvas.height);
+        pace.step(since, renderer.canvas.width * renderer.canvas.height);
         renderer.resize(w, h, window.devicePixelRatio || 1, quality(share, pace.pixels), battle.camera.out > 0);
         box.dataset.small = String(h < 420);
 

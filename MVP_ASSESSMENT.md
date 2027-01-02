@@ -107,6 +107,12 @@ All major changes are written down here, the newest version first.
   - **Found on the way: fire and smoke stood still out in the field.** Their list only went to the graphics card together with the reflection in the glass, and out there is no glass. It goes with every picture now.
   - **Found by Grok and fixed:** the run against the wall ended after eight seconds, also when the tests took a minute. Now it lasts as long as they do, and QA's rockets come again every nine seconds. Explosions of different sizes counted as different sounds, so the limit on how many are heard at once did not hold for them.
   - **What it costs:** nothing that could be measured. At 3440x1440 a picture takes 7 to 10 ms in the middle of a counterattack, as before, and the battle itself 0.4 ms.
+- **Room for the model, measured again (2027-01-02).** Every earlier measurement had the page open long before the model. Opened beside a loaded model (13.9 of 16 GB) at 3440x1440, it drew 5 pictures a second and then gave up, and right after loading a model it needed 24 seconds to recover. The model wrote 6 tokens a second in that time instead of 70. Windows kept moving pictures in and out of the card.
+  - **It starts small** (`share.ts`): until the first answer about the model, and the large surfaces are only fetched when there is room for them. They are made smaller before they go to the card, not on it.
+  - **It takes less beside a model:** 540 instead of 780 MB. Four million pixels at most, two samples for each, and the films of fire in half the size. Side by side nobody sees it.
+  - **Out in the field it threw all its buffers away** each time the model began or stopped writing. Sizes depend on the memory only, as it was meant.
+  - **The brake counts seconds, not pictures** (`pace.ts`): at four pictures a second it took twelve seconds to notice. It forgets what it learned when a model comes or goes. The page only stops drawing when the smallest picture is still too much.
+  - **Now:** 48 pictures a second three seconds after opening, and right after loading.
 
 ---
 

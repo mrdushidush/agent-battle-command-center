@@ -45,6 +45,8 @@ const BEAM = 0.95;
 const MAX_SHOTS = 128;
 /** The picture with the tracks of the machines and the burnt places */
 const TRACKS: [number, number] = [2048, 2048];
+/** Pictures with the films of fire and smoke */
+const FILMS = 4;
 
 /** 20 numbers per machine or part of the fortress, in five groups of four. See PIECE in surface.ts */
 const PIECE_STRIDE = 20;
@@ -62,11 +64,12 @@ export const SQUAD_COLOURS: Vec3[] = [[0.1, 0.78, 1], [0.95, 0.98, 1], [0.62, 0.
 export interface Quality {
   /** The largest number of pixels to draw */
   pixels: number;
-  /** Samples per pixel for the hologram's edges */
+  /** Samples per pixel for the hologram's edges, on the table and out in the field, where it fills the whole panel */
   samples: number;
+  field: number;
   /** The picture that the key lamp sees */
   shadow: number;
-  /** The surfaces of machines and bases. They take the most memory of all. */
+  /** The surfaces of machines and bases, and the films of fire. They take the most memory of all. */
   skins: number;
   /** Dark corners, real trees in the shadows, and scenery in the glass */
   rich: boolean;
@@ -74,8 +77,9 @@ export interface Quality {
 /** What there is room and time for while a model is on the same card, or none is. `most`: the pixels this card keeps up with */
 export const quality = ({ tight, spare }: Share, most = Infinity): Quality => ({
   // how large things are only depends on the memory: it stays the same when the model starts and stops writing
-  pixels: Math.min(tight ? 5.2e6 : 8.4e6, most),
-  samples: tight ? 4 : 8,
+  pixels: Math.min(tight ? 4e6 : 8.4e6, most),
+  samples: tight ? 2 : 8,
+  field: tight ? 2 : 4,
   shadow: tight ? 2048 : 4096,
   skins: tight ? SKIN_SIZE / 2 : SKIN_SIZE,
   rich: !spare,
@@ -128,7 +132,7 @@ export class WarRoomRenderer {
   private readonly pieces = new Map<ModelName, Pieces>();
   /** Where the gun of each part looks */
   /** All models in one list of corners, and the pictures of all surfaces: colour and normal of the models and of the ground, and the films of fire */
-  private units: { array: WebGLVertexArrayObject; corners: WebGLBuffer; skins: WebGLTexture[]; grounds: WebGLTexture[]; films: WebGLTexture } | null = null;
+  private units: { array: WebGLVertexArrayObject; corners: WebGLBuffer; /** Colours, bumps, and the films of fire */ skins: WebGLTexture[]; grounds: WebGLTexture[] } | null = null;
   private readonly effects = new Effects();
   private readonly sprites: Mesh;
   private shadow: { frame: WebGLFramebuffer; texture: WebGLTexture; size: number } | null = null;
@@ -163,7 +167,7 @@ export class WarRoomRenderer {
   /** The hologram fills the whole panel */
   private wide = false;
   /** How large the surfaces are, and whether larger ones are on their way */
-  private skins: { here: number; coming: AbortController | null; failed: boolean } = { here: SKIN_SIZE, coming: null, failed: false };
+  private skins: { here: number; coming: AbortController | null; failed: boolean } = { here: SKIN_SIZE / 2, coming: null, failed: false };
   private glow = 0.1;
   /** How many lines of the wall screen's picture this panel has room for */
   wallHeight = WALL_HEIGHT;
@@ -288,7 +292,8 @@ export class WarRoomRenderer {
         urls.map(async (url, layer) => {
           const answer = await fetch(url, { signal: stop });
           if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
-          const picture = await createImageBitmap(await answer.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+          // made smaller before it goes to the card: the large one would need its place there for a moment
+          const picture = await createImageBitmap(await answer.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none', resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
           if (!this.gone && !over) {
             bind();
             gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, picture);
@@ -455,9 +460,10 @@ export class WarRoomRenderer {
     return array;
   }
 
-  private fetchSkins(stop?: AbortSignal) {
+  private fetchSkins(size: number, stop?: AbortSignal) {
     const names = (kind: string) => list(SKINS, (i) => `skin-${String(i).padStart(2, '0')}-${kind}`);
-    return [this.pictures(names('c'), SKIN_SIZE, this.gl.SRGB8_ALPHA8, false, stop), this.pictures(names('n'), SKIN_SIZE, this.gl.RGBA8, false, stop)];
+    const all = [names('c'), names('n'), list(FILMS, (i) => `film-${i}`)];
+    return all.map((urls, i) => this.pictures(urls, size, i ? this.gl.RGBA8 : this.gl.SRGB8_ALPHA8, false, stop));
   }
 
   /** Makes room for a model at once, and takes it back when the model is gone */
@@ -471,39 +477,39 @@ export class WarRoomRenderer {
     }
     if (size < skins.here) {
       // the small ones are in the large ones already
-      units.skins = units.skins.map((large, i) => this.half(large, i ? gl.RGBA8 : gl.SRGB8_ALPHA8, skins.here / 2));
+      units.skins = units.skins.map((large, i) => this.half(large, i ? gl.RGBA8 : gl.SRGB8_ALPHA8, skins.here / 2, i < 2 ? SKINS : FILMS));
       skins.here /= 2;
     }
     if (skins.here === size || skins.coming || skins.failed) return;
     const stop = new AbortController();
     skins.coming = stop;
-    const both = this.fetchSkins(stop.signal);
-    Promise.all(both).then(
+    const all = this.fetchSkins(size, stop.signal);
+    Promise.all(all).then(
       (large) => {
         skins.coming = null;
         if (this.gone) return;
         units.skins.forEach((t) => gl.deleteTexture(t));
         units.skins = large;
-        skins.here = SKIN_SIZE;
+        skins.here = size;
       },
       () => {
         skins.coming = null;
         // without them everything still works, only less sharp. The next try is when a model has gone again.
         skins.failed = !stop.signal.aborted;
         stop.abort();
-        for (const one of both) one.then((t) => gl.deleteTexture(t), () => undefined);
+        for (const one of all) one.then((t) => gl.deleteTexture(t), () => undefined);
       },
     );
   }
 
   /** The same pictures without their largest size */
-  private half(from: WebGLTexture, format: number, size: number) {
+  private half(from: WebGLTexture, format: number, size: number, count: number) {
     const gl = this.gl;
-    const to = this.stack(size, SKINS, format, false);
+    const to = this.stack(size, count, format, false);
     const frame = gl.createFramebuffer();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, frame);
     for (let level = 0; size >> level; level++)
-      for (let layer = 0; layer < SKINS; layer++) {
+      for (let layer = 0; layer < count; layer++) {
         gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, from, level + 1, layer);
         gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, 0, 0, size >> level, size >> level);
       }
@@ -512,7 +518,7 @@ export class WarRoomRenderer {
     return to;
   }
 
-  /** Loads the machines, the bases, the ground and the films of fire */
+  /** Loads the machines, the bases, the ground and the films of fire. The small ones first: whether there is room for the large ones is known later. */
   async loadModels() {
     const gl = this.gl;
     const [data, ...pictures] = await Promise.all([
@@ -520,16 +526,15 @@ export class WarRoomRenderer {
         if (!a.ok || !a.body) throw new Error(`models.bin: ${a.status}`);
         return new Response(a.body.pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
       }),
-      ...this.fetchSkins(),
       this.pictures(list(F.GROUNDS.length, (i) => `ground-${i}-c`), 1024, gl.SRGB8_ALPHA8, true),
       this.pictures(list(F.GROUNDS.length, (i) => `ground-${i}-n`), 1024, gl.RGBA8, true),
-      this.pictures(list(4, (i) => `film-${i}`), 2048, gl.RGBA8, false),
+      ...this.fetchSkins(this.skins.here),
     ]);
     if (this.gone) return;
     const corners = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, corners);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    this.units = { array: this.corners(corners), corners, skins: pictures.slice(0, 2), grounds: pictures.slice(2, 4), films: pictures[4] };
+    this.units = { array: this.corners(corners), corners, grounds: pictures.slice(0, 2), skins: pictures.slice(2) };
     this.plant();
   }
 
@@ -577,8 +582,7 @@ export class WarRoomRenderer {
     this.useShadow(quality.shadow);
     this.useSkins(quality.skins);
     this.rich = quality.rich;
-    // the whole panel is twice as much as the table, and there half of the samples are enough
-    const samples = Math.min(outside ? (quality.rich ? 4 : 2) : quality.samples, this.gl.getParameter(this.gl.MAX_SAMPLES));
+    const samples = Math.min(outside ? quality.field : quality.samples, this.gl.getParameter(this.gl.MAX_SAMPLES));
     if (w === this.width && h === this.height && samples === this.samples && outside === this.wide) return;
     this.wide = outside;
     this.width = this.canvas.width = w;
@@ -1145,7 +1149,7 @@ export class WarRoomRenderer {
     this.bind(1, this.shadow!.texture);
     this.bind(2, this.tracks.texture);
     const { grounds, skins } = this.units!;
-    [...grounds, ...skins].forEach((a, i) => this.bindArray(3 + i, a));
+    [...grounds, ...skins.slice(0, 2)].forEach((a, i) => this.bindArray(3 + i, a));
     this.bind(7, null);
     this.bind(9, this.wear);
 
@@ -1299,7 +1303,7 @@ export class WarRoomRenderer {
     const { count, bursts } = this.effects;
     if (count) {
       p = use(film);
-      this.bindArray(8, this.units!.films);
+      this.bindArray(8, this.units!.skins[2]);
       gl.uniform1i(p.u('FILM'), 8);
       gl.uniform1f(p.u('ASP'), aspect);
       gl.bindVertexArray(this.sprites.array);
