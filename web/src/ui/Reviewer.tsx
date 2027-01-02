@@ -132,6 +132,7 @@ export function Whole({ task, status, open, onSent }: { task: TaskView; status: 
       <p className="font-sans text-sm leading-snug text-gray-100">
         <span className="text-sky-200">QA on the whole order: </span>
         {whole.verdict}
+        {whole.findings.length === 0 && <span className="text-gray-400"> That is no proof: QA reads the code here, and a local model misses things.</span>}
       </p>
       <Findings findings={whole.findings} open />
       {open && whole.findings.length > 0 && (
